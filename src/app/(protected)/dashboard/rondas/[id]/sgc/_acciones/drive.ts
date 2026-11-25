@@ -7,7 +7,6 @@ import { automatizarDriveRondaSgc } from '@/server/sgc/drive-google'
 import {
   actualizarEstadoDriveRecurso,
   actualizarVisibilidadDriveRecurso,
-  generateSgcUploadUrl,
   inicializarDriveRonda,
   marcarDriveRecursoUsado,
   reemplazarDriveRecurso,
@@ -15,6 +14,8 @@ import {
   upsertDriveRecurso,
   type SgcDriveTipo,
 } from '@/server/sgc'
+import { rutaDeRonda } from '@/server/archivos-rutas'
+import { iniciarSubidaSegura, subirArchivoServidor } from '@/server/files'
 import { pageUrl, parseDriveEstado, parseDriveTipo, parseText, redirectWith, requireAdmin } from './comunes'
 
 export async function inicializarDriveRondaAction(formData: FormData) {
@@ -133,19 +134,19 @@ export async function subirDriveDefinitivoAction(formData: FormData) {
   try {
     const file = formData.get('archivo')
     if (!(file instanceof File) || file.size === 0) throw new Error('Seleccione un archivo para cargar.')
-    const uploadUrl = await generateSgcUploadUrl()
-    const response = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
-      body: file,
+    const codigo = parseText(formData, 'codigo')
+    // F2: el definitivo va a Drive; el participante lo descarga por `/api/archivos/<id>`.
+    const { archivoId } = await subirArchivoServidor({
+      nombre: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      contenido: file,
+      destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', codigo || 'Definitivos') },
     })
-    if (!response.ok) throw new Error('No fue posible subir el archivo.')
-    const { storageId } = await response.json()
     await upsertDriveRecurso({
       recursoId: recursoId || null,
       rondaId,
       parentId: parseText(formData, 'parent_id') || null,
-      codigo: parseText(formData, 'codigo'),
+      codigo,
       nombre: parseText(formData, 'nombre'),
       fase: parseText(formData, 'fase') || null,
       tipo: parseDriveTipo(parseText(formData, 'tipo')),
@@ -154,7 +155,7 @@ export async function subirDriveDefinitivoAction(formData: FormData) {
       templateUrl: parseText(formData, 'template_url') || null,
       notas: parseText(formData, 'notas') || null,
       definitivo: {
-        storageId,
+        archivoId,
         fileName: file.name,
         contentType: file.type || null,
         size: file.size,
@@ -215,9 +216,13 @@ export async function retirarDriveRecursoAction(formData: FormData) {
   }
 }
 
-export async function solicitarUploadDriveAction() {
+/** F2: prepara la subida por trozos del archivo de F-PSEA-20 (siempre interno). */
+export async function iniciarSubidaF20Action(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
   await requireAdmin()
-  return generateSgcUploadUrl()
+  return iniciarSubidaSegura({
+    ...meta,
+    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-20') },
+  })
 }
 
 export async function registrarDefinitivoF20Action(args: {
@@ -232,7 +237,7 @@ export async function registrarDefinitivoF20Action(args: {
   webUrl?: string | null
   templateUrl?: string | null
   notas?: string | null
-  storageId: string
+  archivoId: string
   fileName: string
   contentType: string
   size: number
@@ -251,7 +256,7 @@ export async function registrarDefinitivoF20Action(args: {
     webUrl: args.webUrl,
     templateUrl: args.templateUrl,
     notas: args.notas,
-    definitivo: { storageId: args.storageId, fileName: args.fileName, contentType: args.contentType, size: args.size, tipo: 'archivo' },
+    definitivo: { archivoId: args.archivoId, fileName: args.fileName, contentType: args.contentType, size: args.size, tipo: 'archivo' },
   })
   revalidatePath(pageUrl(args.rondaId))
 }

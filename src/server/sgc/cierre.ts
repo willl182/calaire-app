@@ -11,7 +11,7 @@ export type DriveCierreRecursoInput = {
   estado: string
   webUrl?: string | null
   notas?: string | null
-  definitivo?: { webUrl?: string | null; storageId?: string | null } | null
+  definitivo?: { webUrl?: string | null; storageId?: string | null; archivoId?: string | null } | null
   critico?: boolean | null
   bloqueaCierre?: boolean | null
   modo?: string | null
@@ -82,7 +82,7 @@ export function evaluateDriveCierreCalidad(
 
       const tieneEditable = Boolean(recurso.webUrl?.trim())
       const tieneJustificacion = Boolean(recurso.notas?.trim())
-      const tieneDefinitivo = Boolean(recurso.definitivo?.webUrl?.trim() || recurso.definitivo?.storageId)
+      const tieneDefinitivo = Boolean(recurso.definitivo?.webUrl?.trim() || recurso.definitivo?.storageId || recurso.definitivo?.archivoId)
       const esNativo = recurso.modo === 'nativo' || recurso.modo === 'nativo_calculado'
 
       if (recurso.estado === 'retirado') {

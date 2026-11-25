@@ -53,3 +53,9 @@ test('sin definitivo no es visible aunque tenga enlace editable de trabajo', () 
   assert.equal(esRecursoVisibleParaParticipante(recurso({ definitivo: null })), false)
   assert.equal(esRecursoVisibleParaParticipante(recurso({ definitivo: undefined })), false)
 })
+
+test('F2: definitivo en Drive (archivoId) cuenta como archivo subido y es visible', () => {
+  assert.equal(definitivoEsArchivoSubido({ archivoId: 'arch1' }), true)
+  assert.equal(definitivoEsArchivoSubido({ archivoId: '' }), false)
+  assert.equal(esRecursoVisibleParaParticipante(recurso({ definitivo: { archivoId: 'arch1' } })), true)
+})

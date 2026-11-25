@@ -1,3 +1,4 @@
+import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlArchivoApp, urlDeRef, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -28,7 +29,11 @@ async function getRecurso(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>) {
     .first()
 }
 
-async function getFoto(ctx: QueryCtx, storageId?: Id<'_storage'> | null) {
+async function getFoto(ctx: QueryCtx, storageId?: Id<'_storage'> | null, archivoId?: Id<'archivos'> | null) {
+  if (archivoId) {
+    const archivo = await ctx.db.get(archivoId)
+    return { url: urlArchivoApp(archivoId), contentType: archivo?.mimeType ?? null }
+  }
   if (!storageId) return { url: null, contentType: null }
   const [url, metadata] = await Promise.all([
     ctx.storage.getUrl(storageId),
@@ -45,6 +50,8 @@ function evaluar(items: Array<{
   serialIdentificacion: string
   fotoGeneralStorageId?: Id<'_storage'> | null
   fotoPlacaStorageId?: Id<'_storage'> | null
+  fotoGeneralArchivoId?: Id<'archivos'> | null
+  fotoPlacaArchivoId?: Id<'archivos'> | null
 }>) {
   const porTipo = {
     analizadores: items.filter((item) => item.tipo === 'analizador').length,
@@ -53,8 +60,8 @@ function evaluar(items: Array<{
     cilindros: items.filter((item) => item.tipo === 'cilindro').length,
   }
   const itemsSinIdentificacion = items.filter((item) => !item.codigoInterno.trim() || !item.marca.trim() || !item.modelo.trim() || !item.serialIdentificacion.trim()).length
-  const itemsSinFotoGeneral = items.filter((item) => !item.fotoGeneralStorageId).length
-  const itemsSinFotoPlaca = items.filter((item) => !item.fotoPlacaStorageId).length
+  const itemsSinFotoGeneral = items.filter((item) => !item.fotoGeneralStorageId && !item.fotoGeneralArchivoId).length
+  const itemsSinFotoPlaca = items.filter((item) => !item.fotoPlacaStorageId && !item.fotoPlacaArchivoId).length
   const errores: string[] = []
   if (items.length < 7) errores.push('Se requieren al menos siete instrumentos.')
   if (porTipo.analizadores < 4) errores.push('Se requieren cuatro analizadores.')
@@ -77,8 +84,10 @@ async function invalidar(ctx: MutationCtx, relacionId: Id<'sgcInstrumentosRonda'
     coordinadorNombre: null,
     validadoAt: null,
     pdfStorageId: null,
+    pdfArchivoId: null,
     pdfRevision: null,
     xlsxStorageId: null,
+    xlsxArchivoId: null,
     xlsxRevision: null,
     updatedAt: now,
     updatedBy: actor,
@@ -107,8 +116,8 @@ export const getRelacionInstrumentosRondaConfig = {
     const items = (await getItems(ctx, relacion._id)).sort((a, b) => a.sortOrder - b.sortOrder)
     const itemsConFotos = await Promise.all(items.map(async (item) => {
       const [fotoGeneral, fotoPlaca] = await Promise.all([
-        getFoto(ctx, item.fotoGeneralStorageId),
-        getFoto(ctx, item.fotoPlacaStorageId),
+        getFoto(ctx, item.fotoGeneralStorageId, item.fotoGeneralArchivoId),
+        getFoto(ctx, item.fotoPlacaStorageId, item.fotoPlacaArchivoId),
       ])
       return {
         ...item,
@@ -134,7 +143,7 @@ export const inicializarRelacionInstrumentosConfig = {
     const relacionId = await ctx.db.insert('sgcInstrumentosRonda', {
       rondaId, estado: 'borrador', revision: 1, tecnicoNombre: null, enviadoAt: null,
       coordinadorNombre: null, validadoAt: null, observacionDevolucion: null,
-      pdfStorageId: null, pdfRevision: null, xlsxStorageId: null, xlsxRevision: null,
+      pdfStorageId: null, pdfArchivoId: null, pdfRevision: null, xlsxStorageId: null, xlsxArchivoId: null, xlsxRevision: null,
       createdAt: now, createdBy: actor, updatedAt: now, updatedBy: actor,
     })
     for (let index = 0; index < MINIMOS.length; index += 1) {
@@ -184,7 +193,7 @@ export const actualizarInstrumentoRondaConfig = {
   },
 } satisfies SgcMutationConfig<typeof actualizarItemArgs>
 
-const fotoArgs = { itemId: v.id('sgcInstrumentosRondaItems'), tipoFoto: v.union(v.literal('general'), v.literal('placa_serial')), storageId: v.id('_storage'), fileName: v.string(), contentType: v.string(), size: v.number() }
+const fotoArgs = { itemId: v.id('sgcInstrumentosRondaItems'), tipoFoto: v.union(v.literal('general'), v.literal('placa_serial')), ...refArchivoArgs, fileName: v.string(), contentType: v.string(), size: v.number() }
 export const registrarFotoInstrumentoRondaConfig = {
   args: fotoArgs,
   returns: v.null(),
@@ -194,12 +203,16 @@ export const registrarFotoInstrumentoRondaConfig = {
     if (!item) throw new Error('Instrumento no encontrado.')
     if (!['image/jpeg', 'image/png'].includes(args.contentType)) throw new Error('Foto debe ser JPEG o PNG.')
     if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw new Error('Foto vacia o superior a 10 MB.')
-    const stored = await ctx.db.system.get(args.storageId)
+    exigirUnaRef(args)
+    const stored = await metadatosArchivo(ctx, args)
     if (!stored || stored.size !== args.size) throw new Error('Foto no disponible o metadata inconsistente.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
+    if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id, rondaId: relacion.rondaId })
+    const storageId = args.storageId ?? null
+    const archivoId = args.archivoId ?? null
     await ctx.db.patch(item._id, args.tipoFoto === 'general'
-      ? { fotoGeneralStorageId: args.storageId, fotoGeneralFileName: args.fileName, updatedAt: Date.now(), updatedBy: actor }
-      : { fotoPlacaStorageId: args.storageId, fotoPlacaFileName: args.fileName, updatedAt: Date.now(), updatedBy: actor })
+      ? { fotoGeneralStorageId: storageId, fotoGeneralArchivoId: archivoId, fotoGeneralFileName: args.fileName, updatedAt: Date.now(), updatedBy: actor }
+      : { fotoPlacaStorageId: storageId, fotoPlacaArchivoId: archivoId, fotoPlacaFileName: args.fileName, updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: relacion.rondaId, actor, evento: 'sgc.f21.foto_registrada', detalle: args.tipoFoto, targetTipo: 'sgcInstrumentosRondaItems', targetId: item._id })
     return null
   },
@@ -280,26 +293,34 @@ const retirarFotoArgs = {
 }
 export const retirarFotoInstrumentoRondaConfig = {
   args: retirarFotoArgs,
-  returns: v.null(),
+  // F2: devuelve el archivo de Drive retirado para mandarlo a la papelera desde Next.
+  returns: v.union(v.id('archivos'), v.null()),
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const item = await ctx.db.get(args.itemId)
     if (!item) throw new Error('Instrumento no encontrado.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
+    const retirado = (args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId) ?? null
     await ctx.db.patch(item._id, args.tipoFoto === 'general'
-      ? { fotoGeneralStorageId: null, fotoGeneralFileName: null, updatedAt: Date.now(), updatedBy: actor }
-      : { fotoPlacaStorageId: null, fotoPlacaFileName: null, updatedAt: Date.now(), updatedBy: actor })
+      ? { fotoGeneralStorageId: null, fotoGeneralArchivoId: null, fotoGeneralFileName: null, updatedAt: Date.now(), updatedBy: actor }
+      : { fotoPlacaStorageId: null, fotoPlacaArchivoId: null, fotoPlacaFileName: null, updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: relacion.rondaId, actor, evento: 'sgc.f21.foto_retirada', detalle: args.tipoFoto, targetTipo: 'sgcInstrumentosRondaItems', targetId: item._id })
-    return null
+    return retirado
   },
 } satisfies SgcMutationConfig<typeof retirarFotoArgs>
 
 const archivoExportacionValidator = v.object({
-  storageId: v.id('_storage'),
+  ...refArchivoArgs,
   fileName: v.string(),
   contentType: v.string(),
   size: v.number(),
 })
+function definitivoPdf(ref: RefArchivo, fileName: string, contentType: string, size: number) {
+  return ref.archivoId
+    ? { archivoId: ref.archivoId, fileName, contentType, size, tipo: 'pdf' }
+    : { storageId: ref.storageId!, fileName, contentType, size, tipo: 'pdf' }
+}
+
 const registrarExportacionesArgs = {
   relacionId: v.id('sgcInstrumentosRonda'),
   revision: v.number(),
@@ -316,15 +337,17 @@ export const registrarExportacionesInstrumentosConfig = {
     if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
     if (relacion.revision !== args.revision) throw new Error('La revision exportada no coincide con la revision vigente.')
     if (!args.pdf.fileName.trim() || !args.xlsx.fileName.trim()) throw new Error('Nombre de exportacion obligatorio.')
-    if (args.pdf.storageId === args.xlsx.storageId) throw new Error('PDF y XLSX deben ser archivos diferentes.')
+    exigirUnaRef(args.pdf)
+    exigirUnaRef(args.xlsx)
+    if ((args.pdf.archivoId ?? args.pdf.storageId) === (args.xlsx.archivoId ?? args.xlsx.storageId)) throw new Error('PDF y XLSX deben ser archivos diferentes.')
     if (args.pdf.contentType !== 'application/pdf') throw new Error('Tipo de archivo PDF invalido.')
     if (args.xlsx.contentType !== 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
       throw new Error('Tipo de archivo XLSX invalido.')
     }
     if (args.pdf.size <= 0 || args.xlsx.size <= 0) throw new Error('Exportacion vacia.')
     const [storedPdf, storedXlsx, recurso] = await Promise.all([
-      ctx.db.system.get(args.pdf.storageId),
-      ctx.db.system.get(args.xlsx.storageId),
+      metadatosArchivo(ctx, args.pdf),
+      metadatosArchivo(ctx, args.xlsx),
       getRecurso(ctx, relacion.rondaId),
     ])
     if (!storedPdf || storedPdf.size !== args.pdf.size) {
@@ -341,23 +364,22 @@ export const registrarExportacionesInstrumentosConfig = {
     }
     if (!recurso) throw new Error('Recurso Drive F-PSEA-21 no encontrado.')
 
+    for (const ref of [args.pdf, args.xlsx]) {
+      if (ref.archivoId) await vincularArchivo(ctx, ref.archivoId, { entidadTipo: 'sgcInstrumentosRonda', entidadId: relacion._id, rondaId: relacion.rondaId })
+    }
     const now = Date.now()
     await ctx.db.patch(relacion._id, {
-      pdfStorageId: args.pdf.storageId,
+      pdfStorageId: args.pdf.storageId ?? null,
+      pdfArchivoId: args.pdf.archivoId ?? null,
       pdfRevision: args.revision,
-      xlsxStorageId: args.xlsx.storageId,
+      xlsxStorageId: args.xlsx.storageId ?? null,
+      xlsxArchivoId: args.xlsx.archivoId ?? null,
       xlsxRevision: args.revision,
       updatedAt: now,
       updatedBy: actor,
     })
     await ctx.db.patch(recurso._id, {
-      definitivo: {
-        storageId: args.pdf.storageId,
-        fileName: args.pdf.fileName.trim(),
-        contentType: args.pdf.contentType,
-        size: args.pdf.size,
-        tipo: 'pdf',
-      },
+      definitivo: definitivoPdf(args.pdf, args.pdf.fileName.trim(), args.pdf.contentType, args.pdf.size),
       estado: 'diligenciado',
       publicaParticipante: false,
       updatedAt: now,
@@ -386,7 +408,8 @@ export const getExportacionInstrumentosUrlConfig = {
     await requireSgcManage(ctx)
     const relacion = await getRelacion(ctx, args.rondaId)
     if (!relacion) return null
-    const storageId = args.tipo === 'pdf' ? relacion.pdfStorageId : relacion.xlsxStorageId
-    return storageId ? ctx.storage.getUrl(storageId) : null
+    return args.tipo === 'pdf'
+      ? urlDeRef(ctx, { storageId: relacion.pdfStorageId, archivoId: relacion.pdfArchivoId })
+      : urlDeRef(ctx, { storageId: relacion.xlsxStorageId, archivoId: relacion.xlsxArchivoId })
   },
 } satisfies SgcQueryConfig<typeof downloadArgs>

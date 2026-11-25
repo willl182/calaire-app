@@ -6,13 +6,14 @@ import { canEditSgcMaestro, requireAuth } from '@/server/auth'
 import { requireHttpUrl } from '@/lib/safe-url'
 import {
   crearRegistroSgc,
-  generateSgcUploadUrl,
   registrarVersionOficial,
   upsertDocumentoMaestro,
   type DocumentoSgc,
   type DocumentoSgcVersion,
   type RegistroSgc,
 } from '@/server/sgc'
+import { rutaTransversal } from '@/server/archivos-rutas'
+import { subirArchivoServidor } from '@/server/files'
 
 function parseText(formData: FormData, key: string) {
   return String(formData.get(key) ?? '').trim()
@@ -104,19 +105,18 @@ export async function registrarVersionOficialAction(formData: FormData) {
     if (!documentoId) throw new Error('Selecciona un documento.')
     const file = formData.get('archivo')
     if (!(file instanceof File) || file.size === 0) throw new Error('La version oficial exige archivo.')
-    const uploadUrl = await generateSgcUploadUrl()
-    const response = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
-      body: file,
+    // F2: versión oficial en Drive (servicio común), carpeta transversal del SGC.
+    const uploaded = await subirArchivoServidor({
+      nombre: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      contenido: file,
+      destino: { visibilidad: 'interna', ruta: rutaTransversal('SGC', 'Documentos') },
     })
-    if (!response.ok) throw new Error('No fue posible subir el archivo oficial.')
-    const uploaded = await response.json()
     await registrarVersionOficial({
       documentoId,
       version: Number(parseText(formData, 'version')) || null,
       estado: parseEstadoVersion(parseText(formData, 'estado')),
-      storageId: uploaded.storageId,
+      archivoId: uploaded.archivoId,
       fileName: file.name,
       contentType: file.type || 'application/octet-stream',
       size: file.size,

@@ -19,9 +19,13 @@ export async function actualizarActaInicio(args: { actaId: string; fecha: string
   return fetchMutation(api.sgc.index.actualizarActaInicio, { ...args, actaId: args.actaId as Id<'sgcActasInicio'> }, { token })
 }
 
-export async function registrarArchivoActaInicio(args: { actaId: string; storageId: string; fileName: string; contentType: string; size: number; tipo: 'docx' | 'pdf' }) {
+export async function registrarArchivoActaInicio(args: { actaId: string; storageId?: string; archivoId?: string; fileName: string; contentType: string; size: number; tipo: 'docx' | 'pdf' }) {
   const token = await getConvexToken('operar SGC')
-  const payload = { actaId: args.actaId as Id<'sgcActasInicio'>, storageId: args.storageId as Id<'_storage'>, fileName: args.fileName, contentType: args.contentType, size: args.size }
+  const payload = {
+    actaId: args.actaId as Id<'sgcActasInicio'>,
+    storageId: args.storageId ? (args.storageId as Id<'_storage'>) : undefined,
+    archivoId: args.archivoId ? (args.archivoId as Id<'archivos'>) : undefined,
+    fileName: args.fileName, contentType: args.contentType, size: args.size }
   if (args.tipo === 'docx') return fetchMutation(api.sgc.index.registrarDocxActaInicio, payload, { token })
   return fetchMutation(api.sgc.index.registrarPdfFirmadoActaInicio, payload, { token })
 }

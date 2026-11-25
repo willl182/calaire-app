@@ -17,7 +17,7 @@ export {
   cambiarEstadoDriveAction,
   cambiarVisibilidadDriveAction,
   retirarDriveRecursoAction,
-  solicitarUploadDriveAction,
+  iniciarSubidaF20Action,
   registrarDefinitivoF20Action,
   marcarUsoF20Action,
 } from './_acciones/drive'

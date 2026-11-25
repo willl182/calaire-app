@@ -12,8 +12,9 @@
 const ESTADOS_NO_PUBLICABLES = new Set(['retirado', 'reemplazado', 'no_aplica'])
 
 export type DriveVisibilityDefinitivo =
-  | { storageId: unknown; webUrl?: undefined }
-  | { webUrl: string; storageId?: undefined }
+  | { storageId: unknown; webUrl?: undefined; archivoId?: undefined }
+  | { archivoId: unknown; webUrl?: undefined; storageId?: undefined }
+  | { webUrl: string; storageId?: undefined; archivoId?: undefined }
   | null
   | undefined
 
@@ -26,15 +27,14 @@ export type DriveVisibilityRecurso = {
 
 /**
  * Un definitivo solo es "archivo subido por el admin" cuando referencia un
- * `storageId` de Convex. Un definitivo con `webUrl` es un enlace externo de
+ * `storageId` de Convex o un `archivoId` (Drive vía `/api/archivos`, F2). Un definitivo con `webUrl` es un enlace externo de
  * Drive y NO se comparte con el participante.
  */
 export function definitivoEsArchivoSubido(definitivo: DriveVisibilityDefinitivo): boolean {
   return Boolean(
     definitivo &&
       typeof definitivo === 'object' &&
-      'storageId' in definitivo &&
-      definitivo.storageId
+      (('storageId' in definitivo && definitivo.storageId) || ('archivoId' in definitivo && definitivo.archivoId))
   )
 }
 
