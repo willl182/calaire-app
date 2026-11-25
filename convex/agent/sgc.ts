@@ -118,7 +118,8 @@ export const getDownloadUrlDefinition = defineAgentQuery({
     await requireAgentAdmin(ctx, apiKey)
     const version = await ctx.db.get(evidenciaVersionId)
     if (!version) return null
-    // F2: las evidencias en Drive no tienen URL firmada; el agente no tiene sesión WorkOS para `/api/archivos`.
+    // F4: las evidencias en Drive se descargan por la propia API de agentes (misma API key).
+    if (version.archivoId) return `/agent/v1/sgc/evidencias/${encodeURIComponent(evidenciaVersionId)}/archivo`
     return version.storageId ? ctx.storage.getUrl(version.storageId) : null
   },
 })

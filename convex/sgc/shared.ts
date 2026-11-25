@@ -4,6 +4,7 @@ import type { Id } from '../_generated/dataModel'
 import { getSgcFormato, getSgcRondaDocumento, SGC_RONDA_ETAPAS, type SgcFormatoCodigo } from '../_lib/sgc/catalog'
 import { enriquecerRecursoConCatalogo } from '../_lib/sgc/expediente'
 import { evaluateDriveCierreCalidad, normalizeCodigoDocumento } from '../../src/server/sgc/cierre'
+import { TIPOS_DOCUMENTO_SGC } from '../../src/lib/archivos'
 
 export { evaluateDriveCierreCalidad, normalizeCodigoDocumento }
 export type { DriveCierreRecursoInput, DriveCierreEtapaInput, DriveCierreCalidad } from '../../src/server/sgc/cierre'
@@ -28,16 +29,8 @@ export const HOMOGENEIDAD_CHECKS = [
   'conclusion_lote_aprobada',
 ] as const
 
-export const DOCUMENTO_SGC_CONTENT_TYPES = [
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'text/csv',
-  'text/markdown',
-  'text/plain',
-  'image/png',
-  'image/jpeg',
-] as const
+// F4: la lista vive en `src/lib/archivos.ts` para que Next valide la subida igual que Convex.
+export const DOCUMENTO_SGC_CONTENT_TYPES = TIPOS_DOCUMENTO_SGC
 
 export const formatoValidator = v.union(
   v.literal('F-PSEA-03'),

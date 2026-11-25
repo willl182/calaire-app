@@ -26,6 +26,44 @@ export const TIPOS_ARCHIVO_ADMITIDOS = [
   'text/plain',
 ] as const
 
+/** Versiones oficiales de documentos SGC (incluye Markdown y texto plano). */
+export const TIPOS_DOCUMENTO_SGC = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+  'text/markdown',
+  'text/plain',
+  'image/png',
+  'image/jpeg',
+] as const
+
+const TIPO_POR_EXTENSION: Record<string, string> = {
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls: 'application/vnd.ms-excel',
+  csv: 'text/csv',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  txt: 'text/plain',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+}
+
+/**
+ * Tipo del archivo: el del navegador si es conocido; si viene vacío o genérico
+ * (frecuente con `.md`, `.csv` o `.txt`), se deduce de la extensión.
+ */
+export function inferirMimeType(nombre: string, tipoNavegador?: string | null) {
+  const tipo = tipoNavegador?.trim().toLowerCase() ?? ''
+  if (tipo && tipo !== 'application/octet-stream' && esTipoArchivoAdmitido(tipo)) return tipo
+  const extension = nombre.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? ''
+  return TIPO_POR_EXTENSION[extension] ?? (tipo || 'application/octet-stream')
+}
+
 /** Tipos que se pueden mostrar en el navegador (`?ver=1`); el resto se descarga siempre. */
 export const TIPOS_EN_LINEA = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const
 

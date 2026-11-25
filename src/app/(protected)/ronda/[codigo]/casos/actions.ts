@@ -2,8 +2,9 @@
 
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { subirArchivoServidor } from '@/server/files'
-import { addPtCaseDocument, addPtCaseMessage, createPtCase, getRondaByCodigo, getRondaParticipantePT, submitPtCase } from '@/server/rondas'
+import { inferirMimeType } from '@/lib/archivos'
+import { retirar, subirArchivoServidor } from '@/server/files'
+import { addPtCaseDocument, addPtCaseMessage, createPtCase, getPtCase, getRondaByCodigo, getRondaParticipantePT, submitPtCase } from '@/server/rondas'
 
 function text(data: FormData, key: string) { return String(data.get(key) ?? '').trim() }
 
@@ -14,30 +15,53 @@ export async function createCaseAction(codigo: string, rondaId: string, data: Fo
   redirect(`/ronda/${codigo}/casos/${id}`)
 }
 
+const CATEGORIAS_CASO = ['analisis_causa', 'plan_accion', 'implementacion', 'verificacion_eficacia'] as const
+type CategoriaCaso = (typeof CATEGORIAS_CASO)[number]
+const TAMANO_MAXIMO_CASO = 15 * 1024 * 1024
+const TIPOS_CASO = [
+  'application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'text/csv',
+  'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+]
+
+/**
+ * F4 (#8): antes de tocar Drive se comprueba que el caso exista, sea del participante
+ * (la query de Convex lo exige), pertenezca a la ronda y admita documentos.
+ */
+async function casoParaSubida(codigo: string, casoId: string) {
+  const ronda = await getRondaByCodigo(codigo)
+  const participante = ronda ? await getRondaParticipantePT(ronda.id) : null
+  if (!ronda || !participante) throw new Error('No tiene acceso a este caso.')
+  const datos = await getPtCase(casoId).catch(() => null)
+  if (!datos || datos.admin || datos.caso.rondaId !== ronda.id) throw new Error('No tiene acceso a este caso.')
+  if (datos.caso.estado !== 'abierto' && datos.caso.estado !== 'esperando_participante') throw new Error('El caso no admite documentos en este estado.')
+  return { ronda, participante, caso: datos.caso }
+}
+
 export async function uploadCaseDocumentAction(codigo: string, casoId: string, data: FormData) {
   const file = data.get('archivo')
   const categoria = text(data, 'categoria')
   if (!(file instanceof File) || !file.size) throw new Error('Seleccione un archivo.')
-  if (file.size > 15 * 1024 * 1024) throw new Error('El archivo supera el límite de 15 MB.')
-  const allowedTypes = new Set([
-    'application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'text/csv',
-    'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  ])
-  if (!allowedTypes.has(file.type)) throw new Error('Solo se admiten PDF, imágenes, CSV y hojas de cálculo.')
-  if (!['analisis_causa', 'plan_accion', 'implementacion', 'verificacion_eficacia'].includes(categoria)) throw new Error('Categoría inválida.')
-  const ronda = await getRondaByCodigo(codigo)
-  const participante = ronda ? await getRondaParticipantePT(ronda.id) : null
-  if (!ronda || !participante) throw new Error('No tiene acceso a este caso.')
+  if (file.size > TAMANO_MAXIMO_CASO) throw new Error('El archivo supera el límite de 15 MB.')
+  const mimeType = inferirMimeType(file.name, file.type)
+  if (!TIPOS_CASO.includes(mimeType)) throw new Error('Solo se admiten PDF, imágenes, CSV y hojas de cálculo.')
+  if (!(CATEGORIAS_CASO as readonly string[]).includes(categoria)) throw new Error('Categoría inválida.')
+  const { ronda, participante, caso } = await casoParaSubida(codigo, casoId)
   // F3: documento del caso en Drive, visible solo para el participante y el equipo.
   const { archivoId } = await subirArchivoServidor({
     nombre: file.name,
-    mimeType: file.type,
+    mimeType,
     contenido: file,
-    tiposPermitidos: [...allowedTypes],
-    tamanoMaximo: 15 * 1024 * 1024,
-    destino: { visibilidad: 'participante', rondaId: ronda.id, rondaParticipanteId: participante.id, ruta: ['Rondas', ronda.codigo, 'Casos', casoId] },
+    tiposPermitidos: TIPOS_CASO,
+    tamanoMaximo: TAMANO_MAXIMO_CASO,
+    destino: { visibilidad: 'participante', rondaId: ronda.id, rondaParticipanteId: participante.id, entidadTipo: 'sgcCasos', ruta: ['Rondas', ronda.codigo, 'Casos', caso.codigo] },
   })
-  await addPtCaseDocument({ casoId, categoria: categoria as 'analisis_causa' | 'plan_accion' | 'implementacion' | 'verificacion_eficacia', archivoId, nombreArchivo: file.name, contentType: file.type })
+  try {
+    await addPtCaseDocument({ casoId, categoria: categoria as CategoriaCaso, archivoId, nombreArchivo: file.name, contentType: mimeType })
+  } catch (error) {
+    // El archivo aún no está vinculado: se retira para no dejarlo huérfano en Drive.
+    await retirar(archivoId).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivoId, e))
+    throw error
+  }
   revalidatePath(`/ronda/${codigo}/casos/${casoId}`)
 }
 

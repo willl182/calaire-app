@@ -14,6 +14,7 @@ import {
 } from '@/server/sgc'
 import { rutaTransversal } from '@/server/archivos-rutas'
 import { subirArchivoServidor } from '@/server/files'
+import { inferirMimeType, TIPOS_DOCUMENTO_SGC } from '@/lib/archivos'
 
 function parseText(formData: FormData, key: string) {
   return String(formData.get(key) ?? '').trim()
@@ -106,11 +107,14 @@ export async function registrarVersionOficialAction(formData: FormData) {
     const file = formData.get('archivo')
     if (!(file instanceof File) || file.size === 0) throw new Error('La version oficial exige archivo.')
     // F2: versión oficial en Drive (servicio común), carpeta transversal del SGC.
+    // F4 (#7): Markdown y texto plano también son versiones oficiales válidas.
+    const mimeType = inferirMimeType(file.name, file.type)
     const uploaded = await subirArchivoServidor({
       nombre: file.name,
-      mimeType: file.type || 'application/octet-stream',
+      mimeType,
       contenido: file,
-      destino: { visibilidad: 'interna', ruta: rutaTransversal('SGC', 'Documentos') },
+      tiposPermitidos: TIPOS_DOCUMENTO_SGC,
+      destino: { visibilidad: 'interna', entidadTipo: 'documentoSgcVersiones', ruta: rutaTransversal('SGC', 'Documentos') },
     })
     await registrarVersionOficial({
       documentoId,
@@ -118,7 +122,7 @@ export async function registrarVersionOficialAction(formData: FormData) {
       estado: parseEstadoVersion(parseText(formData, 'estado')),
       archivoId: uploaded.archivoId,
       fileName: file.name,
-      contentType: file.type || 'application/octet-stream',
+      contentType: mimeType,
       size: file.size,
       hash: null,
       resumenCambios: parseText(formData, 'resumen_cambios') || 'Version oficial registrada.',

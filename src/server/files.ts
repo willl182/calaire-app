@@ -83,7 +83,8 @@ function traducirErrorConvex(error: unknown): ArchivoError {
  * F4 (críticos #1–#3): secreto compartido con Convex. Sin él, ninguna función de
  * `convex/archivos` responde, así que el navegador no puede llamarlas directamente.
  */
-function servidor() {
+/** Secreto compartido con Convex (también lo usa la API de agentes). */
+export function servidor() {
   const secreto = process.env.ARCHIVOS_SERVER_SECRET?.trim()
   if (!secreto || secreto.length < 32) {
     console.error('[archivos] falta ARCHIVOS_SERVER_SECRET (mínimo 32 caracteres) en el servidor de Next')
@@ -117,7 +118,7 @@ async function convex<T>(fn: (token: string) => Promise<T>, token?: string): Pro
 //   cambia, así que se verifica una vez por `driveFileId`.
 // ---------------------------------------------------------------------------
 
-type Acceso = { proveedor: 'drive' | 'convex'; driveFileId: string | null; storageUrl: string | null; nombre: string; mimeType: string; tamano: number }
+export type Acceso = { proveedor: 'drive' | 'convex'; driveFileId: string | null; storageUrl: string | null; nombre: string; mimeType: string; tamano: number }
 const TTL_PERMISO_MS = 30_000
 const MAX_ENTRADAS = 500
 type CachesDescarga = { permisos: Map<string, { acceso: Acceso; expira: number }>; vinculos: Set<string> }
@@ -325,12 +326,23 @@ export async function abrirDescarga(id: string, options: { range?: string | null
   const t0 = performance.now()
   const token = await tokenUsuario()
   const { acceso, desdeCache } = await accesoConCache(id, token)
-  const tPermiso = performance.now()
   if (!acceso) throw new ArchivoError(404, 'Archivo no encontrado.')
+  return servirAcceso(id, acceso, { ...options, permisoMs: performance.now() - t0, permisoDesde: desdeCache ? 'cache' : 'convex' })
+}
 
+/**
+ * Sirve el binario de un acceso ya autorizado (usuario de la app o API de agentes).
+ * `id` es el id del registro `archivos` que debe coincidir con `appProperties` en Drive.
+ */
+export async function servirAcceso(
+  id: string | null,
+  acceso: Acceso,
+  options: { range?: string | null; inline?: boolean; permisoMs?: number; permisoDesde?: string } = {},
+): Promise<Response> {
+  const tInicio = performance.now()
   let upstream: Response
   try {
-    if (acceso.proveedor === 'drive' && acceso.driveFileId) {
+    if (acceso.proveedor === 'drive' && acceso.driveFileId && id) {
       const [media, vinculado] = await Promise.all([
         fetchGoogleDriveFileMedia(acceso.driveFileId, { range: options.range }),
         verificarVinculo(id, acceso.driveFileId),
@@ -351,7 +363,7 @@ export async function abrirDescarga(id: string, options: { range?: string | null
     console.error('[archivos] error al leer el almacén', error)
     throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
   }
-  const tAlmacen = performance.now()
+  const almacenMs = performance.now() - tInicio
   if (upstream.status === 416) throw new ArchivoError(416, 'Rango de bytes no válido.')
   if (!upstream.ok || !upstream.body) {
     console.error('[archivos] el almacén respondió', upstream.status)
@@ -368,7 +380,7 @@ export async function abrirDescarga(id: string, options: { range?: string | null
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
     ...(enLinea ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
-    'Server-Timing': `permiso;dur=${(tPermiso - t0).toFixed(0)};desc="${desdeCache ? 'cache' : 'convex'}", almacen;dur=${(tAlmacen - tPermiso).toFixed(0)};desc="${acceso.proveedor}"`,
+    'Server-Timing': `permiso;dur=${(options.permisoMs ?? 0).toFixed(0)};desc="${options.permisoDesde ?? 'convex'}", almacen;dur=${almacenMs.toFixed(0)};desc="${acceso.proveedor}"`,
   })
   for (const nombre of ['content-length', 'content-range']) {
     const valor = upstream.headers.get(nombre)
@@ -440,7 +452,8 @@ export async function respuestaDesdeUrl(url: string, heredado: { nombre: string;
   })
 }
 
-async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string; archivoId: string }) {
+/** Sube bytes ya validados a una sesión resumable propia, ligados a su registro `archivos`. */
+export async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string; archivoId: string }) {
   const sesion = await createGoogleDriveResumableSession({
     name: args.nombre, mimeType: args.mimeType, size: args.bytes.byteLength, parentId: args.carpeta, appProperties: { calaireArchivoId: args.archivoId },
   })
