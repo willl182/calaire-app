@@ -1,4 +1,4 @@
-import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import type { Doc, Id } from '../_generated/dataModel'
@@ -267,16 +267,6 @@ export const getDocumentDownload = query({
   },
 })
 
-export const generateUploadUrl = mutation({
-  args: { casoId: v.id('sgcCasos') },
-  handler: async (ctx, { casoId }) => {
-    const { caso, admin } = await caseAccess(ctx, casoId)
-    if (admin) throw new ConvexError('Solo el responsable puede cargar documentos.')
-    if (!EDITABLE_CASE_STATES.has(caso.estado)) throw new ConvexError('El caso no admite documentos en este estado.')
-    return ctx.storage.generateUploadUrl()
-  },
-})
-
 export const addDocumentVersion = mutation({
   args: { casoId: v.id('sgcCasos'), categoria: category, ...refArchivoArgs, nombreArchivo: v.string(), contentType: v.string() },
   handler: async (ctx, args) => {
@@ -284,7 +274,7 @@ export const addDocumentVersion = mutation({
     if (admin) throw new ConvexError('Solo el responsable puede cargar documentos.')
     if (!EDITABLE_CASE_STATES.has(caso.estado)) throw new ConvexError('El caso no admite documentos en este estado.')
     if (!ALLOWED_CONTENT_TYPES.has(args.contentType) || !args.nombreArchivo.trim()) throw new ConvexError('Solo se admiten PDF, imágenes y hojas de cálculo.')
-    exigirUnaRef(args)
+    exigirArchivoNuevo(args)
     const metadata = await metadatosArchivo(ctx, args)
     if (!metadata || metadata.size > 15 * 1024 * 1024) throw new ConvexError('El archivo no existe o supera 15 MB.')
     if (args.archivoId) {
@@ -298,7 +288,7 @@ export const addDocumentVersion = mutation({
     if (!document) { const id = await ctx.db.insert('casoDocumentos', { casoId: args.casoId, categoria: args.categoria, createdAt: now, createdBy: by }); document = await ctx.db.get(id) }
     if (!document) throw new ConvexError('No fue posible crear el documento.')
     const versions = await ctx.db.query('casoDocumentoVersiones').withIndex('by_documentoId', q => q.eq('documentoId', document._id)).take(100)
-    const id = await ctx.db.insert('casoDocumentoVersiones', { documentoId: document._id, version: versions.length + 1, storageId: args.storageId ?? null, archivoId: args.archivoId ?? null, nombreArchivo: args.nombreArchivo.trim(), contentType: args.contentType, estado: 'borrador', createdAt: now, createdBy: by, enviadaAt: null })
+    const id = await ctx.db.insert('casoDocumentoVersiones', { documentoId: document._id, version: versions.length + 1, storageId: null, archivoId: args.archivoId ?? null, nombreArchivo: args.nombreArchivo.trim(), contentType: args.contentType, estado: 'borrador', createdAt: now, createdBy: by, enviadaAt: null })
     await writeAudit(ctx, { rondaId: caso.rondaId, actor: by, evento: 'pt.caso.documento_version.creada', detalle: `${args.categoria} v${versions.length + 1}`, targetTipo: 'casoDocumentoVersiones', targetId: id })
     return id
   },

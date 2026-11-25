@@ -93,17 +93,20 @@ describe('F-PSEA-19 en Drive', () => {
     ).rejects.toThrow(/asociado a otro registro/)
   })
 
-  test('exige exactamente una referencia de archivo', async () => {
+  test('exige archivoId y rechaza un storageId nuevo (F4: nada nuevo a Convex Storage)', async () => {
     const { t, rondaId, staff: s } = await preparar()
     const { actaId } = await s.mutation(api.sgc.index.inicializarActaInicio, { rondaId })
     const archivoId = await subir(s, { nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 4, rondaId })
     const storageId = await t.run((ctx) => ctx.storage.store(new Blob(['%PDF'], { type: 'application/pdf' })))
     await expect(
       s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, fileName: 'a.pdf', contentType: 'application/pdf', size: 4 }),
-    ).rejects.toThrow(/exactamente un archivo/)
+    ).rejects.toThrow(/archivoId/)
+    await expect(
+      s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, storageId, fileName: 'a.pdf', contentType: 'application/pdf', size: 4 }),
+    ).rejects.toThrow(/Google Drive/)
     await expect(
       s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, archivoId, storageId, fileName: 'a.pdf', contentType: 'application/pdf', size: 4 }),
-    ).rejects.toThrow(/exactamente un archivo/)
+    ).rejects.toThrow(/Google Drive/)
   })
 })
 

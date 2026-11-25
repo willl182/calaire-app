@@ -1,4 +1,4 @@
-import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlArchivoApp, urlDeRef, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, metadatosArchivo, refArchivoArgs, urlArchivoApp, urlDeRef, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -203,12 +203,12 @@ export const registrarFotoInstrumentoRondaConfig = {
     if (!item) throw new Error('Instrumento no encontrado.')
     if (!['image/jpeg', 'image/png'].includes(args.contentType)) throw new Error('Foto debe ser JPEG o PNG.')
     if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw new Error('Foto vacia o superior a 10 MB.')
-    exigirUnaRef(args)
+    exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored || stored.size !== args.size) throw new Error('Foto no disponible o metadata inconsistente.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id, rondaId: relacion.rondaId })
-    const storageId = args.storageId ?? null
+    const storageId = null
     const archivoId = args.archivoId ?? null
     await ctx.db.patch(item._id, args.tipoFoto === 'general'
       ? { fotoGeneralStorageId: storageId, fotoGeneralArchivoId: archivoId, fotoGeneralFileName: args.fileName, updatedAt: Date.now(), updatedBy: actor }
@@ -337,8 +337,8 @@ export const registrarExportacionesInstrumentosConfig = {
     if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
     if (relacion.revision !== args.revision) throw new Error('La revision exportada no coincide con la revision vigente.')
     if (!args.pdf.fileName.trim() || !args.xlsx.fileName.trim()) throw new Error('Nombre de exportacion obligatorio.')
-    exigirUnaRef(args.pdf)
-    exigirUnaRef(args.xlsx)
+    exigirArchivoNuevo(args.pdf)
+    exigirArchivoNuevo(args.xlsx)
     if ((args.pdf.archivoId ?? args.pdf.storageId) === (args.xlsx.archivoId ?? args.xlsx.storageId)) throw new Error('PDF y XLSX deben ser archivos diferentes.')
     if (args.pdf.contentType !== 'application/pdf') throw new Error('Tipo de archivo PDF invalido.')
     if (args.xlsx.contentType !== 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
@@ -369,10 +369,10 @@ export const registrarExportacionesInstrumentosConfig = {
     }
     const now = Date.now()
     await ctx.db.patch(relacion._id, {
-      pdfStorageId: args.pdf.storageId ?? null,
+      pdfStorageId: null,
       pdfArchivoId: args.pdf.archivoId ?? null,
       pdfRevision: args.revision,
-      xlsxStorageId: args.xlsx.storageId ?? null,
+      xlsxStorageId: null,
       xlsxArchivoId: args.xlsx.archivoId ?? null,
       xlsxRevision: args.revision,
       updatedAt: now,

@@ -1,4 +1,4 @@
-import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
@@ -73,9 +73,6 @@ export const getEstadoEvaluacionAdmin = query({
   },
 })
 
-export const generateUploadUrl = mutation({
-  args: {}, handler: async (ctx) => { await requireAdminIdentity(ctx); return ctx.storage.generateUploadUrl() },
-})
 
 export const startDraftImport = mutation({
   args: { rondaId: v.id('rondas'), importToken: v.string(), filasEsperadas: v.number() },
@@ -152,11 +149,11 @@ export const registrarInformeGeneral = mutation({
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', args.rondaId)).unique()
     if (!evaluation || evaluation.estado === 'publicada') throw new ConvexError('Primero importe un borrador no publicado.')
     if (args.contentType !== 'application/pdf' || args.size > 20 * 1024 * 1024) throw new ConvexError('Solo se admite PDF de máximo 20 MB.')
-    exigirUnaRef(args)
+    exigirArchivoNuevo(args)
     const metadata = await metadatosArchivo(ctx, args)
     if (!metadata || metadata.size !== args.size) throw new ConvexError('Archivo de storage inválido.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'ptEvaluaciones', entidadId: evaluation._id, rondaId: args.rondaId })
-    await ctx.db.patch(evaluation._id, { informeStorageId: args.storageId ?? null, informeArchivoId: args.archivoId ?? null, informeNombreArchivo: args.nombreArchivo, updatedAt: Date.now(), updatedBy: identity.subject })
+    await ctx.db.patch(evaluation._id, { informeStorageId: null, informeArchivoId: args.archivoId ?? null, informeNombreArchivo: args.nombreArchivo, updatedAt: Date.now(), updatedBy: identity.subject })
     return null
   },
 })

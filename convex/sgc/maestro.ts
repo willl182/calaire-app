@@ -2,7 +2,7 @@ import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import { canReadDocumentoSgc, DOCUMENTO_SGC_CONTENT_TYPES, normalizeCodigoDocumento, requireSgcManage, requireSgcViewer, requireSgcViewerAccess, SgcMutationConfig, SgcQueryConfig, writeGlobalAudit } from './shared'
-import { exigirUnaRef, refArchivoArgs, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, refArchivoArgs, vincularArchivo } from '../archivos/vinculo'
 
 const familiaValidator = v.union(v.literal('DG'), v.literal('P'), v.literal('I'), v.literal('F'), v.literal('OTRO'))
 const estadoDocumentoValidator = v.union(v.literal('borrador'), v.literal('vigente'), v.literal('obsoleto'), v.literal('en_revision'))
@@ -376,7 +376,7 @@ export const registrarVersionOficialConfig = {
     const documento = await ctx.db.get(args.documentoId)
     if (!documento) throw new Error('Documento SGC no encontrado.')
     if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) throw new Error('Tipo de archivo no permitido para documento SGC.')
-    exigirUnaRef(args)
+    exigirArchivoNuevo(args)
     const anteriores = await ctx.db.query('documentoSgcVersiones').withIndex('by_documentoId', (q) => q.eq('documentoId', args.documentoId)).collect()
     const now = Date.now()
     const version = args.version ?? Math.max(0, ...anteriores.map((item) => item.version ?? 0)) + 1
@@ -394,7 +394,7 @@ export const registrarVersionOficialConfig = {
       fechaVigencia: normalizeNullable(args.fechaVigencia),
       cambioResumen: args.resumenCambios.trim(),
       resumenCambios: args.resumenCambios.trim(),
-      storageId: args.storageId ?? null,
+      storageId: null,
       archivoId: args.archivoId ?? null,
       fileName: args.fileName,
       contentType: args.contentType,

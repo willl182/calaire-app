@@ -4,9 +4,13 @@ import { readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+// F4: los archivos nuevos van a Google Drive (nunca a Convex Storage). Se reutiliza el
+// cliente mínimo de Drive de Convex (Node ≥ 22.18 ejecuta TypeScript sin compilar).
+import { carpetaArchivosDrive, driveConfigurado, subirArchivoDrive } from '../convex/_lib/driveNode.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const identity = JSON.stringify({
+  subject: 'seed-sgc',
   tokenIdentifier: 'seed|sgc',
   email: 'seed@calaire.local',
   roles: ['admin_sgc'],
@@ -61,19 +65,34 @@ function contentTypeFor(path) {
   return contentTypes.get(extension) ?? 'application/octet-stream'
 }
 
-async function uploadToStorage(filePath, contentType) {
-  const uploadUrl = runConvex('sgc/index:generateUploadUrl', {})
+/**
+ * Sube el archivo a Drive (`Archivos de la aplicación / SGC / Documentos`) y lo registra
+ * como `archivo` interno: pendiente → binario en Drive ligado por appProperties → activo.
+ * Variables: `GOOGLE_DRIVE_*` del entorno (se carga `.env.local` si existe).
+ */
+async function uploadToDrive(filePath, contentType) {
   const bytes = await readFile(filePath)
-  const response = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': contentType },
-    body: bytes,
+  const nombre = basename(filePath)
+  const carpetaId = await carpetaArchivosDrive(['SGC', 'Documentos'])
+  const archivoId = runConvex('archivos/index:crearArchivoPendiente', {
+    nombre,
+    mimeType: contentType,
+    tamano: bytes.byteLength,
+    driveFolderId: carpetaId,
+    visibilidad: 'interna',
+    entidadTipo: 'documentoSgcVersiones',
   })
-  if (!response.ok) throw new Error(`No fue posible subir ${filePath}: ${response.status} ${response.statusText}`)
-  return { uploaded: await response.json(), bytes }
+  const subido = await subirArchivoDrive({ nombre, mimeType: contentType, bytes: new Uint8Array(bytes), carpetaId, appProperties: { calaireArchivoId: archivoId } })
+  runConvex('archivos/index:confirmarArchivo', { archivoId, driveFileId: subido.driveFileId, tamano: subido.tamano })
+  return { archivoId, bytes }
 }
 
 async function main() {
+  const envLocal = join(root, '.env.local')
+  if (existsSync(envLocal) && !process.argv.includes('--prod')) process.loadEnvFile(envLocal)
+  if (!dryRun && !driveConfigurado()) {
+    throw new Error('Configure GOOGLE_DRIVE_ROOT_FOLDER_ID y las credenciales GOOGLE_DRIVE_* para subir a Google Drive.')
+  }
   const seed = JSON.parse(await readFile(join(root, 'dev/import/documentos_sgc.seed.json'), 'utf8'))
   const maestro = runConvex('sgc/index:listSgcMaestro', {
     ambito: null,
@@ -122,13 +141,13 @@ async function main() {
       else summary.uploaded += 1
       continue
     }
-    const { uploaded, bytes } = await uploadToStorage(filePath, contentType)
+    const { archivoId, bytes } = await uploadToDrive(filePath, contentType)
     const hash = createHash('sha256').update(bytes).digest('hex')
     runConvex('sgc/index:registrarVersionOficial', {
       documentoId: doc._id,
       version: nextVersionByDoc.get(doc._id) ?? 1,
       estado: 'vigente',
-      storageId: uploaded.storageId,
+      archivoId,
       fileName: basename(filePath),
       contentType,
       size: bytes.byteLength,

@@ -98,7 +98,7 @@ export async function registrarDocumentoSgcVersion(args: {
   documentoId: string
   fechaVigencia: string | null
   resumenCambios: string
-  storageId: string | null
+  archivoId: string | null
   fileName: string | null
   contentType: string | null
   size: number | null
@@ -108,7 +108,8 @@ export async function registrarDocumentoSgcVersion(args: {
   return fetchMutation(api.sgc.index.registrarDocumentoSgcVersion, {
     ...args,
     documentoId: args.documentoId as Id<'documentosSgc'>,
-    storageId: args.storageId as Id<'_storage'> | null
+    storageId: null,
+    archivoId: args.archivoId as Id<'archivos'> | null,
   }, { token })
 }
 

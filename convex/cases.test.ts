@@ -33,9 +33,21 @@ async function uploadVersion(
   categoria: 'analisis_causa' | 'plan_accion' | 'implementacion',
   name = `${categoria}.pdf`,
 ) {
-  const storageId = await t.run(ctx => ctx.storage.store(new Blob(['contenido'], { type: 'application/pdf' })))
+  const archivoId = await archivoDelResponsable(t, casoId, name)
   return t.withIdentity({ subject: 'owner', email: 'owner@example.com' }).mutation(api.pt.cases.addDocumentVersion, {
-    casoId, categoria, storageId, nombreArchivo: name, contentType: 'application/pdf',
+    casoId, categoria, archivoId, nombreArchivo: name, contentType: 'application/pdf',
+  })
+}
+
+/** F4: los documentos del caso se suben a Drive; aquí se simula el `archivo` ya confirmado. */
+async function archivoDelResponsable(t: ReturnType<typeof convexTest>, casoId: Awaited<ReturnType<typeof prepareCase>>['casoId'], nombre: string) {
+  return t.run(async ctx => {
+    const caso = (await ctx.db.get(casoId))!
+    return ctx.db.insert('archivos', {
+      proveedor: 'drive', driveFileId: `drive-${nombre}`, driveFolderId: 'carpeta', storageId: null, nombre, mimeType: 'application/pdf', tamano: 9,
+      rondaId: caso.rondaId, entidadTipo: null, entidadId: null, visibilidad: 'participante', rondaParticipanteId: caso.rondaParticipanteId ?? null,
+      estado: 'activo', subidoPor: 'owner', subidoAt: Date.now(),
+    })
   })
 }
 
@@ -178,9 +190,9 @@ describe('expedientes correctivos PT', () => {
     expect(submitted.audits.some(item => item.evento === 'pt.caso.enviado_revision')).toBe(true)
     expect(submitted.notifications.some(item => item.titulo === 'Documentación enviada a revisión')).toBe(true)
 
-    const extraStorageId = await t.run(ctx => ctx.storage.store(new Blob(['cambio'], { type: 'application/pdf' })))
+    const extraArchivoId = await archivoDelResponsable(t, casoId, 'cambio.pdf')
     await expect(owner.mutation(api.pt.cases.addDocumentVersion, {
-      casoId, categoria: 'analisis_causa', storageId: extraStorageId,
+      casoId, categoria: 'analisis_causa', archivoId: extraArchivoId,
       nombreArchivo: 'cambio.pdf', contentType: 'application/pdf',
     })).rejects.toThrow('no admite documentos')
     expect(await t.run(ctx => ctx.db.query('casoDocumentoVersiones').collect())).toHaveLength(3)
@@ -194,7 +206,6 @@ describe('expedientes correctivos PT', () => {
     await owner.mutation(api.pt.cases.submitForReview, { casoId })
     await admin.mutation(api.pt.cases.reviewDocumentation, { casoId, decision: 'ajustes', observacion: 'Actualizar únicamente el plan.' })
 
-    await expect(admin.mutation(api.pt.cases.generateUploadUrl, { casoId })).rejects.toThrow('Solo el responsable')
     await expect(owner.mutation(api.pt.cases.submitForReview, { casoId })).rejects.toThrow('al menos una versión nueva')
     await uploadVersion(t, casoId, 'plan_accion', 'plan-v2.pdf')
     await owner.mutation(api.pt.cases.submitForReview, { casoId })

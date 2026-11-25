@@ -17,7 +17,12 @@ test('rondas rechaza una consulta protegida sin identidad', async () => {
 test('fichas rechaza una mutacion protegida sin identidad', async () => {
   const t = convexTest(schema, modules)
 
-  await expect(t.mutation(api.fichas.index.generateFichaUploadUrl)).rejects.toThrow(/Autenticacion requerida/)
+  const rondaParticipanteId = await t.run(async (ctx) => {
+    const rondaId = await ctx.db.insert('rondas', { codigo: 'R-FICHA', nombre: 'Ronda ficha', estado: 'activa', createdAt: Date.now() })
+    return ctx.db.insert('rondaParticipantes', { rondaId, workosUserId: 'user-1', email: 'u@lab.test', invitadoAt: Date.now(), participantProfile: 'member' })
+  })
+
+  await expect(t.mutation(api.fichas.index.getOrCreateFicha, { rondaParticipanteId })).rejects.toThrow(/Autenticacion requerida/)
 })
 
 test('pt rechaza una consulta protegida sin identidad incluso con una ronda valida', async () => {

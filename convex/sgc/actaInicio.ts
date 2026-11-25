@@ -1,4 +1,4 @@
-import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -192,14 +192,14 @@ export const registrarDocxActaInicioConfig = {
     const acta = await ctx.db.get(args.actaId)
     if (!acta) throw new Error('Acta no encontrada.')
     if (args.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') throw new Error('El archivo generado debe ser DOCX.')
-    exigirUnaRef(args)
+    exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored || stored.size !== args.size) throw new Error('Archivo DOCX no disponible o metadata inconsistente.')
     if (stored.contentType && stored.contentType !== args.contentType) throw new Error('El objeto almacenado no es un DOCX.')
     const organizadores = (await getFirmantes(ctx, acta._id)).filter((item) => item.tipo === 'organizador')
     if (organizadores.length !== 2 || organizadores.some((item) => !item.nombre.trim() || !item.entidad.trim())) throw new Error('Complete exactamente dos organizadores antes de generar.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
-    await ctx.db.patch(acta._id, { docxStorageId: args.storageId ?? null, docxArchivoId: args.archivoId ?? null, docxFileName: args.fileName, estado: 'docx_generado', updatedAt: Date.now(), updatedBy: actor })
+    await ctx.db.patch(acta._id, { docxStorageId: null, docxArchivoId: args.archivoId ?? null, docxFileName: args.fileName, estado: 'docx_generado', updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: acta.rondaId, actor, evento: 'sgc.f19.docx_generado', targetTipo: 'sgcActasInicio', targetId: acta._id })
     return null
   },
@@ -216,13 +216,13 @@ export const registrarPdfFirmadoActaInicioConfig = {
     const fileName = args.fileName.trim()
     if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
     if (args.size <= 0 || args.size > 25 * 1024 * 1024) throw new Error('PDF vacio o superior a 25 MB.')
-    exigirUnaRef(args)
+    exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored || stored.size !== args.size) throw new Error('PDF no disponible o metadata inconsistente.')
     // El contentType confiable es el registrado por storage, no el enviado por el cliente.
     if (stored.contentType && stored.contentType !== 'application/pdf') throw new Error('El objeto almacenado no es un PDF.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
-    await ctx.db.patch(acta._id, { pdfStorageId: args.storageId ?? null, pdfArchivoId: args.archivoId ?? null, pdfFileName: fileName, publicaParticipante: false, estado: 'pdf_firmado_cargado', updatedAt: Date.now(), updatedBy: actor })
+    await ctx.db.patch(acta._id, { pdfStorageId: null, pdfArchivoId: args.archivoId ?? null, pdfFileName: fileName, publicaParticipante: false, estado: 'pdf_firmado_cargado', updatedAt: Date.now(), updatedBy: actor })
     const recurso = await getRecurso(ctx, acta.rondaId)
     if (recurso) {
       await ctx.db.patch(recurso._id, {

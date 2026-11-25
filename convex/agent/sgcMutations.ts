@@ -1,6 +1,7 @@
 import { v } from 'convex/values'
 import { defineAgentMutation } from './definitions'
 import { FORMATOS_ARCHIVO, REVISION_CHECKS, requireAgentAdmin, writeAudit } from './shared'
+import { MENSAJE_STORAGE_RECHAZADO } from '../archivos/vinculo'
 
 export const createOrUpdatePlanRondaDefinition = defineAgentMutation({
   args: {
@@ -243,51 +244,24 @@ export const createEvidenciaSeriesDefinition = defineAgentMutation({
   },
 })
 
+/**
+ * F4: la API de agentes ya no registra evidencias con `storageId` (Convex Storage).
+ * Las evidencias nuevas van a Google Drive con el servicio común de archivos.
+ * Se conserva la ruta para responder con un error claro a clientes antiguos.
+ */
 export const registrarEvidenciaVersionDefinition = defineAgentMutation({
   args: {
     apiKey: v.string(),
     serieId: v.id('sgcEvidenciaSeries'),
-    storageId: v.id('_storage'),
-    fileName: v.string(),
-    contentType: v.string(),
-    size: v.number(),
-    hash: v.union(v.string(), v.null()),
+    storageId: v.optional(v.id('_storage')),
+    fileName: v.optional(v.string()),
+    contentType: v.optional(v.string()),
+    size: v.optional(v.number()),
+    hash: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
-    const agent = await requireAgentAdmin(ctx, args.apiKey)
-    const actor = agent.email
-    const serie = await ctx.db.get(args.serieId)
-    if (!serie) throw new Error('Serie de evidencia no encontrada.')
-    if (!FORMATOS_ARCHIVO.includes(serie.formato as (typeof FORMATOS_ARCHIVO)[number])) {
-      throw new Error('Este formato no admite evidencia de archivo en Fase 1.')
-    }
-    if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
-    const allowed = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv', 'image/png', 'image/jpeg']
-    if (!allowed.includes(args.contentType)) throw new Error('Tipo de archivo no permitido.')
-
-    const anteriores = await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_serieId', (q) => q.eq('serieId', args.serieId)).collect()
-    for (const anterior of anteriores.filter((v0) => v0.estado === 'vigente')) {
-      await ctx.db.patch(anterior._id, { estado: 'reemplazada', updatedAt: Date.now(), updatedBy: actor })
-    }
-    const now = Date.now()
-    const id = await ctx.db.insert('sgcEvidenciaVersiones', {
-      serieId: args.serieId,
-      rondaId: serie.rondaId,
-      storageId: args.storageId,
-      version: anteriores.length + 1,
-      estado: 'vigente',
-      fileName: args.fileName,
-      contentType: args.contentType,
-      size: args.size,
-      hash: args.hash,
-      motivoRetiro: null,
-      createdAt: now,
-      createdBy: actor,
-      updatedAt: now,
-      updatedBy: actor,
-    })
-    await writeAudit(ctx, { rondaId: serie.rondaId, actor, evento: 'sgc.evidencia.version_registrada', targetTipo: 'sgcEvidenciaVersiones', targetId: id })
-    return id
+    await requireAgentAdmin(ctx, args.apiKey)
+    throw new Error(MENSAJE_STORAGE_RECHAZADO)
   },
 })
 

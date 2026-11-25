@@ -30,10 +30,11 @@ export const markGenerating = internalMutation({
   },
 })
 
-export const markResult = internalMutation({
-  args: { certificateId: v.id('ptCertificados'), storageId: v.union(v.id('_storage'), v.null()), error: v.union(v.string(), v.null()) },
+/** F4: solo registra fallos; el certificado generado se guarda en Drive con `markResultDrive`. */
+export const markFailed = internalMutation({
+  args: { certificateId: v.id('ptCertificados'), error: v.string() },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.certificateId, { estado: args.storageId ? 'generado' : 'fallido', storageId: args.storageId, error: args.error, updatedAt: Date.now() })
+    await ctx.db.patch(args.certificateId, { estado: 'fallido', error: args.error, updatedAt: Date.now() })
   },
 })
 

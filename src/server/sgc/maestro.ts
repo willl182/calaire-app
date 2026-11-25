@@ -213,8 +213,7 @@ export async function registrarVersionOficial(args: {
   documentoId: string
   version: number | null
   estado: DocumentoSgcVersion['estado']
-  storageId?: string
-  archivoId?: string
+  archivoId: string
   fileName: string
   contentType: string
   size: number
@@ -231,8 +230,7 @@ export async function registrarVersionOficial(args: {
   return fetchMutation(api.sgc.index.registrarVersionOficial, {
     ...args,
     documentoId: args.documentoId as Id<'documentosSgc'>,
-    storageId: args.storageId ? (args.storageId as Id<'_storage'>) : undefined,
-    archivoId: args.archivoId ? (args.archivoId as Id<'archivos'>) : undefined,
+    archivoId: args.archivoId as Id<'archivos'>,
   }, { token })
 }
 

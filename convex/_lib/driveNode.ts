@@ -15,6 +15,9 @@ export const CARPETA_ARCHIVOS_APP = 'Archivos de la aplicación'
 
 type Env = Record<string, string | undefined>
 
+export const MENSAJE_DRIVE_NO_CONFIGURADO =
+  'Google Drive no está configurado en Convex (GOOGLE_DRIVE_ROOT_FOLDER_ID y credenciales GOOGLE_DRIVE_*). Configúrelo y reintente la generación del certificado.'
+
 function valor(env: Env, nombre: string) {
   return env[nombre]?.trim() || null
 }
@@ -73,13 +76,26 @@ async function carpeta(accessToken: string, nombre: string, padre: string) {
   return id
 }
 
-/** Sube un archivo pequeño a `raíz / Archivos de la aplicación / ...ruta`. */
-export async function subirArchivoDrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; ruta: readonly string[] }, env: Env = process.env) {
-  const accessToken = await token(env)
+/** Busca o crea `raíz / Archivos de la aplicación / ...ruta` y devuelve el id de la última carpeta. */
+export async function carpetaArchivosDrive(ruta: readonly string[], env: Env = process.env, accessToken?: string) {
+  const tokenAcceso = accessToken ?? (await token(env))
   let padre = valor(env, 'GOOGLE_DRIVE_ROOT_FOLDER_ID')!
-  for (const segmento of [CARPETA_ARCHIVOS_APP, ...args.ruta]) padre = await carpeta(accessToken, segmento, padre)
+  for (const segmento of [CARPETA_ARCHIVOS_APP, ...ruta]) padre = await carpeta(tokenAcceso, segmento, padre)
+  return padre
+}
+
+/**
+ * Sube un archivo pequeño (multipart) a `carpetaId` o a `raíz / Archivos de la aplicación / ...ruta`.
+ * `appProperties.calaireArchivoId` liga el binario con su registro `archivos` (F4).
+ */
+export async function subirArchivoDrive(
+  args: { nombre: string; mimeType: string; bytes: Uint8Array; ruta?: readonly string[]; carpetaId?: string; appProperties?: Record<string, string> },
+  env: Env = process.env,
+) {
+  const accessToken = await token(env)
+  const padre = args.carpetaId ?? (await carpetaArchivosDrive(args.ruta ?? [], env, accessToken))
   const limite = `calaire${Date.now().toString(36)}`
-  const cabecera = `--${limite}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: args.nombre, mimeType: args.mimeType, parents: [padre] })}\r\n--${limite}\r\nContent-Type: ${args.mimeType}\r\n\r\n`
+  const cabecera = `--${limite}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: args.nombre, mimeType: args.mimeType, parents: [padre], ...(args.appProperties ? { appProperties: args.appProperties } : {}) })}\r\n--${limite}\r\nContent-Type: ${args.mimeType}\r\n\r\n`
   const cuerpo = new Blob([cabecera, args.bytes as BlobPart, `\r\n--${limite}--`])
   const respuesta = await fetch(`${UPLOAD}/files?uploadType=multipart&supportsAllDrives=true&fields=id,size`, {
     method: 'POST',

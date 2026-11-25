@@ -10,11 +10,18 @@ type Ctx = QueryCtx | MutationCtx
 
 export type RefArchivo = { storageId?: Id<'_storage'> | null; archivoId?: Id<'archivos'> | null }
 
-/** Args de mutación: el servidor envía `archivoId` (Drive) o, en código heredado, `storageId`. */
+/**
+ * Args de mutación. `storageId` se conserva en el validador solo para responder con
+ * un error claro: F4 (regla del usuario) prohíbe registrar archivos nuevos en Convex
+ * Storage. Lo heredado se lee desde el esquema, nunca se vuelve a registrar.
+ */
 export const refArchivoArgs = {
   storageId: v.optional(v.id('_storage')),
   archivoId: v.optional(v.id('archivos')),
 }
+
+export const MENSAJE_STORAGE_RECHAZADO =
+  'Los archivos nuevos se guardan en Google Drive: indique archivoId. Convex Storage solo conserva archivos heredados.'
 
 export function urlArchivoApp(archivoId: Id<'archivos'> | string) {
   return `/api/archivos/${encodeURIComponent(String(archivoId))}`
@@ -24,8 +31,10 @@ export function tieneArchivo(ref: RefArchivo) {
   return Boolean(ref.archivoId || ref.storageId)
 }
 
-export function exigirUnaRef(ref: RefArchivo) {
-  if (Boolean(ref.archivoId) === Boolean(ref.storageId)) throw new Error('Indique exactamente un archivo (archivoId o storageId).')
+/** Datos nuevos: exige `archivoId` (Drive) y rechaza cualquier `storageId`. */
+export function exigirArchivoNuevo(ref: RefArchivo): asserts ref is { archivoId: Id<'archivos'>; storageId?: undefined | null } {
+  if (ref.storageId) throw new Error(MENSAJE_STORAGE_RECHAZADO)
+  if (!ref.archivoId) throw new Error('Indique el archivo subido a Google Drive (archivoId).')
 }
 
 /** Metadatos confiables del binario: los registrados por el almacén, no los que envía el cliente. */

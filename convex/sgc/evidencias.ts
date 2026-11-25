@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import { FORMATOS_ARCHIVO_SUBIBLES, formatoValidator, requireSgcManage, requireParticipanteOAdmin, writeAudit, SgcQueryConfig, SgcMutationConfig } from './shared'
-import { exigirUnaRef, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 
 const listEvidenciaSeriesArgs = { rondaId: v.id('rondas') }
 
@@ -102,7 +102,7 @@ export const registrarEvidenciaVersionConfig = {
     if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
     const allowed = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv', 'image/png', 'image/jpeg']
     if (!allowed.includes(args.contentType)) throw new Error('Tipo de archivo no permitido.')
-    exigirUnaRef(args)
+    exigirArchivoNuevo(args)
 
     const anteriores = await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_serieId', (q) => q.eq('serieId', args.serieId)).collect()
     for (const anterior of anteriores.filter((v0) => v0.estado === 'vigente')) {
@@ -112,7 +112,7 @@ export const registrarEvidenciaVersionConfig = {
     const id = await ctx.db.insert('sgcEvidenciaVersiones', {
       serieId: args.serieId,
       rondaId: serie.rondaId,
-      storageId: args.storageId ?? null,
+      storageId: null,
       archivoId: args.archivoId ?? null,
       version: anteriores.length + 1,
       estado: 'vigente',

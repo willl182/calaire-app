@@ -5,7 +5,7 @@ import QRCode from 'qrcode'
 import { v } from 'convex/values'
 import { internalAction } from '../_generated/server'
 import { internal } from '../_generated/api'
-import { driveConfigurado, subirArchivoDrive } from '../_lib/driveNode'
+import { driveConfigurado, MENSAJE_DRIVE_NO_CONFIGURADO, subirArchivoDrive } from '../_lib/driveNode'
 
 function ascii(value: string) { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '') }
 
@@ -31,18 +31,14 @@ export const generate = internalAction({
       page.drawText(ascii(`Emitido: ${new Date().toISOString().slice(0, 10)}`), { x: 90, y: 170, size: 11, font })
       const qr = await pdf.embedPng(qrDataUrl); page.drawImage(qr, { x: 650, y: 70, width: 120, height: 120 }); page.drawText('Verificacion', { x: 675, y: 55, size: 9, font })
       const bytes = new Uint8Array(await pdf.save())
-      if (driveConfigurado()) {
-        // F3: Drive es el almacén oficial; el participante descarga por `/api/archivos/<id>`.
-        const nombre = `certificado-${data.ronda.codigo}-${data.participantCode}.pdf`
-        const subido = await subirArchivoDrive({ nombre, mimeType: 'application/pdf', bytes, ruta: ['Rondas', data.ronda.codigo, 'Certificados'] })
-        await ctx.runMutation(internal.pt.certificates.markResultDrive, { certificateId, nombre, ...subido })
-      } else {
-        // Sin credenciales de Drive en Convex: se conserva el comportamiento heredado.
-        const storageId = await ctx.storage.store(new Blob([bytes], { type: 'application/pdf' }))
-        await ctx.runMutation(internal.pt.certificates.markResult, { certificateId, storageId, error: null })
-      }
+      // F4: Drive es el único almacén. Sin credenciales en Convex el certificado queda
+      // `fallido` con un mensaje claro (reintento manual tras configurar); nunca va a Convex Storage.
+      if (!driveConfigurado()) throw new Error(MENSAJE_DRIVE_NO_CONFIGURADO)
+      const nombre = `certificado-${data.ronda.codigo}-${data.participantCode}.pdf`
+      const subido = await subirArchivoDrive({ nombre, mimeType: 'application/pdf', bytes, ruta: ['Rondas', data.ronda.codigo, 'Certificados'] })
+      await ctx.runMutation(internal.pt.certificates.markResultDrive, { certificateId, nombre, ...subido })
     } catch (error) {
-      await ctx.runMutation(internal.pt.certificates.markResult, { certificateId, storageId: null, error: error instanceof Error ? error.message.slice(0, 500) : 'Error de generación.' })
+      await ctx.runMutation(internal.pt.certificates.markFailed, { certificateId, error: error instanceof Error ? error.message.slice(0, 500) : 'Error de generación.' })
     }
     return null
   },

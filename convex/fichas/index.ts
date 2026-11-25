@@ -1,8 +1,8 @@
-import { urlDeRef } from '../archivos/vinculo'
+import { MENSAJE_STORAGE_RECHAZADO, urlDeRef } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import { query, mutation, QueryCtx, MutationCtx } from '../_generated/server'
 import { Doc, Id } from '../_generated/dataModel'
-import { requireIdentity, requireManagerIdentity, requireParticipantOrAdminForFicha, requireParticipantOrAdminForRondaParticipante } from '../access'
+import { requireManagerIdentity, requireParticipantOrAdminForFicha, requireParticipantOrAdminForRondaParticipante } from '../access'
 
 async function getLatestFichaByRondaParticipante(
   ctx: QueryCtx | MutationCtx,
@@ -180,14 +180,6 @@ export const findFichaTemplateByLookup = query({
     )
 
     return { ...ficha, acompanantes: acompanantesConUrl, analizadores, instrumentos }
-  },
-})
-
-export const generateFichaUploadUrl = mutation({
-  args: {},
-  handler: async (ctx) => {
-    await requireIdentity(ctx)
-    return ctx.storage.generateUploadUrl()
   },
 })
 
@@ -401,8 +393,16 @@ export const adminUpsertFichaScalar = mutation({
 async function validarArchivosArl(
   ctx: MutationCtx,
   ficha: Doc<'fichasRegistro'>,
-  items: Array<{ seguridadSocialArlArchivoId?: Id<'archivos'> | null }>,
+  items: Array<{ seguridadSocialArlArchivoId?: Id<'archivos'> | null; seguridadSocialArlStorageId?: Id<'_storage'> | null }>,
+  existentes: Array<Doc<'fichasAcompanantes'>>,
 ) {
+  // F4: un PDF heredado de Convex Storage solo se conserva; nunca se registra uno nuevo.
+  const heredados = new Set(existentes.map((r) => r.seguridadSocialArlStorageId).filter(Boolean).map(String))
+  for (const item of items) {
+    if (item.seguridadSocialArlStorageId && !heredados.has(String(item.seguridadSocialArlStorageId))) {
+      throw new Error(MENSAJE_STORAGE_RECHAZADO)
+    }
+  }
   for (const item of items) {
     if (!item.seguridadSocialArlArchivoId) continue
     const archivo = await ctx.db.get(item.seguridadSocialArlArchivoId)
@@ -443,7 +443,7 @@ export const replaceAcompanantes = mutation({
       .query('fichasAcompanantes')
       .withIndex('by_ficha', (q) => q.eq('fichaId', fichaId))
       .collect()
-    await validarArchivosArl(ctx, ficha, items)
+    await validarArchivosArl(ctx, ficha, items, existing)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
     await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })
@@ -479,7 +479,7 @@ export const adminReplaceAcompanantes = mutation({
       .query('fichasAcompanantes')
       .withIndex('by_ficha', (q) => q.eq('fichaId', fichaId))
       .collect()
-    await validarArchivosArl(ctx, ficha, items)
+    await validarArchivosArl(ctx, ficha, items, existing)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
     await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })

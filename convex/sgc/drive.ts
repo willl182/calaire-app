@@ -6,7 +6,7 @@ import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { normalizeCodigoDocumento, requireParticipanteOAdmin, requireSgcManage, requireSgcViewer, writeAudit } from './shared'
 import { esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
-import { urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
+import { MENSAJE_STORAGE_RECHAZADO, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
 
 const DRIVE_ROOT_CODIGO = 'DRIVE_ROOT'
 
@@ -531,6 +531,10 @@ export const upsertDriveRecursoConfig = {
     const reemplazoSinMotivo = existing?.webUrl && webUrl && existing.webUrl !== webUrl && !trimToNull(args.notas)
     if (reemplazoSinMotivo) throw new Error('Reemplazar un enlace Drive exige motivo.')
     const estadoBase: DriveEstado = editableSinCambios ? existing.estado : webUrl ? 'creado' : existing?.estado ?? 'pendiente'
+    // F4: un definitivo en Convex Storage solo se conserva si ya estaba registrado (heredado).
+    if (args.definitivo && 'storageId' in args.definitivo && definitivoStorageId(existing?.definitivo) !== String(args.definitivo.storageId)) {
+      throw new Error(MENSAJE_STORAGE_RECHAZADO)
+    }
     const definitivo: DefinitivoDoc = args.definitivo === undefined ? existing?.definitivo ?? null : args.definitivo
     const definitivoNormalizado: DefinitivoDoc =
       definitivo && 'webUrl' in definitivo
@@ -814,7 +818,8 @@ export const marcarDriveRecursoUsadoConfig = {
     const recurso = await ctx.db.get(recursoId)
     if (!recurso) throw new Error('Recurso Drive no encontrado.')
     if (recurso.codigo !== 'F-PSEA-20') throw new Error('La confirmacion de uso solo aplica a F-PSEA-20.')
-    if (usado && (!recurso.definitivo || !('storageId' in recurso.definitivo))) {
+    // F4: el definitivo puede estar en Drive (`archivoId`) o ser heredado (`storageId`).
+    if (usado && (!recurso.definitivo || !('storageId' in recurso.definitivo || 'archivoId' in recurso.definitivo))) {
       throw new Error('Cargue un archivo definitivo antes de confirmar uso en ronda.')
     }
     await ctx.db.patch(recursoId, { usadoEnRonda: usado, estado: usado ? 'diligenciado' : 'creado', updatedAt: Date.now(), updatedBy: actor })

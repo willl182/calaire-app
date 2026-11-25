@@ -1,6 +1,6 @@
 import { mutation, query } from '../_generated/server'
 
-import { getPanelSgcConfig, generateUploadUrlConfig, transitionRondaToDocumentacionPendienteConfig, transitionRondaToCerradaConfig, reabrirRondaSgcConfig, inicializarPanelSgcConfig, listRondasSgcResumenConfig } from './panel'
+import { getPanelSgcConfig, transitionRondaToDocumentacionPendienteConfig, transitionRondaToCerradaConfig, reabrirRondaSgcConfig, inicializarPanelSgcConfig, listRondasSgcResumenConfig } from './panel'
 import { getPlanRondaConfig, createOrUpdatePlanRondaConfig, finalizarPlanRondaConfig } from './plan'
 import { getRevisionDatosConfig, getRevisionHomogeneidadConfig, createOrUpdateRevisionDatosConfig, finalizarRevisionDatosConfig, createOrUpdateRevisionHomogeneidadConfig, finalizarRevisionHomogeneidadConfig } from './revision'
 import { listHitosRondaConfig, createHitoRondaConfig, updateHitoRondaConfig, getHitosVisibleParticipanteConfig } from './hitos'
@@ -40,7 +40,6 @@ export const listAuditLog = query(listAuditLogConfig)
 export const listSnapshots = query(listSnapshotsConfig)
 export const getDownloadUrl = query(getDownloadUrlConfig)
 export const getEvidenciaVersionContext = query(getEvidenciaVersionContextConfig)
-export const generateUploadUrl = mutation(generateUploadUrlConfig)
 export const upsertDocumentoSgc = mutation(upsertDocumentoSgcConfig)
 export const upsertDocumentoMaestro = mutation(upsertDocumentoMaestroConfig)
 export const registrarDocumentoSgcVersion = mutation(registrarDocumentoSgcVersionConfig)
