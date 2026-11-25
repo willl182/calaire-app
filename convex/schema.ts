@@ -984,4 +984,36 @@ export default defineSchema({
     .index('by_origenCodigo', ['origenCodigo'])
     .index('by_documentoOrigenId', ['documentoOrigenId'])
     .index('by_estadoResolucion', ['estadoResolucion']),
+
+  // -------------------------------------------------------------------------
+  // archivos (F1, DIAG 4.6): objeto común de archivo. Drive es el almacén
+  // oficial; `convex` solo para archivos heredados con storageId.
+  // -------------------------------------------------------------------------
+  archivos: defineTable({
+    proveedor: v.union(v.literal('drive'), v.literal('convex')),
+    driveFileId: v.optional(v.union(v.string(), v.null())),
+    driveFolderId: v.optional(v.union(v.string(), v.null())),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    nombre: v.string(),
+    mimeType: v.string(),
+    tamano: v.number(),
+    rondaId: v.optional(v.union(v.id('rondas'), v.null())),
+    entidadTipo: v.optional(v.union(v.string(), v.null())),
+    entidadId: v.optional(v.union(v.string(), v.null())),
+    visibilidad: v.union(v.literal('interna'), v.literal('participante'), v.literal('publica')),
+    rondaParticipanteId: v.optional(v.union(v.id('rondaParticipantes'), v.null())),
+    estado: v.union(v.literal('pendiente'), v.literal('activo'), v.literal('retirado')),
+    subidoPor: v.string(),
+    subidoAt: v.number(),
+    // Estado privado de la subida resumable: nunca se devuelve al navegador.
+    driveSesionUrl: v.optional(v.union(v.string(), v.null())),
+    bytesRecibidos: v.optional(v.number()),
+    confirmadoAt: v.optional(v.number()),
+    retiradoAt: v.optional(v.number()),
+    retiradoPor: v.optional(v.string()),
+  })
+    .index('by_rondaId', ['rondaId'])
+    .index('by_entidad', ['entidadTipo', 'entidadId'])
+    .index('by_rondaParticipanteId', ['rondaParticipanteId'])
+    .index('by_estado_and_subidoAt', ['estado', 'subidoAt']),
 })

@@ -1,0 +1,183 @@
+import { v } from 'convex/values'
+import type { Doc, Id } from '../_generated/dataModel'
+import { mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
+import { isViewerIdentity, requireIdentity } from '../access'
+
+// F1 (DIAG 4.6): metadatos del objeto `archivo` común. El binario vive en Drive
+// (o en Convex Storage para lo heredado). Estas funciones las llama el servidor
+// de Next (`src/server/files.ts`) con el token del usuario.
+
+type Ctx = QueryCtx | MutationCtx
+type Identity = NonNullable<Awaited<ReturnType<QueryCtx['auth']['getUserIdentity']>>>
+
+const visibilidadValidator = v.union(v.literal('interna'), v.literal('participante'), v.literal('publica'))
+
+async function esParticipanteDeRonda(ctx: Ctx, rondaId: Id<'rondas'>, userId: string) {
+  const fila = await ctx.db
+    .query('rondaParticipantes')
+    .withIndex('by_ronda_user', (q) => q.eq('rondaId', rondaId).eq('workosUserId', userId))
+    .first()
+  return Boolean(fila)
+}
+
+/** Regla de lectura: gestor (admin/staff) todo; participante solo lo suyo o lo público de su ronda. */
+export async function puedeVerArchivo(ctx: Ctx, identity: Identity, archivo: Doc<'archivos'>) {
+  if (archivo.estado !== 'activo') return false
+  if (isViewerIdentity(identity)) return true
+  if (archivo.visibilidad === 'interna') return false
+  if (archivo.visibilidad === 'publica') {
+    return archivo.rondaId ? esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject) : true
+  }
+  if (!archivo.rondaParticipanteId) return false
+  const participante = await ctx.db.get(archivo.rondaParticipanteId)
+  return participante?.workosUserId === identity.subject
+}
+
+async function archivoDelSubidor(ctx: Ctx, archivoId: Id<'archivos'>) {
+  const identity = await requireIdentity(ctx)
+  const archivo = await ctx.db.get(archivoId)
+  if (!archivo || archivo.subidoPor !== identity.subject) throw new Error('Subida no encontrada.')
+  if (archivo.estado !== 'pendiente') throw new Error('La subida ya no está pendiente.')
+  return { identity, archivo }
+}
+
+export const crearArchivoPendiente = mutation({
+  args: {
+    nombre: v.string(),
+    mimeType: v.string(),
+    tamano: v.number(),
+    driveFolderId: v.string(),
+    visibilidad: visibilidadValidator,
+    rondaId: v.optional(v.union(v.id('rondas'), v.null())),
+    rondaParticipanteId: v.optional(v.union(v.id('rondaParticipantes'), v.null())),
+    entidadTipo: v.optional(v.union(v.string(), v.null())),
+    entidadId: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx)
+    let rondaId = args.rondaId ?? null
+    if (args.visibilidad === 'participante' && !args.rondaParticipanteId) {
+      throw new Error('Un archivo de participante requiere rondaParticipanteId.')
+    }
+    if (!isViewerIdentity(identity)) {
+      // Un participante solo sube archivos propios (visibles para él y el equipo).
+      if (args.visibilidad !== 'participante' || !args.rondaParticipanteId) {
+        throw new Error('Permisos insuficientes para subir este archivo.')
+      }
+      const participante = await ctx.db.get(args.rondaParticipanteId)
+      if (!participante || participante.workosUserId !== identity.subject) {
+        throw new Error('Permisos insuficientes para subir este archivo.')
+      }
+      if (rondaId && rondaId !== participante.rondaId) throw new Error('Permisos insuficientes para subir este archivo.')
+      rondaId = participante.rondaId
+    }
+    return ctx.db.insert('archivos', {
+      proveedor: 'drive',
+      driveFileId: null,
+      driveFolderId: args.driveFolderId,
+      storageId: null,
+      nombre: args.nombre,
+      mimeType: args.mimeType,
+      tamano: args.tamano,
+      rondaId,
+      entidadTipo: args.entidadTipo ?? null,
+      entidadId: args.entidadId ?? null,
+      visibilidad: args.visibilidad,
+      rondaParticipanteId: args.rondaParticipanteId ?? null,
+      estado: 'pendiente',
+      subidoPor: identity.subject,
+      subidoAt: Date.now(),
+      driveSesionUrl: null,
+      bytesRecibidos: 0,
+    })
+  },
+})
+
+export const registrarSesionSubida = mutation({
+  args: { archivoId: v.id('archivos'), driveSesionUrl: v.string() },
+  handler: async (ctx, args) => {
+    const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
+    await ctx.db.patch(archivo._id, { driveSesionUrl: args.driveSesionUrl, bytesRecibidos: 0 })
+  },
+})
+
+/** Datos de la sesión resumable: solo para quien inició la subida y mientras esté pendiente. */
+export const sesionSubida = query({
+  args: { archivoId: v.id('archivos') },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity()
+    if (!identity) return null
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.subidoPor !== identity.subject || archivo.estado !== 'pendiente' || !archivo.driveSesionUrl) return null
+    return {
+      driveSesionUrl: archivo.driveSesionUrl,
+      tamano: archivo.tamano,
+      mimeType: archivo.mimeType,
+      bytesRecibidos: archivo.bytesRecibidos ?? 0,
+    }
+  },
+})
+
+export const avanzarSubida = mutation({
+  args: { archivoId: v.id('archivos'), bytesRecibidos: v.number() },
+  handler: async (ctx, args) => {
+    const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
+    if (args.bytesRecibidos < 0 || args.bytesRecibidos > archivo.tamano) throw new Error('Progreso de subida inválido.')
+    await ctx.db.patch(archivo._id, { bytesRecibidos: args.bytesRecibidos })
+  },
+})
+
+export const confirmarArchivo = mutation({
+  args: { archivoId: v.id('archivos'), driveFileId: v.string(), tamano: v.number() },
+  handler: async (ctx, args) => {
+    const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
+    await ctx.db.patch(archivo._id, {
+      driveFileId: args.driveFileId,
+      tamano: args.tamano,
+      bytesRecibidos: args.tamano,
+      driveSesionUrl: null,
+      estado: 'activo',
+      confirmadoAt: Date.now(),
+    })
+  },
+})
+
+/** Marca retirado y devuelve lo necesario para mandar el binario a la papelera. */
+export const retirarArchivo = mutation({
+  args: { archivoId: v.id('archivos') },
+  handler: async (ctx, args) => {
+    const identity = await requireIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo) throw new Error('Archivo no encontrado.')
+    if (!isViewerIdentity(identity) && archivo.subidoPor !== identity.subject) {
+      throw new Error('Permisos insuficientes para retirar este archivo.')
+    }
+    if (archivo.estado === 'retirado') return { proveedor: archivo.proveedor, driveFileId: null, yaRetirado: true }
+    await ctx.db.patch(archivo._id, {
+      estado: 'retirado',
+      driveSesionUrl: null,
+      retiradoAt: Date.now(),
+      retiradoPor: identity.subject,
+    })
+    return { proveedor: archivo.proveedor, driveFileId: archivo.driveFileId ?? null, yaRetirado: false }
+  },
+})
+
+/** Permiso de descarga: `null` si no existe, no está activo o el usuario no puede verlo. */
+export const accesoArchivo = query({
+  args: { archivoId: v.id('archivos') },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity()
+    if (!identity) return null
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || !(await puedeVerArchivo(ctx, identity, archivo))) return null
+    return {
+      proveedor: archivo.proveedor,
+      driveFileId: archivo.driveFileId ?? null,
+      storageUrl: archivo.storageId ? await ctx.storage.getUrl(archivo.storageId) : null,
+      nombre: archivo.nombre,
+      mimeType: archivo.mimeType,
+      tamano: archivo.tamano,
+    }
+  },
+})
