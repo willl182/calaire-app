@@ -329,3 +329,45 @@ export async function respuestaDesdeUrl(url: string, heredado: { nombre: string;
     },
   })
 }
+
+async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string }) {
+  const sesion = await createGoogleDriveResumableSession({ name: args.nombre, mimeType: args.mimeType, size: args.bytes.byteLength, parentId: args.carpeta })
+  let inicio = 0
+  for (;;) {
+    const chunk = args.bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, args.bytes.byteLength))
+    const r = await uploadGoogleDriveChunk({ sessionUrl: sesion, chunk, start: inicio, total: args.bytes.byteLength })
+    if (r.complete) return r
+    inicio = r.received
+  }
+}
+
+/**
+ * F3, fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
+ * (`proveedor: 'convex'`) y cambia su proveedor. `dryRun = true` por defecto: solo lista.
+ * Conserva el `storageId` (no borra nada en Convex Storage). Solo administración.
+ */
+export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite?: number } = {}) {
+  const { dryRun = true, limite = 20 } = opciones
+  const pendientes = await convex((token) => fetchQuery(api.archivos.index.heredadosPendientesDeCopia, { limite }, { token }))
+  if (dryRun) return { dryRun, pendientes: pendientes.map((p) => ({ archivoId: p.archivoId, nombre: p.nombre, mimeType: p.mimeType, tamano: p.tamano, rondaId: p.rondaId, entidadTipo: p.entidadTipo })), copiados: [], fallidos: [] }
+  const copiados: string[] = []
+  const fallidos: Array<{ archivoId: string; error: string }> = []
+  for (const archivo of pendientes) {
+    try {
+      if (!archivo.storageUrl) throw new Error('Sin URL de Convex Storage.')
+      const respuesta = await fetch(archivo.storageUrl)
+      if (!respuesta.ok) throw new Error(`Convex Storage respondió ${respuesta.status}.`)
+      const bytes = new Uint8Array(await respuesta.arrayBuffer())
+      if (bytes.byteLength !== archivo.tamano) throw new Error('El tamaño descargado no coincide.')
+      const carpeta = await carpetaArchivos(['Migrados', archivo.rondaId ?? 'Transversal', archivo.entidadTipo ?? 'otros'])
+      const subido = await subirBytesADrive({ nombre: archivo.nombre, mimeType: archivo.mimeType, bytes, carpeta })
+      await convex((token) =>
+        fetchMutation(api.archivos.index.marcarCopiadoADrive, { archivoId: archivo.archivoId, driveFileId: subido.fileId, driveFolderId: carpeta, tamano: subido.size }, { token }),
+      )
+      copiados.push(archivo.archivoId)
+    } catch (error) {
+      fallidos.push({ archivoId: archivo.archivoId, error: error instanceof Error ? error.message : 'Error desconocido.' })
+    }
+  }
+  return { dryRun, pendientes: [], copiados, fallidos }
+}

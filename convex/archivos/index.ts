@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import { mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
-import { isViewerIdentity, requireIdentity } from '../access'
+import { isViewerIdentity, requireAdminIdentity, requireIdentity } from '../access'
 
 // F1 (DIAG 4.6): metadatos del objeto `archivo` común. El binario vive en Drive
 // (o en Convex Storage para lo heredado). Estas funciones las llama el servidor
@@ -211,5 +211,44 @@ export const accesoArchivo = query({
       mimeType: archivo.mimeType,
       tamano: archivo.tamano,
     }
+  },
+})
+
+// ---------------------------------------------------------------------------
+// F3: fase 2 de la migración (copia de Convex Storage a Drive desde Next).
+// ---------------------------------------------------------------------------
+
+/** Archivos heredados (`proveedor: 'convex'`) aún sin copia en Drive. Solo administración. */
+export const heredadosPendientesDeCopia = query({
+  args: { limite: v.optional(v.number()) },
+  handler: async (ctx, { limite = 20 }) => {
+    await requireAdminIdentity(ctx)
+    const resultado = []
+    for await (const archivo of ctx.db.query('archivos').withIndex('by_estado_and_subidoAt', (q) => q.eq('estado', 'activo'))) {
+      if (archivo.proveedor !== 'convex' || !archivo.storageId) continue
+      resultado.push({
+        archivoId: archivo._id,
+        nombre: archivo.nombre,
+        mimeType: archivo.mimeType,
+        tamano: archivo.tamano,
+        rondaId: archivo.rondaId ?? null,
+        entidadTipo: archivo.entidadTipo ?? null,
+        storageUrl: await ctx.storage.getUrl(archivo.storageId),
+      })
+      if (resultado.length >= Math.min(Math.max(limite, 1), 100)) break
+    }
+    return resultado
+  },
+})
+
+/** Cambia el proveedor a Drive tras copiar el binario. Conserva `storageId` para verificar o revertir. */
+export const marcarCopiadoADrive = mutation({
+  args: { archivoId: v.id('archivos'), driveFileId: v.string(), driveFolderId: v.string(), tamano: v.number() },
+  handler: async (ctx, args) => {
+    await requireAdminIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.proveedor !== 'convex') throw new Error('El archivo no está pendiente de copia.')
+    if (archivo.tamano !== args.tamano) throw new Error('El tamaño copiado no coincide con el original.')
+    await ctx.db.patch(args.archivoId, { proveedor: 'drive', driveFileId: args.driveFileId, driveFolderId: args.driveFolderId })
   },
 })

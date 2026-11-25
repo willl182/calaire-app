@@ -8,10 +8,16 @@ type Fila = Record<string, unknown>
 const db = new Map<string, Fila>()
 let siguiente = 0
 let acceso: Fila | null = null
+let heredados: Fila[] = []
+const copiasMarcadas: Fila[] = []
 
 vi.mock('convex/nextjs', () => ({
   fetchMutation: vi.fn(async (ref: never, args: Fila) => {
     const nombre = getFunctionName(ref)
+    if (nombre.endsWith('marcarCopiadoADrive')) {
+      copiasMarcadas.push(args)
+      return null
+    }
     if (nombre.endsWith('crearArchivoPendiente')) {
       const id = `arch${++siguiente}`
       db.set(id, { ...args, estado: 'pendiente', bytesRecibidos: 0 })
@@ -36,6 +42,7 @@ vi.mock('convex/nextjs', () => ({
       return { driveSesionUrl: fila.driveSesionUrl, tamano: fila.tamano, mimeType: fila.mimeType, bytesRecibidos: fila.bytesRecibidos }
     }
     if (nombre.endsWith('accesoArchivo')) return acceso
+    if (nombre.endsWith('heredadosPendientesDeCopia')) return heredados
     return null
   }),
 }))
@@ -65,6 +72,8 @@ function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
   }
   if (init?.method === 'PATCH') return Promise.resolve(Response.json({ id: 'drive-file-1', trashed: true }))
   if (u.startsWith('https://storage.test/')) return Promise.resolve(new Response('heredado', { status: 200 }))
+  if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) return Promise.resolve(Response.json({ files: [] }))
+  if (u.includes('/drive/v3/files') && init?.method === 'POST') return Promise.resolve(Response.json({ id: `carpeta-${JSON.parse(String(init.body)).name}` }))
   return Promise.resolve(new Response('no', { status: 404 }))
 }
 
@@ -74,6 +83,9 @@ beforeEach(() => {
   llamadas = []
   recibidosDrive = 0
   acceso = null
+  heredados = []
+  copiasMarcadas.length = 0
+  files.limpiarCacheCarpetas()
   vi.stubEnv('GOOGLE_DRIVE_AUTH_MODE', 'oauth')
   vi.stubEnv('GOOGLE_DRIVE_OAUTH_CLIENT_ID', 'cid')
   vi.stubEnv('GOOGLE_DRIVE_OAUTH_CLIENT_SECRET', 'sec')
@@ -189,5 +201,26 @@ describe('contentDisposition', () => {
   test('respaldo ASCII sin comillas', async () => {
     const { contentDisposition } = await import('@/lib/archivos')
     expect(contentDisposition('año "x".pdf')).toBe(`attachment; filename="ano _x_.pdf"; filename*=UTF-8''a%C3%B1o%20%22x%22.pdf`)
+  })
+})
+
+describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
+  test('dryRun por defecto: lista sin descargar ni subir y sin exponer URLs', async () => {
+    heredados = [{ archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' }]
+    const r = await files.copiarHeredadosADrive()
+    expect(r.dryRun).toBe(true)
+    expect(JSON.stringify(r)).not.toContain('storage.test')
+    expect(llamadas.some((l) => l.url.includes('storage.test') || l.url.includes('upload'))).toBe(false)
+  })
+
+  test('copia, valida tamaño y marca; los fallos no detienen el lote', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' },
+      { archivoId: 'h2', nombre: 'roto.pdf', mimeType: 'application/pdf', tamano: 99, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h2' },
+    ]
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.copiados).toEqual(['h1'])
+    expect(r.fallidos).toEqual([{ archivoId: 'h2', error: 'El tamaño descargado no coincide.' }])
+    expect(copiasMarcadas).toEqual([{ archivoId: 'h1', driveFileId: 'drive-file-1', driveFolderId: 'carpeta-sgcEvidenciaVersiones', tamano: 8 }])
   })
 })

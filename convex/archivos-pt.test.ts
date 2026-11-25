@@ -1,0 +1,148 @@
+// @vitest-environment edge-runtime
+
+import { convexTest } from 'convex-test'
+import { describe, expect, test } from 'vitest'
+import { api, internal } from './_generated/api'
+import type { Id } from './_generated/dataModel'
+import schema from './schema'
+
+// F3: certificados, informe PT y migración de `_storage` al objeto `archivos`.
+
+const modules = import.meta.glob('./**/*.ts')
+delete modules['./archivos-pt.test.ts']
+
+const admin = { subject: 'admin-f3', email: 'admin@calaire.test', role: 'admin' }
+
+async function preparar(estado: 'activa' | 'documentacion_pendiente' = 'documentacion_pendiente') {
+  const t = convexTest(schema, modules)
+  const ids = await t.run(async (ctx) => {
+    const rondaId = await ctx.db.insert('rondas', { codigo: 'R-F3', nombre: 'Ronda F3', estado, createdAt: Date.now() })
+    const base = { invitadoAt: Date.now(), participantProfile: 'member' as const }
+    const rpA = await ctx.db.insert('rondaParticipantes', { ...base, rondaId, workosUserId: 'user-a', email: 'a@lab.test' })
+    const rpB = await ctx.db.insert('rondaParticipantes', { ...base, rondaId, workosUserId: 'user-b', email: 'b@lab.test' })
+    return { rondaId, rpA, rpB }
+  })
+  return { t, ...ids, admin: t.withIdentity(admin), userA: t.withIdentity({ subject: 'user-a' }), userB: t.withIdentity({ subject: 'user-b' }) }
+}
+
+const pdf = () => new Blob(['%PDF-1.4 prueba'], { type: 'application/pdf' })
+
+describe('certificados en Drive', () => {
+  test('markResultDrive crea el archivo del participante; solo él (y el equipo) lo descargan', async () => {
+    const { t, rondaId, rpA, userA, userB, admin: a } = await preparar()
+    const certificateId = await t.run((ctx) =>
+      ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpA, estado: 'generando', intentos: 1, createdAt: 0, createdBy: 's', updatedAt: 0 }),
+    )
+    const archivoId = await t.mutation(internal.pt.certificates.markResultDrive, { certificateId, nombre: 'certificado.pdf', driveFileId: 'drv-1', driveFolderId: 'carp', tamano: 100 })
+    expect(await userA.query(api.pt.certificates.getMine, { rondaId })).toMatchObject({ estado: 'generado', url: `/api/archivos/${archivoId}` })
+    expect(await userA.mutation(api.pt.certificates.getMineDownload, { rondaId })).toMatchObject({ url: `/api/archivos/${archivoId}` })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId: archivoId! })).toMatchObject({ proveedor: 'drive', driveFileId: 'drv-1' })
+    expect(await userB.query(api.archivos.index.accesoArchivo, { archivoId: archivoId! })).toBeNull()
+    expect(await a.query(api.archivos.index.accesoArchivo, { archivoId: archivoId! })).not.toBeNull()
+  })
+})
+
+describe('informe general PT en Drive', () => {
+  test('interno hasta publicar los resultados', async () => {
+    const { t, rondaId, userA, admin: a } = await preparar()
+    await t.run((ctx) => ctx.db.insert('ptEvaluaciones', { rondaId, estado: 'borrador_validado', updatedAt: 0, updatedBy: 's' }))
+    const archivoId = await a.mutation(api.archivos.index.crearArchivoPendiente, { nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 50, driveFolderId: 'c', visibilidad: 'interna', rondaId })
+    await a.mutation(api.archivos.index.registrarSesionSubida, { archivoId, driveSesionUrl: 'https://upload.test/s' })
+    await a.mutation(api.archivos.index.confirmarArchivo, { archivoId, driveFileId: 'drv-inf', tamano: 50 })
+    await a.mutation(api.pt.scores.registrarInformeGeneral, { rondaId, archivoId, nombreArchivo: 'informe.pdf', contentType: 'application/pdf', size: 50 })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId })).toBeNull()
+    await a.mutation(api.pt.scores.publicarResultados, { rondaId })
+    expect(await userA.query(api.pt.scores.getMiInformeUrl, { rondaId })).toMatchObject({ url: `/api/archivos/${archivoId}` })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId })).toMatchObject({ nombre: 'informe.pdf' })
+  })
+})
+
+describe('migrarStorageAArchivos', () => {
+  async function sembrar(t: Awaited<ReturnType<typeof preparar>>['t'], rondaId: Id<'rondas'>, rpA: Id<'rondaParticipantes'>) {
+    return t.run(async (ctx) => {
+      const serieId = await ctx.db.insert('sgcEvidenciaSeries', { rondaId, formato: 'F-PSEA-20', seccion: null, nombre: 'F20', requerida: true, publicaParticipante: false, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' })
+      const versiones = []
+      for (let i = 1; i <= 3; i += 1) {
+        const storageId = await ctx.storage.store(pdf())
+        versiones.push(await ctx.db.insert('sgcEvidenciaVersiones', { serieId, rondaId, storageId, version: i, estado: 'reemplazada', fileName: `v${i}.pdf`, contentType: 'application/pdf', size: 15, createdAt: i, createdBy: 'staff@x', updatedAt: 0, updatedBy: 's' }))
+      }
+      const fichaId = await ctx.db.insert('fichasRegistro', { rondaParticipanteId: rpA, estacionamiento: false, decDatosCorrectos: false, decAceptaCondiciones: false, decCompromisos: false, decFirmaAutorizada: false, estado: 'borrador', createdAt: 0, updatedAt: 0 })
+      const acompananteId = await ctx.db.insert('fichasAcompanantes', { fichaId, sortOrder: 1, nombreCompleto: 'Ana', documentoIdentidad: '1', rol: 'T', seguridadSocialArlStorageId: await ctx.storage.store(pdf()), seguridadSocialArlFileName: 'arl.pdf' })
+      const borrado = await ctx.storage.store(pdf())
+      await ctx.storage.delete(borrado)
+      const huerfana = await ctx.db.insert('sgcEvidenciaVersiones', { serieId, rondaId, storageId: borrado, version: 9, estado: 'retirada', fileName: 'x.pdf', contentType: 'application/pdf', size: 1, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' })
+      return { versiones, fichaId, acompananteId, huerfana }
+    })
+  }
+
+  test('dryRun por defecto: plan sin escrituras', async () => {
+    const { t, rondaId, rpA } = await preparar()
+    await sembrar(t, rondaId, rpA)
+    const r = await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcEvidenciaVersiones' })
+    expect(r).toMatchObject({ dryRun: true, pendientes: 4, migrados: 0, terminado: true })
+    expect(r.plan.map((p) => p.nombre)).toEqual(['v1.pdf', 'v2.pdf', 'v3.pdf', 'x.pdf'])
+    expect(await t.run((ctx) => ctx.db.query('archivos').collect())).toHaveLength(0)
+  })
+
+  test('por lotes con cursor, idempotente y sin tocar binarios faltantes', async () => {
+    const { t, rondaId, rpA, userA } = await preparar()
+    const { versiones, huerfana } = await sembrar(t, rondaId, rpA)
+    let cursor: string | null = null
+    let migrados = 0
+    let lotes = 0
+    const sinBinario: string[] = []
+    do {
+      const r: { migrados: number; cursor: string | null; sinBinario: string[] } = await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcEvidenciaVersiones', dryRun: false, cursor, limite: 2 })
+      migrados += r.migrados
+      sinBinario.push(...r.sinBinario)
+      cursor = r.cursor
+      lotes += 1
+    } while (cursor)
+    expect(lotes).toBe(2)
+    expect(migrados).toBe(3)
+    expect(sinBinario).toEqual([`${huerfana}.storageId`])
+
+    const v1 = await t.run((ctx) => ctx.db.get(versiones[0]))
+    expect(v1?.archivoId).toBeTruthy()
+    expect(v1?.storageId).toBeTruthy() // se conserva para rollback
+    const archivo = await t.run((ctx) => ctx.db.get(v1!.archivoId!))
+    expect(archivo).toMatchObject({ proveedor: 'convex', storageId: v1!.storageId, visibilidad: 'interna', estado: 'activo', entidadTipo: 'sgcEvidenciaVersiones', tamano: 15, mimeType: 'application/pdf' })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId: v1!.archivoId! })).toBeNull()
+
+    const otra = await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcEvidenciaVersiones', dryRun: false })
+    expect(otra).toMatchObject({ migrados: 0 })
+    expect(await t.run((ctx) => ctx.db.query('archivos').collect())).toHaveLength(3)
+  })
+
+  test('ARL heredado: queda visible solo para su participante', async () => {
+    const { t, rondaId, rpA, userA, userB } = await preparar()
+    const { acompananteId, fichaId } = await sembrar(t, rondaId, rpA)
+    await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'fichasAcompanantes', dryRun: false })
+    const fila = await t.run((ctx) => ctx.db.get(acompananteId))
+    const archivoId = fila!.seguridadSocialArlArchivoId!
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ visibilidad: 'participante', rondaParticipanteId: rpA, entidadTipo: 'fichasRegistro', entidadId: fichaId })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId })).toMatchObject({ proveedor: 'convex' })
+    expect(await userB.query(api.archivos.index.accesoArchivo, { archivoId })).toBeNull()
+  })
+
+  test('tabla no migrable y límite inválido', async () => {
+    const { t } = await preparar()
+    await expect(t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'rondas' })).rejects.toThrow(/no migrable/)
+    await expect(t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'ptCertificados', limite: 1000 })).rejects.toThrow(/limite/)
+  })
+
+  test('fase 2: solo admin marca la copia y se valida el tamaño', async () => {
+    const { t, rondaId, rpA, userA, admin: a } = await preparar()
+    const { versiones } = await sembrar(t, rondaId, rpA)
+    await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcEvidenciaVersiones', dryRun: false })
+    const pendientes = await a.query(api.archivos.index.heredadosPendientesDeCopia, {})
+    expect(pendientes).toHaveLength(3)
+    await expect(userA.query(api.archivos.index.heredadosPendientesDeCopia, {})).rejects.toThrow()
+    const { archivoId } = pendientes[0]
+    await expect(a.mutation(api.archivos.index.marcarCopiadoADrive, { archivoId, driveFileId: 'd', driveFolderId: 'c', tamano: 999 })).rejects.toThrow(/no coincide/)
+    await a.mutation(api.archivos.index.marcarCopiadoADrive, { archivoId, driveFileId: 'd', driveFolderId: 'c', tamano: 15 })
+    expect(await a.query(api.archivos.index.heredadosPendientesDeCopia, {})).toHaveLength(2)
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ proveedor: 'drive', driveFileId: 'd' })
+    void versiones
+  })
+})

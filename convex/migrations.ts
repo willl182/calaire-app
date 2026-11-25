@@ -2,6 +2,7 @@ import { v } from 'convex/values'
 import { internalMutation, internalQuery, type QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { planReplicateCodes } from './rondas/codes'
+import { migrarLote, TABLAS_MIGRABLES, type TablaMigrable } from './archivos/migracion'
 
 const PARTICIPANT_CODE_LENGTH = 6
 const PARTICIPANT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -425,4 +426,25 @@ export const insertFichaInstrumento = internalMutation({
     cantidad: v.number(),
   },
   handler: async (ctx, args) => ctx.db.insert('fichasInstrumentos', args),
+})
+
+/**
+ * F3 (DIAG 4.6): enlaza los archivos heredados de Convex Storage al objeto `archivos`
+ * (`proveedor: 'convex'`), por tabla y por lotes. Idempotente; `dryRun = true` por defecto.
+ * No mueve binarios: la copia a Drive es una fase aparte desde Next.
+ * Uso: `{ tabla: 'sgcEvidenciaVersiones' }` → revisar `plan` → repetir con `dryRun: false`
+ * y el `cursor` devuelto hasta `terminado: true`.
+ */
+export const migrarStorageAArchivos = internalMutation({
+  args: {
+    tabla: v.string(),
+    dryRun: v.optional(v.boolean()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    limite: v.optional(v.number()),
+  },
+  handler: async (ctx, { tabla, dryRun = true, cursor = null, limite = 50 }) => {
+    if (!TABLAS_MIGRABLES.includes(tabla as TablaMigrable)) throw new Error(`Tabla no migrable: ${tabla}`)
+    if (!Number.isInteger(limite) || limite < 1 || limite > 200) throw new Error('limite debe estar entre 1 y 200.')
+    return migrarLote(ctx, { tabla: tabla as TablaMigrable, dryRun, cursor, limite })
+  },
 })
