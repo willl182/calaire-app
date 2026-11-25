@@ -13,7 +13,9 @@ import {
 } from '@/lib/archivos'
 import { withAuth } from '@workos-inc/authkit-nextjs'
 import {
+  createGoogleDriveFolder,
   createGoogleDriveResumableSession,
+  findGoogleDriveFolder,
   fetchGoogleDriveFileMedia,
   googleDriveRootFolderId,
   trashGoogleDriveFile,
@@ -38,8 +40,10 @@ export class ArchivoError extends Error {
 
 export type DestinoArchivo = {
   visibilidad: VisibilidadArchivo
-  /** Carpeta de Drive destino; por defecto la carpeta raíz configurada. */
+  /** Carpeta de Drive destino ya resuelta. Tiene prioridad sobre `ruta`. */
   carpetaDriveId?: string | null
+  /** Ruta bajo «Archivos de la aplicación» en la raíz (p. ej. `['R-2026-01', 'SGC', 'F-PSEA-19']`). Se crea si no existe. */
+  ruta?: readonly string[]
   rondaId?: string | null
   rondaParticipanteId?: string | null
   entidadTipo?: string | null
@@ -83,6 +87,48 @@ async function convex<T>(fn: (token: string) => Promise<T>): Promise<T> {
   }
 }
 
+export const CARPETA_ARCHIVOS_APP = 'Archivos de la aplicación'
+const carpetasCache = new Map<string, string>()
+
+function nombreCarpetaSeguro(nombre: string) {
+  return nombre.replace(/[\\/]/g, '-').trim().slice(0, 120) || 'sin-nombre'
+}
+
+/** Busca o crea `raíz / Archivos de la aplicación / ...ruta` y devuelve el id de la última carpeta. */
+export async function carpetaArchivos(ruta: readonly string[]): Promise<string> {
+  let padre = googleDriveRootFolderId()
+  const segmentos = [CARPETA_ARCHIVOS_APP, ...ruta.map(nombreCarpetaSeguro)]
+  let clave = padre
+  for (const nombre of segmentos) {
+    clave = `${clave}/${nombre}`
+    const cacheada = carpetasCache.get(clave)
+    if (cacheada) {
+      padre = cacheada
+      continue
+    }
+    const existente = await findGoogleDriveFolder({ name: nombre, parentId: padre })
+    const id = existente?.id ?? (await createGoogleDriveFolder({ name: nombre, parentId: padre })).id
+    carpetasCache.set(clave, id)
+    padre = id
+  }
+  return padre
+}
+
+/** Solo para tests. */
+export function limpiarCacheCarpetas() {
+  carpetasCache.clear()
+}
+
+async function resolverCarpeta(destino: DestinoArchivo) {
+  if (destino.carpetaDriveId?.trim()) return destino.carpetaDriveId.trim()
+  try {
+    return destino.ruta?.length ? await carpetaArchivos(destino.ruta) : googleDriveRootFolderId()
+  } catch (error) {
+    console.error('[archivos] no se resolvió la carpeta destino', error)
+    throw new ArchivoError(502, 'No fue posible preparar la carpeta del archivo. Intente de nuevo.')
+  }
+}
+
 function archivoId(id: string) {
   return id as Id<'archivos'>
 }
@@ -97,7 +143,7 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
   if (!Number.isInteger(args.tamano) || args.tamano <= 0) throw new ArchivoError(400, 'El archivo está vacío.')
   if (args.tamano > maximo) throw new ArchivoError(413, 'El archivo supera el tamaño máximo permitido.')
 
-  const carpeta = args.destino.carpetaDriveId?.trim() || googleDriveRootFolderId()
+  const carpeta = await resolverCarpeta(args.destino)
   const id = await convex((token) =>
     fetchMutation(api.archivos.index.crearArchivoPendiente, {
       nombre,
@@ -229,4 +275,38 @@ export async function iniciarSubidaSegura(args: IniciarSubidaArgs): Promise<{ up
     const e = traducirErrorConvex(error)
     return { error: e.message }
   }
+}
+
+/**
+ * Subida desde el servidor (archivos generados o recibidos en una server action):
+ * misma validación y misma sesión resumable, troceada aquí. Devuelve el id del archivo activo.
+ */
+export async function subirArchivoServidor(args: Omit<IniciarSubidaArgs, 'tamano'> & { contenido: Uint8Array | ArrayBuffer | Blob }) {
+  const bytes =
+    args.contenido instanceof Uint8Array
+      ? args.contenido
+      : new Uint8Array(args.contenido instanceof Blob ? await args.contenido.arrayBuffer() : args.contenido)
+  const { uploadId } = await iniciarSubida({ ...args, tamano: bytes.byteLength })
+  let inicio = 0
+  for (;;) {
+    const cuerpo = bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, bytes.byteLength))
+    const r = await subirTrozo(uploadId, { inicio, cuerpo })
+    if (r.completo) return { archivoId: r.archivoId, url: r.url, nombre: args.nombre.trim(), mimeType: args.mimeType, tamano: bytes.byteLength }
+    inicio = r.recibidos
+  }
+}
+
+/** Lee el contenido completo de un archivo (con permiso del usuario actual). Para exportaciones del servidor. */
+export async function leerArchivo(id: string): Promise<Uint8Array> {
+  const respuesta = await abrirDescarga(id)
+  return new Uint8Array(await respuesta.arrayBuffer())
+}
+
+/** Lee bytes desde una URL de archivo de la app (`/api/archivos/<id>`) o desde una URL firmada heredada. */
+export async function leerContenidoDeUrl(url: string): Promise<Uint8Array> {
+  const propio = url.match(/^\/api\/archivos\/([^/?#]+)/)
+  if (propio) return leerArchivo(decodeURIComponent(propio[1]))
+  const respuesta = await fetch(url)
+  if (!respuesta.ok) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+  return new Uint8Array(await respuesta.arrayBuffer())
 }

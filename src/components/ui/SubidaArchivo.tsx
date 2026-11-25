@@ -7,12 +7,16 @@ import { subirArchivoEnTrozos, type ResultadoInicio, type SubidaCompleta } from 
 type Props = {
   /** Server action que llama a `iniciarSubida` con el destino (carpeta y permisos) decidido en el servidor. */
   iniciar: (meta: { nombre: string; mimeType: string; tamano: number }) => Promise<ResultadoInicio>
-  onSubido?: (resultado: SubidaCompleta & { nombre: string }) => void | Promise<void>
+  onSubido?: (resultado: SubidaCompleta & { nombre: string; mimeType: string; tamano: number }) => void | Promise<void>
   etiqueta?: string
   accept?: string
   tamanoMaximo?: number
   disabled?: boolean
   className?: string
+  /** Id del elemento que nombra al control (si la etiqueta visible está fuera). */
+  ariaDescribedBy?: string
+  /** Nombre accesible del selector cuando no hay texto visible que lo describa. */
+  ariaLabel?: string
 }
 
 type Estado =
@@ -22,7 +26,7 @@ type Estado =
   | { tipo: 'error'; mensaje: string }
 
 /** Selector + subida por trozos con progreso accesible. El navegador solo habla con `/api/archivos`. */
-export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', accept, tamanoMaximo = TAMANO_MAXIMO_POR_DEFECTO, disabled, className }: Props) {
+export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', accept, tamanoMaximo = TAMANO_MAXIMO_POR_DEFECTO, disabled, className, ariaDescribedBy, ariaLabel }: Props) {
   const id = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -43,7 +47,7 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
         signal: controlador.signal,
         onProgreso: (enviados, total) => setEstado({ tipo: 'subiendo', nombre: archivo.name, enviados, total }),
       })
-      await onSubido?.({ ...resultado, nombre: archivo.name })
+      await onSubido?.({ ...resultado, nombre: archivo.name, mimeType: archivo.type || 'application/octet-stream', tamano: archivo.size })
       setEstado({ tipo: 'listo', nombre: archivo.name })
     } catch (error) {
       setEstado({ tipo: 'error', mensaje: error instanceof Error && error.message ? error.message : 'No fue posible subir el archivo.' })
@@ -63,6 +67,8 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
           id={id}
           type="file"
           accept={accept}
+          aria-describedby={ariaDescribedBy}
+          aria-label={ariaLabel}
           disabled={disabled || subiendo}
           className="peer sr-only"
           onChange={(event) => {

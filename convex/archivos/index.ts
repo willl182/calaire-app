@@ -20,11 +20,38 @@ async function esParticipanteDeRonda(ctx: Ctx, rondaId: Id<'rondas'>, userId: st
   return Boolean(fila)
 }
 
-/** Regla de lectura: gestor (admin/staff) todo; participante solo lo suyo o lo público de su ronda. */
+/**
+ * Permiso delegado al dominio: algunos archivos internos se vuelven visibles para
+ * los participantes de la ronda cuando su registro se publica (F2).
+ */
+const publicadoPorEntidad: Record<string, (ctx: Ctx, archivo: Doc<'archivos'>) => Promise<boolean>> = {
+  sgcDriveRecursos: async (ctx, archivo) => {
+    const recurso = await ctx.db.get(archivo.entidadId as Id<'sgcDriveRecursos'>)
+    const definitivo = recurso?.definitivo
+    return Boolean(recurso?.publicaParticipante && definitivo && 'archivoId' in definitivo && definitivo.archivoId === archivo._id)
+  },
+  sgcActasInicio: async (ctx, archivo) => {
+    const acta = await ctx.db.get(archivo.entidadId as Id<'sgcActasInicio'>)
+    return Boolean(acta?.publicaParticipante && acta.pdfArchivoId === archivo._id)
+  },
+}
+
+async function publicadoParaParticipantes(ctx: Ctx, identity: Identity, archivo: Doc<'archivos'>) {
+  const resolver = archivo.entidadTipo ? publicadoPorEntidad[archivo.entidadTipo] : undefined
+  if (!resolver || !archivo.entidadId || !archivo.rondaId) return false
+  try {
+    if (!(await resolver(ctx, archivo))) return false
+  } catch {
+    return false // id de entidad con formato inválido
+  }
+  return esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject)
+}
+
+/** Regla de lectura: gestor (admin/staff) todo; participante solo lo suyo, lo público de su ronda o lo que su dominio publicó. */
 export async function puedeVerArchivo(ctx: Ctx, identity: Identity, archivo: Doc<'archivos'>) {
   if (archivo.estado !== 'activo') return false
   if (isViewerIdentity(identity)) return true
-  if (archivo.visibilidad === 'interna') return false
+  if (archivo.visibilidad === 'interna') return publicadoParaParticipantes(ctx, identity, archivo)
   if (archivo.visibilidad === 'publica') {
     return archivo.rondaId ? esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject) : true
   }

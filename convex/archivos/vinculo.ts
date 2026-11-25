@@ -1,0 +1,83 @@
+import { v } from 'convex/values'
+import type { Doc, Id } from '../_generated/dataModel'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
+
+// F2 (DIAG 4.6): puente entre las tablas de dominio y el objeto `archivo` común.
+// Cada campo de archivo de dominio tiene un hermano `...ArchivoId` (Drive) junto al
+// `...StorageId` heredado (Convex Storage). Exactamente uno de los dos está lleno.
+
+type Ctx = QueryCtx | MutationCtx
+
+export type RefArchivo = { storageId?: Id<'_storage'> | null; archivoId?: Id<'archivos'> | null }
+
+/** Args de mutación: el servidor envía `archivoId` (Drive) o, en código heredado, `storageId`. */
+export const refArchivoArgs = {
+  storageId: v.optional(v.id('_storage')),
+  archivoId: v.optional(v.id('archivos')),
+}
+
+export function urlArchivoApp(archivoId: Id<'archivos'> | string) {
+  return `/api/archivos/${encodeURIComponent(String(archivoId))}`
+}
+
+export function tieneArchivo(ref: RefArchivo) {
+  return Boolean(ref.archivoId || ref.storageId)
+}
+
+export function exigirUnaRef(ref: RefArchivo) {
+  if (Boolean(ref.archivoId) === Boolean(ref.storageId)) throw new Error('Indique exactamente un archivo (archivoId o storageId).')
+}
+
+/** Metadatos confiables del binario: los registrados por el almacén, no los que envía el cliente. */
+export async function metadatosArchivo(ctx: Ctx, ref: RefArchivo): Promise<{ size: number; contentType: string | null } | null> {
+  if (ref.archivoId) {
+    const archivo = await ctx.db.get(ref.archivoId)
+    if (!archivo || archivo.estado !== 'activo') return null
+    return { size: archivo.tamano, contentType: archivo.mimeType }
+  }
+  if (ref.storageId) {
+    const stored = await ctx.db.system.get(ref.storageId)
+    return stored ? { size: stored.size, contentType: stored.contentType ?? null } : null
+  }
+  return null
+}
+
+/** URL de descarga: la propia (`/api/archivos/<id>`) para Drive; URL firmada para lo heredado. */
+export async function urlDeRef(ctx: Ctx, ref: RefArchivo): Promise<string | null> {
+  if (ref.archivoId) return urlArchivoApp(ref.archivoId)
+  if (ref.storageId) return ctx.storage.getUrl(ref.storageId)
+  return null
+}
+
+/**
+ * Asocia un archivo activo a su registro de dominio. Solo quien lo subió puede
+ * vincularlo, y un archivo no puede pasar de un registro a otro.
+ */
+export async function vincularArchivo(
+  ctx: MutationCtx,
+  archivoId: Id<'archivos'>,
+  entidad: { entidadTipo: string; entidadId: string; rondaId?: Id<'rondas'> | null },
+): Promise<Doc<'archivos'>> {
+  const identity = await ctx.auth.getUserIdentity()
+  const archivo = await ctx.db.get(archivoId)
+  if (!archivo || archivo.estado !== 'activo') throw new Error('El archivo no está disponible.')
+  if (!identity || archivo.subidoPor !== identity.subject) throw new Error('Permisos insuficientes para usar este archivo.')
+  if (archivo.entidadId && (archivo.entidadTipo !== entidad.entidadTipo || archivo.entidadId !== entidad.entidadId)) {
+    throw new Error('El archivo ya está asociado a otro registro.')
+  }
+  await ctx.db.patch(archivoId, {
+    entidadTipo: entidad.entidadTipo,
+    entidadId: entidad.entidadId,
+    ...(entidad.rondaId !== undefined ? { rondaId: entidad.rondaId } : {}),
+  })
+  return archivo
+}
+
+/** Marca retirado en Convex (sin descargas). La papelera de Drive la hace `retirar` en Next. */
+export async function retirarArchivoVinculado(ctx: MutationCtx, archivoId: Id<'archivos'> | null | undefined) {
+  if (!archivoId) return
+  const archivo = await ctx.db.get(archivoId)
+  if (!archivo || archivo.estado === 'retirado') return
+  const identity = await ctx.auth.getUserIdentity()
+  await ctx.db.patch(archivoId, { estado: 'retirado', driveSesionUrl: null, retiradoAt: Date.now(), retiradoPor: identity?.subject ?? 'sistema' })
+}
