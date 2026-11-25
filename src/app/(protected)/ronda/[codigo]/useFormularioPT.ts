@@ -4,13 +4,9 @@
 // celdas, autoguardado con espera de 1,2 s, factor k grupal, previsualización y carga CSV,
 // envío final, reapertura (admin) y la lista de celdas pendientes ("Faltan N").
 import { useEffect, useRef, useState } from 'react'
-import {
-  CONTAMINANTES,
-  type EnvioPT,
-  type Ronda,
-  type RondaPTItem,
-  type RondaPTSampleGroup,
-} from '@/server/rondas'
+// Solo tipos del barril: en el cliente no puede cargarse `@/server/rondas` (incluye módulos server-only).
+import type { EnvioPT, Ronda, RondaPTItem, RondaPTSampleGroup } from '@/server/rondas'
+import { CONTAMINANTES } from '@/server/rondas/constants'
 import {
   buildReferenciaImportPreview,
   parseReferenciaCsv,
