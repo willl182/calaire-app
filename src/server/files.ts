@@ -12,11 +12,13 @@ import {
   type VisibilidadArchivo,
 } from '@/lib/archivos'
 import { withAuth } from '@workos-inc/authkit-nextjs'
+import { createHash } from 'node:crypto'
 import {
   createGoogleDriveFolder,
   createGoogleDriveResumableSession,
   findGoogleDriveFolder,
   fetchGoogleDriveFileMedia,
+  getGoogleDriveFileAppProperties,
   googleDriveRootFolderId,
   trashGoogleDriveFile,
   uploadGoogleDriveChunk,
@@ -76,15 +78,85 @@ function traducirErrorConvex(error: unknown): ArchivoError {
   return new ArchivoError(500, 'No fue posible completar la operación con el archivo.')
 }
 
-async function convex<T>(fn: (token: string) => Promise<T>): Promise<T> {
+async function tokenUsuario() {
   // Sin `ensureSignedIn`: en un route handler debe responder 401, no redirigir.
   const { accessToken: token } = await withAuth()
   if (!token) throw new ArchivoError(401, 'Inicie sesión para continuar.')
+  return token
+}
+
+async function convex<T>(fn: (token: string) => Promise<T>, token?: string): Promise<T> {
+  const t = token ?? (await tokenUsuario())
   try {
-    return await fn(token)
+    return await fn(t)
   } catch (error) {
     throw traducirErrorConvex(error)
   }
+}
+
+// ---------------------------------------------------------------------------
+// F4.1: cachés en memoria de la descarga (por instancia del servidor).
+// - Permiso: 30 s por (token de sesión, archivo). Un visor de PDF pide varios
+//   rangos seguidos; así solo el primero consulta Convex. Solo se cachean
+//   permisos concedidos; `retirar` lo invalida en esta instancia.
+// - Vínculo binario↔registro: el `appProperties.calaireArchivoId` de Drive no
+//   cambia, así que se verifica una vez por `driveFileId`.
+// ---------------------------------------------------------------------------
+
+type Acceso = { proveedor: 'drive' | 'convex'; driveFileId: string | null; storageUrl: string | null; nombre: string; mimeType: string; tamano: number }
+const TTL_PERMISO_MS = 30_000
+const MAX_ENTRADAS = 500
+type CachesDescarga = { permisos: Map<string, { acceso: Acceso; expira: number }>; vinculos: Set<string> }
+const CLAVE_CACHES = Symbol.for('calaire.archivos.descarga')
+function cachesDescarga(): CachesDescarga {
+  const g = globalThis as typeof globalThis & { [CLAVE_CACHES]?: CachesDescarga }
+  g[CLAVE_CACHES] ??= { permisos: new Map(), vinculos: new Set() }
+  return g[CLAVE_CACHES]
+}
+
+function clavePermiso(token: string, id: string) {
+  return `${createHash('sha256').update(token).digest('base64url').slice(0, 22)}:${id}`
+}
+
+/** Solo para tests. */
+export function limpiarCachesDescarga() {
+  cachesDescarga().permisos.clear()
+  cachesDescarga().vinculos.clear()
+}
+
+function olvidarPermisos(id: string) {
+  for (const clave of cachesDescarga().permisos.keys()) if (clave.endsWith(`:${id}`)) cachesDescarga().permisos.delete(clave)
+}
+
+async function accesoConCache(id: string, token: string): Promise<{ acceso: Acceso | null; desdeCache: boolean }> {
+  const { permisos } = cachesDescarga()
+  const clave = clavePermiso(token, id)
+  const guardado = permisos.get(clave)
+  if (guardado && guardado.expira > Date.now()) return { acceso: guardado.acceso, desdeCache: true }
+  const acceso = (await convex((t) => fetchQuery(api.archivos.index.accesoArchivo, { archivoId: archivoId(id) }, { token: t }), token)) as Acceso | null
+  if (acceso && !acceso.storageUrl) {
+    // Las URL firmadas de Storage caducan: lo heredado no se cachea.
+    if (permisos.size >= MAX_ENTRADAS) permisos.delete(permisos.keys().next().value!)
+    permisos.set(clave, { acceso, expira: Date.now() + TTL_PERMISO_MS })
+  } else {
+    permisos.delete(clave)
+  }
+  return { acceso, desdeCache: false }
+}
+
+/**
+ * El binario de Drive debe llevar `appProperties.calaireArchivoId` igual al id del
+ * registro. Impide que un `driveFileId` arbitrario (confirmado llamando a Convex sin
+ * pasar por Next) sirva cualquier archivo al que llegue la cuenta de servicio.
+ */
+async function verificarVinculo(id: string, driveFileId: string) {
+  const { vinculos } = cachesDescarga()
+  if (vinculos.has(driveFileId)) return true
+  const props = await getGoogleDriveFileAppProperties(driveFileId)
+  if (props.calaireArchivoId !== id) return false
+  if (vinculos.size >= MAX_ENTRADAS * 4) vinculos.clear()
+  vinculos.add(driveFileId)
+  return true
 }
 
 export const CARPETA_ARCHIVOS_APP = 'Archivos de la aplicación'
@@ -160,7 +232,7 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
 
   let sesion: string
   try {
-    sesion = await createGoogleDriveResumableSession({ name: nombre, mimeType: args.mimeType, size: args.tamano, parentId: carpeta })
+    sesion = await createGoogleDriveResumableSession({ name: nombre, mimeType: args.mimeType, size: args.tamano, parentId: carpeta, appProperties: { calaireArchivoId: id } })
   } catch (error) {
     console.error('[archivos] no se creó la sesión resumable', error)
     await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { archivoId: id }, { token })).catch(() => undefined)
@@ -216,6 +288,7 @@ export function urlDescarga(id: string) {
 
 /** Marca `retirado` y manda el binario a la papelera de Drive (no lo borra). */
 export async function retirar(id: string) {
+  olvidarPermisos(id)
   const resultado = await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { archivoId: archivoId(id) }, { token }))
   if (resultado.proveedor === 'drive' && resultado.driveFileId) {
     try {
@@ -228,15 +301,32 @@ export async function retirar(id: string) {
   }
 }
 
-/** Respuesta en streaming con el contenido, tras comprobar el permiso en Convex. */
+/**
+ * Respuesta en streaming con el contenido, tras comprobar el permiso en Convex.
+ * F4.1: una sola ida a Convex (cacheada 30 s para ráfagas de `Range`), token de Drive
+ * cacheado, verificación del vínculo en paralelo con la descarga y cuerpo reenviado
+ * sin leerlo en memoria. `Server-Timing` informa dónde se va el tiempo.
+ */
 export async function abrirDescarga(id: string, options: { range?: string | null; inline?: boolean } = {}): Promise<Response> {
-  const acceso = await convex((token) => fetchQuery(api.archivos.index.accesoArchivo, { archivoId: archivoId(id) }, { token }))
+  const t0 = performance.now()
+  const token = await tokenUsuario()
+  const { acceso, desdeCache } = await accesoConCache(id, token)
+  const tPermiso = performance.now()
   if (!acceso) throw new ArchivoError(404, 'Archivo no encontrado.')
 
   let upstream: Response
   try {
     if (acceso.proveedor === 'drive' && acceso.driveFileId) {
-      upstream = await fetchGoogleDriveFileMedia(acceso.driveFileId, { range: options.range })
+      const [media, vinculado] = await Promise.all([
+        fetchGoogleDriveFileMedia(acceso.driveFileId, { range: options.range }),
+        verificarVinculo(id, acceso.driveFileId),
+      ])
+      if (!vinculado) {
+        await media.body?.cancel().catch(() => undefined)
+        console.error('[archivos] el binario de Drive no corresponde al registro', id)
+        throw new ArchivoError(404, 'Archivo no encontrado.')
+      }
+      upstream = media
     } else if (acceso.storageUrl) {
       upstream = await fetch(acceso.storageUrl, { headers: options.range ? { Range: options.range } : {} })
     } else {
@@ -247,6 +337,7 @@ export async function abrirDescarga(id: string, options: { range?: string | null
     console.error('[archivos] error al leer el almacén', error)
     throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
   }
+  const tAlmacen = performance.now()
   if (upstream.status === 416) throw new ArchivoError(416, 'Rango de bytes no válido.')
   if (!upstream.ok || !upstream.body) {
     console.error('[archivos] el almacén respondió', upstream.status)
@@ -259,6 +350,7 @@ export async function abrirDescarga(id: string, options: { range?: string | null
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
+    'Server-Timing': `permiso;dur=${(tPermiso - t0).toFixed(0)};desc="${desdeCache ? 'cache' : 'convex'}", almacen;dur=${(tAlmacen - tPermiso).toFixed(0)};desc="${acceso.proveedor}"`,
   })
   for (const nombre of ['content-length', 'content-range']) {
     const valor = upstream.headers.get(nombre)
@@ -330,8 +422,10 @@ export async function respuestaDesdeUrl(url: string, heredado: { nombre: string;
   })
 }
 
-async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string }) {
-  const sesion = await createGoogleDriveResumableSession({ name: args.nombre, mimeType: args.mimeType, size: args.bytes.byteLength, parentId: args.carpeta })
+async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string; archivoId: string }) {
+  const sesion = await createGoogleDriveResumableSession({
+    name: args.nombre, mimeType: args.mimeType, size: args.bytes.byteLength, parentId: args.carpeta, appProperties: { calaireArchivoId: args.archivoId },
+  })
   let inicio = 0
   for (;;) {
     const chunk = args.bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, args.bytes.byteLength))
@@ -360,7 +454,7 @@ export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite
       const bytes = new Uint8Array(await respuesta.arrayBuffer())
       if (bytes.byteLength !== archivo.tamano) throw new Error('El tamaño descargado no coincide.')
       const carpeta = await carpetaArchivos(['Migrados', archivo.rondaId ?? 'Transversal', archivo.entidadTipo ?? 'otros'])
-      const subido = await subirBytesADrive({ nombre: archivo.nombre, mimeType: archivo.mimeType, bytes, carpeta })
+      const subido = await subirBytesADrive({ nombre: archivo.nombre, mimeType: archivo.mimeType, bytes, carpeta, archivoId: archivo.archivoId })
       await convex((token) =>
         fetchMutation(api.archivos.index.marcarCopiadoADrive, { archivoId: archivo.archivoId, driveFileId: subido.fileId, driveFolderId: carpeta, tamano: subido.size }, { token }),
       )

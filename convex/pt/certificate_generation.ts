@@ -5,7 +5,7 @@ import QRCode from 'qrcode'
 import { v } from 'convex/values'
 import { internalAction } from '../_generated/server'
 import { internal } from '../_generated/api'
-import { driveConfigurado, MENSAJE_DRIVE_NO_CONFIGURADO, subirArchivoDrive } from '../_lib/driveNode'
+import { carpetaArchivosDrive, driveConfigurado, MENSAJE_DRIVE_NO_CONFIGURADO, subirArchivoDrive } from '../_lib/driveNode'
 
 function ascii(value: string) { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '') }
 
@@ -35,8 +35,10 @@ export const generate = internalAction({
       // `fallido` con un mensaje claro (reintento manual tras configurar); nunca va a Convex Storage.
       if (!driveConfigurado()) throw new Error(MENSAJE_DRIVE_NO_CONFIGURADO)
       const nombre = `certificado-${data.ronda.codigo}-${data.participantCode}.pdf`
-      const subido = await subirArchivoDrive({ nombre, mimeType: 'application/pdf', bytes, ruta: ['Rondas', data.ronda.codigo, 'Certificados'] })
-      await ctx.runMutation(internal.pt.certificates.markResultDrive, { certificateId, nombre, ...subido })
+      const carpetaId = await carpetaArchivosDrive(['Rondas', data.ronda.codigo, 'Certificados'])
+      const archivoId = await ctx.runMutation(internal.pt.certificates.crearArchivoCertificado, { certificateId, nombre, tamano: bytes.byteLength, driveFolderId: carpetaId })
+      const subido = await subirArchivoDrive({ nombre, mimeType: 'application/pdf', bytes, carpetaId, appProperties: { calaireArchivoId: archivoId } })
+      await ctx.runMutation(internal.pt.certificates.markResultDrive, { certificateId, archivoId, ...subido })
     } catch (error) {
       await ctx.runMutation(internal.pt.certificates.markFailed, { certificateId, error: error instanceof Error ? error.message.slice(0, 500) : 'Error de generación.' })
     }

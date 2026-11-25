@@ -25,7 +25,24 @@ type GoogleDriveConfig = {
   sharedDriveId: string | null
 }
 
-let cachedToken: { accessToken: string; expiresAt: number } | null = null
+// F4.1: el token de acceso se cachea en `globalThis` (no en el módulo) para que lo
+// compartan todos los route handlers y sobreviva a la recarga en desarrollo; las
+// renovaciones concurrentes comparten una sola petición a Google.
+type TokenCache = { token: { accessToken: string; expiresAt: number } | null; enCurso: Promise<string> | null }
+const CLAVE_TOKEN = Symbol.for('calaire.googleDrive.accessToken')
+function tokenCache(): TokenCache {
+  const g = globalThis as typeof globalThis & { [CLAVE_TOKEN]?: TokenCache }
+  g[CLAVE_TOKEN] ??= { token: null, enCurso: null }
+  return g[CLAVE_TOKEN]
+}
+
+/** Solo para tests. */
+export function limpiarCacheTokenGoogleDrive() {
+  const cache = tokenCache()
+  cache.token = null
+  cache.enCurso = null
+}
+
 let cachedServiceAccount: { clientEmail: string; privateKey: string } | null = null
 
 function base64Url(value: string | Buffer) {
@@ -126,8 +143,16 @@ function createJwt(config: GoogleDriveConfig) {
 }
 
 async function getAccessToken() {
-  if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.accessToken
+  const cache = tokenCache()
+  if (cache.token && cache.token.expiresAt > Date.now() + 60_000) return cache.token.accessToken
+  cache.enCurso ??= pedirAccessToken().finally(() => {
+    cache.enCurso = null
+  })
+  return cache.enCurso
+}
 
+async function pedirAccessToken() {
+  const cache = tokenCache()
   const config = getConfig()
   const bodyParams: Record<string, string> = config.authMode === 'oauth'
     ? {
@@ -152,11 +177,11 @@ async function getAccessToken() {
     throw new Error(body.error_description ?? body.error ?? 'No fue posible autenticar con Google Drive.')
   }
 
-  cachedToken = {
+  cache.token = {
     accessToken: body.access_token,
     expiresAt: Date.now() + (body.expires_in ?? 3600) * 1000,
   }
-  return cachedToken.accessToken
+  return cache.token.accessToken
 }
 
 function driveUrl(path: string, params: Record<string, string | boolean | null | undefined> = {}) {
@@ -289,7 +314,7 @@ function driveErrorMessage(body: unknown, fallback: string) {
   return (body as { error?: { message?: string } } | null)?.error?.message ?? fallback
 }
 
-export async function createGoogleDriveResumableSession(args: { name: string; mimeType: string; size: number; parentId: string }) {
+export async function createGoogleDriveResumableSession(args: { name: string; mimeType: string; size: number; parentId: string; appProperties?: Record<string, string> }) {
   const accessToken = await getAccessToken()
   const url = new URL(`${DRIVE_UPLOAD_BASE}/files`)
   url.searchParams.set('uploadType', 'resumable')
@@ -303,7 +328,7 @@ export async function createGoogleDriveResumableSession(args: { name: string; mi
       'X-Upload-Content-Type': args.mimeType,
       'X-Upload-Content-Length': String(args.size),
     },
-    body: JSON.stringify({ name: args.name, mimeType: args.mimeType, parents: [args.parentId] }),
+    body: JSON.stringify({ name: args.name, mimeType: args.mimeType, parents: [args.parentId], ...(args.appProperties ? { appProperties: args.appProperties } : {}) }),
   })
   const location = response.headers.get('location')
   if (!response.ok || !location) {
@@ -346,6 +371,18 @@ export async function fetchGoogleDriveFileMedia(fileId: string, options: { range
   const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` }
   if (options.range) headers.Range = options.range
   return fetch(url, { headers })
+}
+
+/** `appProperties` del archivo (p. ej. `calaireArchivoId`, que liga el binario con su registro). */
+export async function getGoogleDriveFileAppProperties(fileId: string): Promise<Record<string, string>> {
+  const accessToken = await getAccessToken()
+  const url = new URL(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`)
+  url.searchParams.set('fields', 'appProperties')
+  url.searchParams.set('supportsAllDrives', 'true')
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } })
+  const body = (await response.json().catch(() => null)) as { appProperties?: Record<string, string> } | null
+  if (!response.ok) throw new Error(driveErrorMessage(body, 'Google Drive no devolvió los metadatos del archivo.'))
+  return body?.appProperties ?? {}
 }
 
 /** Manda el archivo a la papelera de Drive (recuperable; no es borrado definitivo). */

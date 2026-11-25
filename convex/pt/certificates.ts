@@ -38,16 +38,19 @@ export const markFailed = internalMutation({
   },
 })
 
-/** F3: registra el certificado subido a Drive como `archivo` del participante. */
-export const markResultDrive = internalMutation({
-  args: { certificateId: v.id('ptCertificados'), nombre: v.string(), driveFileId: v.string(), driveFolderId: v.string(), tamano: v.number() },
+/**
+ * F4: registro `pendiente` del certificado antes de subirlo, para que el binario de
+ * Drive lleve `appProperties.calaireArchivoId`. Si la subida falla, el cron de
+ * subidas abandonadas lo marca como fallido.
+ */
+export const crearArchivoCertificado = internalMutation({
+  args: { certificateId: v.id('ptCertificados'), nombre: v.string(), tamano: v.number(), driveFolderId: v.string() },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.certificateId)
-    if (!row) return null
-    const now = Date.now()
-    const archivoId = await ctx.db.insert('archivos', {
+    if (!row) throw new Error('Certificado no encontrado.')
+    return ctx.db.insert('archivos', {
       proveedor: 'drive',
-      driveFileId: args.driveFileId,
+      driveFileId: null,
       driveFolderId: args.driveFolderId,
       storageId: null,
       nombre: args.nombre,
@@ -58,13 +61,26 @@ export const markResultDrive = internalMutation({
       entidadId: row._id,
       visibilidad: 'participante',
       rondaParticipanteId: row.rondaParticipanteId,
-      estado: 'activo',
+      estado: 'pendiente',
       subidoPor: 'sistema',
-      subidoAt: now,
-      confirmadoAt: now,
+      subidoAt: Date.now(),
+      driveSesionUrl: null,
+      bytesRecibidos: 0,
     })
-    await ctx.db.patch(args.certificateId, { estado: 'generado', archivoId, error: null, updatedAt: now })
-    return archivoId
+  },
+})
+
+/** F3/F4: confirma el certificado subido a Drive como `archivo` activo del participante. */
+export const markResultDrive = internalMutation({
+  args: { certificateId: v.id('ptCertificados'), archivoId: v.id('archivos'), driveFileId: v.string(), driveFolderId: v.string(), tamano: v.number() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.certificateId)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!row || !archivo || archivo.entidadId !== row._id || archivo.estado !== 'pendiente') return null
+    const now = Date.now()
+    await ctx.db.patch(args.archivoId, { driveFileId: args.driveFileId, driveFolderId: args.driveFolderId, tamano: args.tamano, bytesRecibidos: args.tamano, estado: 'activo', confirmadoAt: now })
+    await ctx.db.patch(args.certificateId, { estado: 'generado', archivoId: args.archivoId, error: null, updatedAt: now })
+    return args.archivoId
   },
 })
 

@@ -89,9 +89,9 @@ export default async function DocumentoDetallePage({ params, searchParams }: Pag
                   <div className="font-semibold">v{versionVigente.version} · {versionVigente.fileName ?? 'archivo oficial'}</div>
                   <div className="text-[var(--foreground-muted)]">Vigente desde {fmtDate(versionVigente.fechaVigencia)}</div>
                   {versionVigente.fileName && (
-                    <Link className="mt-2 inline-flex text-sm font-semibold text-[var(--pt-primary-dark)] underline" href={`/dashboard/sgc/documentos/${documento._id}/versiones/${versionVigente._id}/download`}>
+                    <a className="mt-2 inline-flex text-sm font-semibold text-[var(--pt-primary-dark)] underline" href={`/dashboard/sgc/documentos/${documento._id}/versiones/${versionVigente._id}/download`}>
                       Descargar oficial
-                    </Link>
+                    </a>
                   )}
                 </div>
               ) : (
@@ -209,9 +209,9 @@ export default async function DocumentoDetallePage({ params, searchParams }: Pag
                   <div className="flex flex-col items-end gap-2">
                     <div className="text-xs text-[var(--foreground-muted)]">{fmtDate(version.createdAt)}</div>
                     {version.fileName && (
-                      <Link className="text-xs font-semibold text-[var(--pt-primary-dark)] underline" href={`/dashboard/sgc/documentos/${documento._id}/versiones/${version._id}/download`}>
+                      <a className="text-xs font-semibold text-[var(--pt-primary-dark)] underline" href={`/dashboard/sgc/documentos/${documento._id}/versiones/${version._id}/download`}>
                         Descargar
-                      </Link>
+                      </a>
                     )}
                   </div>
                 </div>

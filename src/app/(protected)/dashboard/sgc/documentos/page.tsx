@@ -234,9 +234,9 @@ export default async function CentroDocumentalPage({ searchParams }: PageProps) 
                   <Link className="btn-primary px-4 py-2 text-sm" href={`/dashboard/sgc/documentos/${selectedDoc._id}`}>Ver ficha</Link>
                   {selectedEditableUrl && <a className="btn-outline px-4 py-2 text-sm" href={selectedEditableUrl} target="_blank" rel="noreferrer">Abrir editable</a>}
                   {selectedVersion?.vigente && (
-                    <Link className="btn-outline px-4 py-2 text-sm" href={`/dashboard/sgc/documentos/${selectedDoc._id}/versiones/${selectedVersion.vigente._id}/download`}>
+                    <a className="btn-outline px-4 py-2 text-sm" href={`/dashboard/sgc/documentos/${selectedDoc._id}/versiones/${selectedVersion.vigente._id}/download`}>
                       Descargar oficial
-                    </Link>
+                    </a>
                   )}
                 </div>
 

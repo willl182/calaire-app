@@ -52,6 +52,7 @@ const MiB = 1024 * 1024
 type Llamada = { url: string; init?: RequestInit }
 let llamadas: Llamada[] = []
 let recibidosDrive = 0
+let vinculoDrive = 'arch1'
 
 function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
   const u = String(url)
@@ -65,6 +66,9 @@ function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
     recibidosDrive = Number(fin) + 1
     if (recibidosDrive < Number(total)) return Promise.resolve(new Response(null, { status: 308, headers: { range: `bytes=0-${fin}` } }))
     return Promise.resolve(Response.json({ id: 'drive-file-1', size: total }))
+  }
+  if (/\/drive\/v3\/files\/[^/?]+\?/.test(u) && u.includes('fields=appProperties')) {
+    return Promise.resolve(Response.json({ appProperties: { calaireArchivoId: vinculoDrive } }))
   }
   if (u.includes('alt=media')) {
     const range = new Headers(init?.headers).get('range')
@@ -85,7 +89,10 @@ beforeEach(() => {
   acceso = null
   heredados = []
   copiasMarcadas.length = 0
+  vinculoDrive = 'arch1'
   files.limpiarCacheCarpetas()
+  files.limpiarCachesDescarga()
+  drive.limpiarCacheTokenGoogleDrive()
   vi.stubEnv('GOOGLE_DRIVE_AUTH_MODE', 'oauth')
   vi.stubEnv('GOOGLE_DRIVE_OAUTH_CLIENT_ID', 'cid')
   vi.stubEnv('GOOGLE_DRIVE_OAUTH_CLIENT_SECRET', 'sec')
@@ -99,6 +106,8 @@ afterEach(() => {
 })
 
 const files = await import('./files')
+const drive = await import('./google-drive')
+const { fetchQuery } = await import('convex/nextjs')
 
 describe('iniciarSubida', () => {
   test('valida tipo, tamaño y nombre antes de tocar Convex o Drive', async () => {
@@ -115,7 +124,7 @@ describe('iniciarSubida', () => {
     expect(JSON.stringify(r)).not.toContain('SECRETO')
     expect(r).toEqual({ uploadId: 'arch1', tamanoTrozo: 4 * MiB })
     const sesion = llamadas.find((l) => l.url.includes('uploadType=resumable'))!
-    expect(JSON.parse(String(sesion.init?.body))).toMatchObject({ name: 'acta.pdf', parents: ['carpeta-sgc'] })
+    expect(JSON.parse(String(sesion.init?.body))).toMatchObject({ name: 'acta.pdf', parents: ['carpeta-sgc'], appProperties: { calaireArchivoId: 'arch1' } })
     expect(new Headers(sesion.init?.headers).get('x-upload-content-length')).toBe('10')
     expect(db.get('arch1')?.driveSesionUrl).toBe(SESION)
   })
@@ -168,6 +177,35 @@ describe('abrirDescarga', () => {
     expect(r.headers.get('content-disposition')).toContain("filename*=UTF-8''Acta%20N.%C2%BA%203%20%E2%80%93%20revisi%C3%B3n.pdf")
     expect(r.headers.get('cache-control')).toBe('private, no-store')
     expect(await r.text()).toBe('contenido')
+  })
+
+  test('F4.1: el token de Drive y el permiso se reutilizan en una ráfaga de rangos', async () => {
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 9 }
+    const consultasAntes = vi.mocked(fetchQuery).mock.calls.length
+    const respuestas = await Promise.all([files.abrirDescarga('arch1', { range: 'bytes=0-8' }), files.abrirDescarga('arch1', { range: 'bytes=0-8' })])
+    await files.abrirDescarga('arch1', { range: 'bytes=0-8' })
+    expect(llamadas.filter((l) => l.url.startsWith('https://oauth2.googleapis.com/token'))).toHaveLength(1)
+    expect(llamadas.filter((l) => l.url.includes('fields=appProperties'))).toHaveLength(2) // las dos primeras, en paralelo; luego queda verificado
+    expect(llamadas.filter((l) => l.url.includes('alt=media'))).toHaveLength(3)
+    expect(vi.mocked(fetchQuery).mock.calls.length - consultasAntes).toBe(2) // la tercera usa el permiso cacheado
+    expect(respuestas[0].headers.get('server-timing')).toMatch(/permiso;dur=\d+;desc="convex", almacen;dur=\d+;desc="drive"/)
+    // El cuerpo se reenvía en streaming (no se lee en memoria).
+    expect(respuestas[0].body).toBeInstanceOf(ReadableStream)
+  })
+
+  test('F4.1: retirar invalida el permiso cacheado', async () => {
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
+    db.set('arch1', { estado: 'activo', driveFileId: 'drive-file-1' })
+    await files.abrirDescarga('arch1')
+    await files.retirar('arch1')
+    acceso = null
+    await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 404 })
+  })
+
+  test('F4.1: un driveFileId que no pertenece al registro no se sirve', async () => {
+    acceso = { proveedor: 'drive', driveFileId: 'ajeno', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
+    vinculoDrive = 'otro-archivo'
+    await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 404 })
   })
 
   test('heredado: proxy desde Convex Storage', async () => {

@@ -33,7 +33,9 @@ describe('certificados en Drive', () => {
     const certificateId = await t.run((ctx) =>
       ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpA, estado: 'generando', intentos: 1, createdAt: 0, createdBy: 's', updatedAt: 0 }),
     )
-    const archivoId = await t.mutation(internal.pt.certificates.markResultDrive, { certificateId, nombre: 'certificado.pdf', driveFileId: 'drv-1', driveFolderId: 'carp', tamano: 100 })
+    const pendiente = await t.mutation(internal.pt.certificates.crearArchivoCertificado, { certificateId, nombre: 'certificado.pdf', tamano: 100, driveFolderId: 'carp' })
+    expect(await t.run((ctx) => ctx.db.get(pendiente))).toMatchObject({ estado: 'pendiente', subidoPor: 'sistema' })
+    const archivoId = await t.mutation(internal.pt.certificates.markResultDrive, { certificateId, archivoId: pendiente, driveFileId: 'drv-1', driveFolderId: 'carp', tamano: 100 })
     expect(await userA.query(api.pt.certificates.getMine, { rondaId })).toMatchObject({ estado: 'generado', url: `/api/archivos/${archivoId}` })
     expect(await userA.mutation(api.pt.certificates.getMineDownload, { rondaId })).toMatchObject({ url: `/api/archivos/${archivoId}` })
     expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId: archivoId! })).toMatchObject({ proveedor: 'drive', driveFileId: 'drv-1' })
