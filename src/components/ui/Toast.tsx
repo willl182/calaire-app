@@ -2,34 +2,45 @@
 
 import { useEffect, useState } from 'react'
 
-const DURACION_MS = 6000
+export const DURACION_TOAST_MS = 6000
+
+type ToastProps = {
+  message: string
+  tone?: 'success' | 'error' | 'info'
+  param?: string
+}
 
 /**
  * Aviso emergente (abajo a la derecha) que se cierra solo. Al montarse quita
  * `param` de la URL para que el aviso no reaparezca al recargar.
+ *
+ * La clave por mensaje reinicia el aviso (visible y temporizador) cuando llega otro
+ * `?success=` a la misma ruta: React conserva la instancia entre redirecciones a la misma
+ * página y, sin la clave, el segundo aviso no se mostraba (hallazgo E-1, ronda 1).
  */
-export function Toast({
-  message,
-  tone = 'success',
-  param,
-}: {
-  message: string
-  tone?: 'success' | 'error' | 'info'
-  param?: string
-}) {
+export function Toast(props: ToastProps) {
+  return <ToastAviso key={`${props.tone ?? 'success'}:${props.message}`} {...props} />
+}
+
+function ToastAviso({ message, tone = 'success', param }: ToastProps) {
   const [visible, setVisible] = useState(true)
+  // Se pausa mientras el puntero o el foco están sobre el aviso (no desaparece a media lectura).
+  const [pausado, setPausado] = useState(false)
 
   useEffect(() => {
-    if (param) {
-      const url = new URL(window.location.href)
-      if (url.searchParams.has(param)) {
-        url.searchParams.delete(param)
-        window.history.replaceState(window.history.state, '', url)
-      }
+    if (!param) return
+    const url = new URL(window.location.href)
+    if (url.searchParams.has(param)) {
+      url.searchParams.delete(param)
+      window.history.replaceState(window.history.state, '', url)
     }
-    const timer = window.setTimeout(() => setVisible(false), DURACION_MS)
-    return () => window.clearTimeout(timer)
   }, [param])
+
+  useEffect(() => {
+    if (!visible || pausado) return
+    const timer = window.setTimeout(() => setVisible(false), DURACION_TOAST_MS)
+    return () => window.clearTimeout(timer)
+  }, [visible, pausado])
 
   if (!visible) return null
 
@@ -43,6 +54,10 @@ export function Toast({
     <div className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex justify-end sm:inset-x-auto sm:right-6">
       <div
         role={tone === 'error' ? 'alert' : 'status'}
+        onMouseEnter={() => setPausado(true)}
+        onMouseLeave={() => setPausado(false)}
+        onFocus={() => setPausado(true)}
+        onBlur={() => setPausado(false)}
         className={`toast-enter pointer-events-auto flex max-w-md items-start gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg ${toneClass}`}
       >
         <span className="pt-0.5">{message}</span>
