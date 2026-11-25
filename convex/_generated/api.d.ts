@@ -8,11 +8,11 @@
  * @module
  */
 
+import type * as _lib_driveNode from "../_lib/driveNode.js";
 import type * as _lib_sgc_catalog from "../_lib/sgc/catalog.js";
 import type * as _lib_sgc_checklist from "../_lib/sgc/checklist.js";
 import type * as _lib_sgc_expediente from "../_lib/sgc/expediente.js";
 import type * as access from "../access.js";
-import type * as archivos_index from "../archivos/index.js";
 import type * as agent_auth from "../agent/auth.js";
 import type * as agent_definitions from "../agent/definitions.js";
 import type * as agent_fichas from "../agent/fichas.js";
@@ -25,6 +25,9 @@ import type * as agent_rondas from "../agent/rondas.js";
 import type * as agent_sgc from "../agent/sgc.js";
 import type * as agent_sgcMutations from "../agent/sgcMutations.js";
 import type * as agent_shared from "../agent/shared.js";
+import type * as archivos_index from "../archivos/index.js";
+import type * as archivos_migracion from "../archivos/migracion.js";
+import type * as archivos_vinculo from "../archivos/vinculo.js";
 import type * as crons from "../crons.js";
 import type * as fichas_index from "../fichas/index.js";
 import type * as http from "../http.js";
@@ -78,11 +81,11 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  "_lib/driveNode": typeof _lib_driveNode;
   "_lib/sgc/catalog": typeof _lib_sgc_catalog;
   "_lib/sgc/checklist": typeof _lib_sgc_checklist;
   "_lib/sgc/expediente": typeof _lib_sgc_expediente;
   access: typeof access;
-  "archivos/index": typeof archivos_index;
   "agent/auth": typeof agent_auth;
   "agent/definitions": typeof agent_definitions;
   "agent/fichas": typeof agent_fichas;
@@ -95,6 +98,9 @@ declare const fullApi: ApiFromModules<{
   "agent/sgc": typeof agent_sgc;
   "agent/sgcMutations": typeof agent_sgcMutations;
   "agent/shared": typeof agent_shared;
+  "archivos/index": typeof archivos_index;
+  "archivos/migracion": typeof archivos_migracion;
+  "archivos/vinculo": typeof archivos_vinculo;
   crons: typeof crons;
   "fichas/index": typeof fichas_index;
   http: typeof http;

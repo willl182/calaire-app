@@ -1,3 +1,5 @@
+'use node'
+
 import { createSign } from 'node:crypto'
 
 // F3 (DIAG 4.6): cliente mínimo de Google Drive para actions `'use node'` de Convex
