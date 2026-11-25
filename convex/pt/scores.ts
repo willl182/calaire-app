@@ -1,3 +1,4 @@
+import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
@@ -68,7 +69,7 @@ export const getEstadoEvaluacionAdmin = query({
     await requireAdminIdentity(ctx)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).unique()
     if (!evaluation) return null
-    return { ...evaluation, informeUrl: evaluation.informeStorageId ? await ctx.storage.getUrl(evaluation.informeStorageId) : null }
+    return { ...evaluation, informeUrl: await urlDeRef(ctx, { storageId: evaluation.informeStorageId, archivoId: evaluation.informeArchivoId }) }
   },
 })
 
@@ -91,7 +92,7 @@ export const startDraftImport = mutation({
     for (const row of oldStats) await ctx.db.delete(row._id)
     const patch = { estado: 'importando' as const, importToken: args.importToken, filasEsperadas: args.filasEsperadas, filasImportadas: 0, updatedAt: Date.now(), updatedBy: identity.subject }
     if (evaluation) await ctx.db.patch(evaluation._id, patch)
-    else await ctx.db.insert('ptEvaluaciones', { rondaId: args.rondaId, ...patch, csvStorageId: null, informeStorageId: null, informeNombreArchivo: null, publicadaAt: null, publicadaBy: null })
+    else await ctx.db.insert('ptEvaluaciones', { rondaId: args.rondaId, ...patch, csvStorageId: null, informeStorageId: null, informeArchivoId: null, informeNombreArchivo: null, publicadaAt: null, publicadaBy: null })
     return null
   },
 })
@@ -145,15 +146,17 @@ export const finishDraftImport = mutation({
 })
 
 export const registrarInformeGeneral = mutation({
-  args: { rondaId: v.id('rondas'), storageId: v.id('_storage'), nombreArchivo: v.string(), contentType: v.string(), size: v.number() },
+  args: { rondaId: v.id('rondas'), ...refArchivoArgs, nombreArchivo: v.string(), contentType: v.string(), size: v.number() },
   handler: async (ctx, args) => {
     const identity = await requireAdminIdentity(ctx)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', args.rondaId)).unique()
     if (!evaluation || evaluation.estado === 'publicada') throw new ConvexError('Primero importe un borrador no publicado.')
     if (args.contentType !== 'application/pdf' || args.size > 20 * 1024 * 1024) throw new ConvexError('Solo se admite PDF de máximo 20 MB.')
-    const metadata = await ctx.db.system.get('_storage', args.storageId)
+    exigirUnaRef(args)
+    const metadata = await metadatosArchivo(ctx, args)
     if (!metadata || metadata.size !== args.size) throw new ConvexError('Archivo de storage inválido.')
-    await ctx.db.patch(evaluation._id, { informeStorageId: args.storageId, informeNombreArchivo: args.nombreArchivo, updatedAt: Date.now(), updatedBy: identity.subject })
+    if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'ptEvaluaciones', entidadId: evaluation._id, rondaId: args.rondaId })
+    await ctx.db.patch(evaluation._id, { informeStorageId: args.storageId ?? null, informeArchivoId: args.archivoId ?? null, informeNombreArchivo: args.nombreArchivo, updatedAt: Date.now(), updatedBy: identity.subject })
     return null
   },
 })
@@ -164,7 +167,7 @@ export const publicarResultados = mutation({
     const identity = await requireAdminIdentity(ctx)
     const [ronda, evaluation] = await Promise.all([ctx.db.get(rondaId), ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).unique()])
     if (!ronda || !['documentacion_pendiente', 'cerrada'].includes(ronda.estado)) throw new ConvexError('Solo se publica durante cierre documental o con la ronda cerrada.')
-    if (!evaluation || evaluation.estado !== 'borrador_validado' || !evaluation.informeStorageId) throw new ConvexError('Se requiere un borrador validado y el informe general PDF.')
+    if (!evaluation || evaluation.estado !== 'borrador_validado' || (!evaluation.informeStorageId && !evaluation.informeArchivoId)) throw new ConvexError('Se requiere un borrador validado y el informe general PDF.')
     const now = Date.now()
     await ctx.db.patch(evaluation._id, { estado: 'publicada', publicadaAt: now, publicadaBy: identity.subject, updatedAt: now, updatedBy: identity.subject })
     await writeAudit(ctx, { rondaId, actor: identity.subject, evento: 'pt.evaluacion.publicada', targetTipo: 'ptEvaluaciones', targetId: evaluation._id })
@@ -298,8 +301,8 @@ export const getMiInformeUrl = query({
   handler: async (ctx, { rondaId }) => {
     await requireParticipantForRonda(ctx, rondaId)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).unique()
-    if (!evaluation || evaluation.estado !== 'publicada' || !evaluation.informeStorageId) return null
-    return { url: await ctx.storage.getUrl(evaluation.informeStorageId), nombreArchivo: evaluation.informeNombreArchivo ?? 'informe-resultados.pdf' }
+    if (!evaluation || evaluation.estado !== 'publicada' || (!evaluation.informeStorageId && !evaluation.informeArchivoId)) return null
+    return { url: await urlDeRef(ctx, { storageId: evaluation.informeStorageId, archivoId: evaluation.informeArchivoId }), nombreArchivo: evaluation.informeNombreArchivo ?? 'informe-resultados.pdf' }
   },
 })
 
@@ -324,7 +327,7 @@ export const importHttpDraft = internalMutation({
     for (const rows of groups.values()) await ctx.db.insert('ptScoreRondaStats', { rondaId: ronda._id, ptItemId: rows[0].ptItemId, metodo: rows[0].metodo, n: rows.length, bins: histogram(rows.map((row) => row.valorParticipante)), importToken: token, importadoAt: now, importadoBy: actor })
     const patch = { estado: 'borrador_validado' as const, importToken: token, filasEsperadas: checked.valid.length, filasImportadas: checked.valid.length, updatedAt: now, updatedBy: actor }
     if (evaluation) await ctx.db.patch(evaluation._id, patch)
-    else await ctx.db.insert('ptEvaluaciones', { rondaId: ronda._id, ...patch, csvStorageId: null, informeStorageId: null, informeNombreArchivo: null, publicadaAt: null, publicadaBy: null })
+    else await ctx.db.insert('ptEvaluaciones', { rondaId: ronda._id, ...patch, csvStorageId: null, informeStorageId: null, informeArchivoId: null, informeNombreArchivo: null, publicadaAt: null, publicadaBy: null })
     await writeAudit(ctx, { rondaId: ronda._id, actor, evento: 'pt.evaluacion.borrador_importado_http', detalle: `${checked.valid.length} filas` })
     return { ok: true as const, importadas: checked.valid.length, errores: [] }
   },

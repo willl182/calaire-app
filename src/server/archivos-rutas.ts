@@ -1,5 +1,5 @@
 import 'server-only'
-import { getRonda } from '@/server/rondas'
+import { getRonda } from '@/server/rondas/rondas'
 
 // F2: rutas legibles de carpetas en Drive para los archivos de la aplicación.
 // `raíz / Archivos de la aplicación / Rondas / <código> / ...segmentos`.

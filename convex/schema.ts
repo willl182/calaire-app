@@ -140,6 +140,7 @@ export default defineSchema({
     filasImportadas: v.optional(v.union(v.number(), v.null())),
     csvStorageId: v.optional(v.union(v.id('_storage'), v.null())),
     informeStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    informeArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     informeNombreArchivo: v.optional(v.union(v.string(), v.null())),
     publicadaAt: v.optional(v.union(v.number(), v.null())),
     publicadaBy: v.optional(v.union(v.string(), v.null())),
@@ -172,7 +173,7 @@ export default defineSchema({
 
   ptInformes: defineTable({
     rondaId: v.id('rondas'), rondaParticipanteId: v.union(v.id('rondaParticipantes'), v.null()),
-    storageId: v.id('_storage'), nombreArchivo: v.string(), publicado: v.boolean(), createdAt: v.number(), createdBy: v.string(),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())), archivoId: v.optional(v.union(v.id('archivos'), v.null())), nombreArchivo: v.string(), publicado: v.boolean(), createdAt: v.number(), createdBy: v.string(),
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_rondaParticipanteId', ['rondaParticipanteId']),
@@ -180,7 +181,7 @@ export default defineSchema({
   ptCertificados: defineTable({
     rondaId: v.id('rondas'), rondaParticipanteId: v.id('rondaParticipantes'),
     estado: v.union(v.literal('pendiente'), v.literal('generando'), v.literal('generado'), v.literal('fallido')),
-    storageId: v.optional(v.union(v.id('_storage'), v.null())), error: v.optional(v.union(v.string(), v.null())),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())), archivoId: v.optional(v.union(v.id('archivos'), v.null())), error: v.optional(v.union(v.string(), v.null())),
     intentos: v.number(), createdAt: v.number(), createdBy: v.string(), updatedAt: v.number(),
   })
     .index('by_rondaId', ['rondaId'])
@@ -812,7 +813,8 @@ export default defineSchema({
   casoDocumentoVersiones: defineTable({
     documentoId: v.id('casoDocumentos'),
     version: v.number(),
-    storageId: v.id('_storage'),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    archivoId: v.optional(v.union(v.id('archivos'), v.null())),
     nombreArchivo: v.string(),
     contentType: v.string(),
     estado: v.union(v.literal('borrador'), v.literal('enviada')),

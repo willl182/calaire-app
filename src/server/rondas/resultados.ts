@@ -5,6 +5,8 @@ import { safeConvexCall } from '@/lib/convex-fallback'
 import { authedMutation as fetchMutation, authedQuery as fetchQuery } from '@/server/convex'
 import type { Contaminante, Envio, PtScoreImportRow, ResultadoParticipante } from './types'
 import { mapEnvioDoc } from './mappers'
+import { rutaDeRonda } from '@/server/archivos-rutas'
+import { subirArchivoServidor } from '@/server/files'
 
 export async function previewPtScoreImport(rondaId: string, rows: PtScoreImportRow[]) {
   return fetchQuery(api.pt.scores.previewImport, { rondaId: rondaId as Id<'rondas'>, rows })
@@ -24,12 +26,17 @@ export async function getPtEvaluationAdmin(rondaId: string) {
 }
 
 export async function uploadPtGeneralReport(rondaId: string, file: File) {
-  const uploadUrl = await fetchMutation(api.pt.scores.generateUploadUrl, {})
-  const response = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': file.type }, body: file })
-  if (!response.ok) throw new Error('No se pudo subir el informe a storage.')
-  const uploaded = await response.json() as { storageId: string }
+  // F3: el informe general va a Drive (interno hasta publicar los resultados).
+  const archivo = await subirArchivoServidor({
+    nombre: file.name,
+    mimeType: file.type,
+    contenido: file,
+    tiposPermitidos: ['application/pdf'],
+    tamanoMaximo: 20 * 1024 * 1024,
+    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'Resultados PT') },
+  })
   await fetchMutation(api.pt.scores.registrarInformeGeneral, {
-    rondaId: rondaId as Id<'rondas'>, storageId: uploaded.storageId as Id<'_storage'>,
+    rondaId: rondaId as Id<'rondas'>, archivoId: archivo.archivoId as Id<'archivos'>,
     nombreArchivo: file.name, contentType: file.type, size: file.size,
   })
 }

@@ -30,6 +30,11 @@ const publicadoPorEntidad: Record<string, (ctx: Ctx, archivo: Doc<'archivos'>) =
     const definitivo = recurso?.definitivo
     return Boolean(recurso?.publicaParticipante && definitivo && 'archivoId' in definitivo && definitivo.archivoId === archivo._id)
   },
+  // F3: informe general PT, visible al publicar los resultados.
+  ptEvaluaciones: async (ctx, archivo) => {
+    const evaluacion = await ctx.db.get(archivo.entidadId as Id<'ptEvaluaciones'>)
+    return Boolean(evaluacion?.estado === 'publicada' && evaluacion.informeArchivoId === archivo._id)
+  },
   sgcActasInicio: async (ctx, archivo) => {
     const acta = await ctx.db.get(archivo.entidadId as Id<'sgcActasInicio'>)
     return Boolean(acta?.publicaParticipante && acta.pdfArchivoId === archivo._id)

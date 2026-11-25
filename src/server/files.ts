@@ -310,3 +310,22 @@ export async function leerContenidoDeUrl(url: string): Promise<Uint8Array> {
   if (!respuesta.ok) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
   return new Uint8Array(await respuesta.arrayBuffer())
 }
+
+/**
+ * Respuesta de descarga a partir de la URL que devuelve un dominio: archivo propio
+ * (`/api/archivos/<id>`, con permiso de Convex) o URL firmada heredada de Convex Storage.
+ */
+export async function respuestaDesdeUrl(url: string, heredado: { nombre: string; mimeType: string }): Promise<Response> {
+  const propio = url.match(/^\/api\/archivos\/([^/?#]+)/)
+  if (propio) return abrirDescarga(decodeURIComponent(propio[1]))
+  const upstream = await fetch(url)
+  if (!upstream.ok || !upstream.body) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+  return new Response(upstream.body, {
+    headers: {
+      'Content-Type': heredado.mimeType,
+      'Content-Disposition': contentDisposition(heredado.nombre),
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
