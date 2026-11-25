@@ -4,17 +4,38 @@
 // compartidas por FormularioRonda y FormularioReferencia.
 import { Fragment } from 'react'
 import { DecimalInput } from '@/components/DecimalInput'
+import { Icon, type IconName } from '@/components/ui/Icon'
 import { statsWarnings } from '@/lib/decimal'
 import type { RondaPTSampleGroup } from '@/server/rondas'
-import { getCellIssue, isCellComplete, toCellKey, type SaveStatus } from './formulario-pt'
+import { isCellComplete, toCellKey, validarCelda, type CellData, type SaveStatus } from './formulario-pt'
 import type { FormularioPT } from './useFormularioPT'
 
-function StatusIcon({ status }: { status: SaveStatus }) {
-  if (status === 'saving') return <span className="text-xs text-muted">guardando…</span>
-  if (status === 'saved') return <span className="text-xs text-success-strong">✓</span>
-  if (status === 'error') return <span className="text-xs text-danger-strong">✗</span>
-  if (status === 'dirty') return <span className="text-xs text-warning-strong">•</span>
-  return null
+const FIELDS = [
+  { key: 'd1', label: 'dato 1', wide: true, optional: false },
+  { key: 'd2', label: 'dato 2', wide: true, optional: true },
+  { key: 'd3', label: 'dato 3', wide: true, optional: true },
+  { key: 'meanValue', label: 'promedio', wide: true, optional: false },
+  { key: 'sdValue', label: 'desviación estándar', wide: true, optional: false },
+  { key: 'ux', label: 'incertidumbre estándar', wide: false, optional: false },
+  { key: 'k', label: 'factor de cobertura k', wide: false, optional: false },
+  { key: 'uxExp', label: 'incertidumbre expandida', wide: false, optional: false },
+] as const satisfies ReadonlyArray<{ key: keyof CellData; label: string; wide?: boolean; optional?: boolean }>
+
+function StatusIcon({ status, invalid }: { status: SaveStatus; invalid: boolean }) {
+  if (status === 'error') return <CellStatus icon="alerta" tone="text-danger-strong" label="Error de guardado" />
+  if (status === 'saving') return <span className="text-xs text-muted">Guardando…</span>
+  if (invalid) return <CellStatus icon="alerta" tone="text-danger-strong" label="Error de validación" />
+  if (status === 'saved') return <CellStatus icon="check" tone="text-success-strong" label="Guardada" />
+  return <CellStatus icon="reloj" tone="text-warning-strong" label="Pendiente" />
+}
+
+function CellStatus({ icon, tone, label }: { icon: IconName; tone: string; label: string }) {
+  return (
+    <span className={tone}>
+      <Icon name={icon} />
+      <span className="sr-only">{label}</span>
+    </span>
+  )
 }
 
 export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sampleGroups: RondaPTSampleGroup[] }) {
@@ -24,6 +45,11 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
     saveErrors,
     saveStatus,
     soloLectura,
+    edicionBloqueada,
+    submitting,
+    clearing,
+    importStatus,
+    importMessage,
     kMode,
     canSubmit,
     pendingCells,
@@ -32,8 +58,20 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
     handleSubmit,
   } = form
 
+  const saveErrorCount = Object.keys(saveErrors).length
+  let progressMessage = soloLectura ? '' : `Celdas pendientes: ${pendingCells.length}.`
+  if (saveErrorCount > 0) progressMessage += ` Celdas con error de guardado: ${saveErrorCount}.`
+  if (canSubmit) progressMessage = 'Todas las celdas están completas y guardadas.'
+  if (submitting) progressMessage = 'Enviando el informe final PT.'
+  if (clearing) progressMessage = 'Limpiando datos.'
+  if (importStatus === 'saving') progressMessage = 'Cargando datos del CSV.'
+
   return (
     <>
+      <div role="status" className="sr-only" aria-atomic={false}>
+        <span>{progressMessage}</span>
+        <span>{importMessage}</span>
+      </div>
       {itemsByContaminante.map(({ contaminante, items }) => {
         const contaminanteComplete =
           items.length > 0 &&
@@ -52,12 +90,12 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
                   {contaminante}
                 </h2>
                 <p className="mt-0.5 text-xs text-[var(--foreground-muted)]">
-                  {items.length * sampleGroups.length} combinación{items.length * sampleGroups.length !== 1 ? 'es' : ''}
+                  {items.length * sampleGroups.length} {items.length * sampleGroups.length === 1 ? 'combinación' : 'combinaciones'}
                 </p>
               </div>
               {contaminanteComplete ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-3 py-1 text-xs font-semibold text-success-strong">
-                  ✓ Completo
+                  <Icon name="check" /> Completo
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-3 py-1 text-xs font-semibold text-warning-strong">
@@ -88,129 +126,68 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
                     sampleGroups.map((group) => {
                       const key = toCellKey(item.id, group.id)
                       const data = cells[key]
-                      const issue = saveErrors[key] ?? getCellIssue(data)
+                      const issues = validarCelda(data)
+                      const fieldErrors = issues.filter((issue) => !issue.faltante)
+                      const saveError = saveErrors[key]
                       const status = saveStatus[key] ?? 'idle'
-                      const complete = isCellComplete(data)
-                      // Solo advertencia: nunca se autocalcula el promedio ni la desviación.
-                      const warnings = issue ? [] : statsWarnings(data)
+                      const saved = issues.length === 0 && status === 'saved'
+                      const warnings = fieldErrors.length > 0 ? [] : statsWarnings(data)
                       const msgId = `msg-${item.id}-${group.id}`
                       const colCount = sampleGroups.length > 1 ? 11 : 10
                       const cellLabel = `${contaminante} nivel ${item.level_label || item.run_code}${sampleGroups.length > 1 ? ` grupo ${group.sample_group}` : ''}`
 
-                      const inputCls = `w-20 rounded border px-2 py-1 text-sm outline-none numeric disabled:bg-[var(--surface-muted)] disabled:text-[var(--foreground-muted)] ${
-                        issue ? 'border-danger-border bg-danger-soft/40' : 'border-[var(--border)]'
-                      }`
-
-                      const wideCls = inputCls.replace('w-20', 'w-28')
-
                       return (
                         <Fragment key={key}>
-                        <tr
-                          className={`transition-colors hover:bg-[var(--surface-muted)]/40 ${
-                            complete ? 'bg-success-soft/20' : ''
-                          } ${issue ? 'bg-danger-soft/20' : ''}`}
-                        >
-                          <td className="px-4 py-2 font-mono text-xs text-[var(--foreground)]">{item.run_code}</td>
-                          {sampleGroups.length > 1 && (
-                            <td className="px-4 py-2 text-[var(--foreground-muted)]">{group.sample_group}</td>
-                          )}
-                          {(['d1', 'd2', 'd3'] as const).map((field, index) => (
-                            <td key={field} className="px-2 py-2">
-                              <DecimalInput
-                                id={`${msgId}-${field}`}
-                                aria-label={`${cellLabel} dato ${index + 1}`}
-                                aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
-                                aria-invalid={issue ? true : undefined}
-                                placeholder={index === 0 ? '' : 'NA'}
-                                value={data[field]}
-                                disabled={soloLectura}
-                                onValueChange={(v) => updateCell(key, { ...data, [field]: v })}
-                                className={wideCls}
-                              />
-                            </td>
-                          ))}
-                          <td className="px-2 py-2">
-                            <DecimalInput
-                              id={`${msgId}-meanValue`}
-                              aria-label={`${cellLabel} promedio`}
-                              aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
-                              aria-invalid={issue ? true : undefined}
-                              value={data.meanValue}
-                              disabled={soloLectura}
-                              onValueChange={(v) => updateCell(key, { ...data, meanValue: v })}
-                              className={wideCls}
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <DecimalInput
-                              id={`${msgId}-sdValue`}
-                              aria-label={`${cellLabel} desviación estándar`}
-                              aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
-                              aria-invalid={issue ? true : undefined}
-                              value={data.sdValue}
-                              disabled={soloLectura}
-                              onValueChange={(v) => updateCell(key, { ...data, sdValue: v })}
-                              className={wideCls}
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <DecimalInput
-                              id={`${msgId}-ux`}
-                              aria-label={`${cellLabel} incertidumbre estándar`}
-                              aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
-                              aria-invalid={issue ? true : undefined}
-                              value={data.ux}
-                              disabled={soloLectura}
-                              onValueChange={(v) => updateCell(key, { ...data, ux: v })}
-                              className={inputCls}
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <DecimalInput
-                              id={`${msgId}-k`}
-                              aria-label={`${cellLabel} factor de cobertura k`}
-                              aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
-                              aria-invalid={issue ? true : undefined}
-                              value={data.k}
-                              disabled={soloLectura || kMode === 'grupal'}
-                              onValueChange={(v) => updateCell(key, { ...data, k: v })}
-                              className={inputCls}
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <DecimalInput
-                              id={`${msgId}-uxExp`}
-                              aria-label={`${cellLabel} incertidumbre expandida`}
-                              aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
-                              aria-invalid={issue ? true : undefined}
-                              value={data.uxExp}
-                              disabled={soloLectura}
-                              onValueChange={(v) => updateCell(key, { ...data, uxExp: v })}
-                              className={inputCls}
-                            />
-                          </td>
-                          <td className="px-4 py-2 text-center">
-                            {complete ? (
-                              <span className="text-base font-semibold text-success-strong">✓</span>
-                            ) : issue ? (
-                              <span className="text-xs text-danger-strong" aria-hidden="true">✗</span>
-                            ) : (
-                              <StatusIcon status={status} />
+                          <tr
+                            className={`transition-colors hover:bg-[var(--surface-muted)]/40 ${
+                              saved ? 'bg-success-soft/20' : ''
+                            } ${saveError || fieldErrors.length > 0 ? 'bg-danger-soft/20' : ''}`}
+                          >
+                            <td className="px-4 py-2 font-mono text-xs text-[var(--foreground)]">{item.run_code}</td>
+                            {sampleGroups.length > 1 && (
+                              <td className="px-4 py-2 text-[var(--foreground-muted)]">{group.sample_group}</td>
                             )}
-                          </td>
-                        </tr>
-                        {(issue || warnings.length > 0) && (
-                          <tr>
-                            <td colSpan={colCount} className="px-4 pb-2 pt-0">
-                              <div id={msgId} role="status" className="text-xs">
-                                {issue && <p className="text-danger-strong">✗ {issue}</p>}
-                                {warnings.map((w) => (
-                                  <p key={w} className="text-warning-strong">⚠ {w} Revise el valor escrito; no se corrige automáticamente.</p>
-                                ))}
-                              </div>
+                            {FIELDS.map(({ key: field, label, wide = false, optional = false }) => {
+                              const error = fieldErrors.some((issue) => issue.campo === field)
+                              const describeStats = warnings.length > 0 && (field === 'meanValue' || field === 'sdValue')
+                              return (
+                                <td key={field} className="px-2 py-2">
+                                  <DecimalInput
+                                    id={`${msgId}-${field}`}
+                                    aria-label={`${cellLabel} ${label}`}
+                                    aria-describedby={error ? `${msgId}-error-${field}` : describeStats ? `${msgId}-stats` : undefined}
+                                    aria-invalid={error || undefined}
+                                    aria-required={!optional || undefined}
+                                    placeholder={optional ? 'NA' : undefined}
+                                    value={data[field]}
+                                    disabled={edicionBloqueada || (field === 'k' && kMode === 'grupal')}
+                                    onValueChange={(v) => updateCell(key, { [field]: v })}
+                                    className={`${wide ? 'w-28' : 'w-20'} rounded border px-2 py-1 text-sm outline-none numeric disabled:bg-[var(--surface-muted)] disabled:text-[var(--foreground-muted)] ${error ? 'border-danger-border bg-danger-soft/40' : 'border-[var(--border)]'}`}
+                                  />
+                                </td>
+                              )
+                            })}
+                            <td className="px-4 py-2 text-center" aria-describedby={saveError ? `${msgId}-save` : undefined}>
+                              <StatusIcon status={status === 'saved' && !saved ? 'idle' : status} invalid={fieldErrors.length > 0} />
                             </td>
                           </tr>
-                        )}
+                          {(saveError || fieldErrors.length > 0 || warnings.length > 0) && (
+                            <tr>
+                              <td colSpan={colCount} className="px-4 pb-2 pt-0 text-xs">
+                                {saveError && <p id={`${msgId}-save`} className="text-danger-strong"><Icon name="alerta" /> {saveError}</p>}
+                                {fieldErrors.map(({ campo, mensaje }) => (
+                                  <p key={campo} id={`${msgId}-error-${campo}`} className="text-danger-strong"><Icon name="alerta" /> {mensaje}</p>
+                                ))}
+                                {warnings.length > 0 && (
+                                  <div id={`${msgId}-stats`}>
+                                    {warnings.map((w) => (
+                                      <p key={w} className="text-warning-strong"><Icon name="alerta" /> {w} Revise el valor escrito.</p>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )}
                         </Fragment>
                       )
                     })
@@ -225,8 +202,8 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
       {!soloLectura && (
         <section className="card flex flex-wrap items-center justify-between gap-4 p-6">
           <div className="min-w-0 flex-1 text-sm text-[var(--foreground-muted)]">
-            {canSubmit ? (
-              <p>Todas las combinaciones PT están completas y guardadas. Puedes enviar el informe final.</p>
+            {(canSubmit || submitting) ? (
+              <p>{submitting ? 'Todas las combinaciones PT están guardadas.' : 'Todas las combinaciones PT están completas y guardadas. Puedes enviar el informe final.'}</p>
             ) : (
               <>
                 <p>Faltan {pendingCells.length} celdas por completar o guardar{pendingCells.length > 0 ? ':' : '.'}</p>
@@ -237,7 +214,7 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
                         <button
                           type="button"
                           onClick={() => focusPendingCell(item.id, group.id, cells[key])}
-                          className="rounded border border-warning-border bg-warning-soft px-2 py-0.5 text-xs text-warning-strong hover:bg-warning-border/50"
+                          className="min-h-[44px] min-w-[44px] rounded border border-warning-border bg-warning-soft px-2 py-0.5 text-xs text-warning-strong hover:bg-warning-border/50"
                         >
                           {item.contaminante} nivel {item.level_label || item.run_code}
                           {sampleGroups.length > 1 ? ` · ${group.sample_group}` : ''}
@@ -249,8 +226,8 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
               </>
             )}
           </div>
-          <button type="button" onClick={() => void handleSubmit()} className="btn-primary" disabled={!canSubmit}>
-            Enviar informe final PT
+          <button type="button" onClick={() => void handleSubmit()} className="btn-primary" disabled={!canSubmit} aria-busy={submitting}>
+            {submitting ? 'Enviando…' : 'Enviar informe final PT'}
           </button>
         </section>
       )}

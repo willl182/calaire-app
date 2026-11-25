@@ -10,7 +10,7 @@ export async function getConvexToken(contexto = 'operar la aplicación'): Promis
   const auth = await requireAuth()
   const token = auth.accessToken
   if (!token) {
-    throw new Error(`No hay sesion activa para ${contexto}.`)
+    throw new Error(`No hay sesión activa para ${contexto}.`)
   }
   return token
 }

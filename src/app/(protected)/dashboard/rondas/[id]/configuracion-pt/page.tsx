@@ -111,7 +111,7 @@ function ParticipantePTRow({ participante, canEdit }: { participante: RondaParti
                 name="participant_code"
                 defaultValue={participante.participant_code ?? ''}
                 placeholder="Auto"
-                className="w-28 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
+                className="min-h-[44px] w-28 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
               />
             </label>
             <label className="grid gap-1">
@@ -119,13 +119,13 @@ function ParticipantePTRow({ participante, canEdit }: { participante: RondaParti
                 Réplica
               </span>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 name="replicate_code"
                 defaultValue={participante.replicate_code ?? ''}
                 placeholder="Sin asignar"
-                title="Asignado automáticamente al crear el cupo (referencia = 1, participantes 2, 3, …). Puede editarse."
-                min="1"
-                className="w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
+                aria-describedby="ayuda-codigos-pt"
+                className="min-h-[44px] w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
               />
             </label>
             <SubmitButton className="btn-primary text-xs px-3 py-1">
@@ -163,7 +163,7 @@ export default async function ConfiguracionPTPage({ params, searchParams }: Page
 
   const canEdit = ronda.estado !== 'cerrada'
   const contaminantesConfigurados = new Set(ptItems.map((item) => item.contaminante)).size
-  const participantesConfigurados = participantesPT.filter((participante) => participante.participant_code || participante.replicate_code).length
+  const participantesConfigurados = participantesPT.filter((participante) => participante.participant_code?.trim() && participante.replicate_code != null).length
   const nivelesPTPorContaminante = new Map<string, number>()
   for (const item of ptItems) nivelesPTPorContaminante.set(item.contaminante, (nivelesPTPorContaminante.get(item.contaminante) ?? 0) + 1)
   const descuadresNiveles = (ronda.contaminantes ?? [])
@@ -265,8 +265,8 @@ export default async function ConfiguracionPTPage({ params, searchParams }: Page
         <section className="card p-6">
           <div className="mb-4">
             <h2 className="text-lg font-semibold text-[var(--foreground)]">Códigos de participantes PT</h2>
-            <p className="text-sm text-[var(--foreground-muted)]">
-              El código analítico (participant_id) se genera automáticamente. Use esta edición solo como respaldo administrativo; la réplica completa la exportación CSV.
+            <p id="ayuda-codigos-pt" className="text-sm text-[var(--foreground-muted)]">
+              Los códigos se asignan al crear el cupo. La referencia principal usa la réplica 1. Los demás cupos usan 2 en adelante.
             </p>
           </div>
 

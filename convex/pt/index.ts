@@ -581,7 +581,9 @@ export const updateParticipantePT = mutation({
     await requireManagerIdentity(ctx)
     const participante = await ctx.db.get(participanteId)
     if (!participante) throw new ConvexError('Participante no encontrado.')
-    await assertReplicateCodeManual(ctx, participante.rondaId, participanteId, participante.participantProfile, replicateCode)
+    if (replicateCode !== participante.replicateCode) {
+      await assertReplicateCodeManual(ctx, participante.rondaId, participanteId, participante.participantProfile, replicateCode)
+    }
     const patch: {
       participantCode?: string | null
       replicateCode?: number | null

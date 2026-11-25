@@ -13,6 +13,9 @@ describe('parseDecimal', () => {
     expect(parseDecimal('1,234.5').kind).toBe('invalid')
     expect(parseDecimal('1.234.5').kind).toBe('invalid')
   })
+  it('acepta un separador al final de un entero', () => {
+    expect(parseDecimal('12,')).toEqual({ kind: 'ok', value: 12 })
+  })
   it('vacío es empty, no cero', () => {
     expect(parseDecimal('')).toEqual({ kind: 'empty' })
     expect(parseDecimal('   ')).toEqual({ kind: 'empty' })
@@ -39,6 +42,11 @@ describe('estadísticos', () => {
     expect(statsWarnings({ d1: '1', d2: '2', d3: '3', meanValue: '2', sdValue: '1' })).toEqual([])
     expect(statsWarnings({ d1: '1', d2: '2', d3: '3', meanValue: '2,5', sdValue: '1' })).toHaveLength(1)
     expect(statsWarnings({ d1: '1', d2: '', d3: '', meanValue: '1', sdValue: '0,3' })).toEqual([])
+  })
+  it('muestra el valor calculado sin agrupación de miles', () => {
+    const warnings = statsWarnings({ d1: '1234,5', d2: '', d3: '', meanValue: '1', sdValue: '0' })
+    expect(warnings[0]).toContain('(1234,5)')
+    expect(parseDecimal('1234,5')).toEqual({ kind: 'ok', value: 1234.5 })
   })
 })
 

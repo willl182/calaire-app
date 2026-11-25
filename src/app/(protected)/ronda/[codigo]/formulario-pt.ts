@@ -41,63 +41,45 @@ export function num(value: string): number {
   return toDecimal(value) ?? NaN
 }
 
-export function getCellIssue(data: CellData): string | null {
-  const fields = [['Dato 1', data.d1], ['Dato 2', data.d2], ['Dato 3', data.d3]] as const
-
-  for (const [label, field] of fields) {
-    if (field.trim() !== '' && !isValidNumberInput(field)) {
-      return `${label} debe ser un número válido.`
-    }
-  }
-  if (data.meanValue.trim() !== '' && !isValidNumberInput(data.meanValue)) {
-    return 'El promedio debe ser un número válido.'
-  }
-  if (data.sdValue.trim() !== '' && (!isValidNumberInput(data.sdValue) || num(data.sdValue) < 0)) {
-    return 'La desviación estándar debe ser ≥ 0.'
-  }
-  if (data.ux.trim() !== '' && (!isValidNumberInput(data.ux) || num(data.ux) < 0)) {
-    return 'La incertidumbre estándar u(x) debe ser ≥ 0.'
-  }
-  if (data.k.trim() !== '' && (!isValidNumberInput(data.k) || num(data.k) < 0)) {
-    return 'El factor de cobertura k debe ser ≥ 0.'
-  }
-  if (data.uxExp.trim() !== '' && (!isValidNumberInput(data.uxExp) || num(data.uxExp) < 0)) {
-    return 'La incertidumbre expandida U(X) debe ser ≥ 0.'
-  }
-  return null
+const FIELD_RULES: Record<keyof CellData, { nombre: string; opcional?: boolean; noNegativo?: boolean }> = {
+  d1: { nombre: 'Dato 1' },
+  d2: { nombre: 'Dato 2', opcional: true },
+  d3: { nombre: 'Dato 3', opcional: true },
+  meanValue: { nombre: 'El promedio' },
+  sdValue: { nombre: 'La desviación estándar', noNegativo: true },
+  ux: { nombre: 'La incertidumbre estándar u(x)', noNegativo: true },
+  k: { nombre: 'El factor de cobertura k', noNegativo: true },
+  uxExp: { nombre: 'La incertidumbre expandida U(X)', noNegativo: true },
 }
 
-export const FIELD_ORDER = ['d1', 'd2', 'd3', 'meanValue', 'sdValue', 'ux', 'k', 'uxExp'] as const
-export const REQUIRED_FIELDS = new Set<string>(['d1', 'meanValue', 'sdValue', 'ux', 'k', 'uxExp'])
+type CellIssue = { campo: keyof CellData; mensaje: string; faltante: boolean }
 
-/** Primer campo vacío obligatorio o inválido, para llevar el foco desde "Faltan N celdas". */
-export function firstPendingField(data: CellData): (typeof FIELD_ORDER)[number] {
-  for (const field of FIELD_ORDER) {
-    const value = data[field]
-    if (value.trim() === '') {
-      if (REQUIRED_FIELDS.has(field)) return field
-      continue
+export function validarCelda(data: CellData): CellIssue[] {
+  const issues: CellIssue[] = []
+  for (const campo of Object.keys(FIELD_RULES) as (keyof CellData)[]) {
+    const { nombre, opcional = false, noNegativo = false } = FIELD_RULES[campo]
+    const value = data[campo]
+    const faltante = value.trim() === ''
+    if (faltante && opcional) continue
+    const numero = num(value)
+    if (!Number.isFinite(numero) || (noNegativo && numero < 0)) {
+      issues.push({
+        campo,
+        faltante,
+        mensaje: noNegativo ? `${nombre} debe ser un número mayor o igual a cero.` : `${nombre} debe ser un número válido.`,
+      })
     }
-    if (!isValidNumberInput(value)) return field
   }
-  return 'd1'
+  return issues
+}
+
+/** Primer campo obligatorio vacío o inválido, en el orden de la tabla. */
+export function firstPendingField(data: CellData): keyof CellData {
+  return validarCelda(data)[0]?.campo ?? 'd1'
 }
 
 export function isCellComplete(data: CellData): boolean {
-  // Solo d1 es obligatorio. d2 y d3 pueden quedar vacios (NA) y se guardan como
-  // null; no participan en ningun calculo.
-  return (
-    isValidNumberInput(data.d1) &&
-    isValidNumberInput(data.meanValue) &&
-    isValidNumberInput(data.sdValue) &&
-    num(data.sdValue) >= 0 &&
-    isValidNumberInput(data.ux) &&
-    num(data.ux) >= 0 &&
-    isValidNumberInput(data.k) &&
-    num(data.k) >= 0 &&
-    isValidNumberInput(data.uxExp) &&
-    num(data.uxExp) >= 0
-  )
+  return validarCelda(data).length === 0
 }
 
 export function initCells(

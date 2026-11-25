@@ -61,6 +61,14 @@ export function nextReplicateCode(used: Iterable<number | null | undefined>, pro
   return candidate
 }
 
+type CupoReplica = { replicateCode?: number | null; participantProfile?: ParticipantProfile }
+
+function hayReferenciaPrincipal(cupos: CupoReplica[]): boolean {
+  return cupos.some((cupo) =>
+    cupo.participantProfile === 'member_special' && cupo.replicateCode === REFERENCE_REPLICATE_CODE
+  )
+}
+
 /**
  * Codigo de replica para un alta nueva en la ronda.
  * - Participante: siguiente libre (>= 2).
@@ -79,11 +87,10 @@ export async function asignarReplicateCodeAlta(
     .withIndex('by_ronda', (q) => q.eq('rondaId', rondaId))
     .collect()
   const usados = participantes.map((p) => p.replicateCode)
-  if (profile === 'member') return nextReplicateCode(usados, 'member')
+  if (profile === 'member' || hayReferenciaPrincipal(participantes)) return nextReplicateCode(usados, 'member')
 
   const ocupante = participantes.find((p) => p.replicateCode === REFERENCE_REPLICATE_CODE)
   if (!ocupante) return REFERENCE_REPLICATE_CODE
-  if (ocupante.participantProfile === 'member_special') return nextReplicateCode(usados, 'member')
 
   const envioFinal = (
     await ctx.db.query('enviosPt').withIndex('by_participante', (q) => q.eq('rondaParticipanteId', ocupante._id)).collect()
@@ -103,13 +110,15 @@ export async function asignarReplicateCodeAlta(
  * Sin codigo (null) es valido: el cupo queda pendiente de configurar.
  */
 export function motivoReplicateCodeInvalido(
-  otros: Array<{ replicateCode?: number | null }>,
+  otros: CupoReplica[],
   profile: ParticipantProfile,
   code: number | null | undefined
 ): string | null {
   if (code == null) return null
   if (!Number.isInteger(code) || code < 1) return 'El código de réplica debe ser un entero mayor o igual a 1.'
-  if (profile === 'member_special' && code !== REFERENCE_REPLICATE_CODE) return 'La referencia siempre lleva el código de réplica 1.'
+  if (profile === 'member_special' && code !== REFERENCE_REPLICATE_CODE && !hayReferenciaPrincipal(otros)) {
+    return 'La referencia siempre lleva el código de réplica 1.'
+  }
   if (profile === 'member' && code === REFERENCE_REPLICATE_CODE) {
     return 'El código de réplica 1 está reservado a la referencia. Los participantes usan 2, 3, …'
   }
@@ -117,7 +126,7 @@ export function motivoReplicateCodeInvalido(
   return null
 }
 
-/** Rechaza un codigo de replica puesto a mano que incumpla la convencion (referencia = 1, participantes >= 2, unicos). */
+/** Valida la réplica manual: referencia principal = 1, demás cupos >= 2 y códigos únicos. */
 export async function assertReplicateCodeManual(
   ctx: MutationCtx,
   rondaId: Id<'rondas'>,

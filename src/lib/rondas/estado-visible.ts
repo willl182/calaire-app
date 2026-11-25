@@ -4,7 +4,7 @@
  * (src/server/rondas/estados.ts); aquí se agregan la etiqueta, el tono y el
  * enlace a la acción recomendada.
  */
-import { derivarEstadoOperativo } from '../../server/rondas/estados'
+import { derivarEstadoOperativo } from './estados'
 import type { EstadoOperativo, EstadoRonda, RondaMetricasBase } from '../../server/rondas/types'
 import type { Tono } from '../ui/tonos'
 
