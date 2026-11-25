@@ -1,5 +1,6 @@
 import { v } from 'convex/values'
 import { defineAgentMutation } from './definitions'
+import { assertTransicionDocumental } from '../sgc/cierre'
 import { FORMATOS_ARCHIVO, REVISION_CHECKS, requireAgentAdmin, writeAudit } from './shared'
 
 export const createOrUpdatePlanRondaDefinition = defineAgentMutation({
@@ -525,6 +526,7 @@ export const transitionRondaToDocumentacionPendienteDefinition = defineAgentMuta
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('La ronda no existe.')
     if (ronda.estado !== 'activa') throw new Error('Solo una ronda activa puede pasar a documentacion pendiente.')
+    await assertTransicionDocumental(ctx, ronda, 'documentacion_pendiente')
     await ctx.db.patch(rondaId, { estado: 'documentacion_pendiente' })
     await writeAudit(ctx, { rondaId, actor, evento: 'sgc.ronda.documentacion_pendiente' })
   },
@@ -538,6 +540,8 @@ export const transitionRondaToCerradaDefinition = defineAgentMutation({
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('La ronda no existe.')
     if (ronda.estado !== 'documentacion_pendiente') throw new Error('Solo una ronda en documentacion pendiente puede cerrarse.')
+    // Misma precondición que el panel: checklist sin bloqueantes y EVID-CIERRE aprobado.
+    await assertTransicionDocumental(ctx, ronda, 'cerrada')
     await ctx.db.patch(rondaId, { estado: 'cerrada' })
     await writeAudit(ctx, { rondaId, actor, evento: 'sgc.ronda.cerrada' })
   },

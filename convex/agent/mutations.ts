@@ -4,6 +4,7 @@ import { defineAgentMutation } from './definitions'
 import { assertCapacidadNivelesPT, assertNivelesPTCuadran } from '../rondas/ptLevels'
 import { assertAllowedEstadoTransition, generateUniqueParticipantCode, getDirectorioByLookup, requireAgentAdmin } from './shared'
 import { asignarReplicateCodeAlta, assertReplicateCodeManual } from '../rondas/codes'
+import { assertTransicionDocumental } from '../sgc/cierre'
 
 export const createRondaDefinition = defineAgentMutation({
   args: {
@@ -88,6 +89,7 @@ export const updateRondaEstadoDefinition = defineAgentMutation({
     if (!ronda) throw new Error('La ronda no existe.')
     assertAllowedEstadoTransition(ronda.estado, estado)
     if (estado === 'activa' && ronda.estado !== 'activa') await assertNivelesPTCuadran(ctx, id)
+    await assertTransicionDocumental(ctx, ronda, estado)
     await ctx.db.patch(id, { estado })
   },
 })

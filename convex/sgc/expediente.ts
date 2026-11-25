@@ -16,6 +16,7 @@ import { informePublicadoDisponible } from '../_lib/archivoRef'
 import { detectarCodigosProvisionales } from '../_lib/sgc/checklist'
 import { getNivelesPTDescuadres } from '../rondas/ptLevels'
 import { collectAutomaticos } from './autollenado'
+import { evaluarTransicionesDocumentales } from './cierre'
 import { inicializarDriveRondaConfig } from './drive'
 import {
   collectChecklistFaltantes,
@@ -192,9 +193,10 @@ export const aprobarDocumentoExpedienteConfig = {
     }
     const recurso = await findDocumentoExpediente(ctx, rondaId, normalizado)
     if (aprobado && normalizado === 'EVID-CIERRE') {
-      const nativos = await collectEstadosNativosExpediente(ctx, rondaId)
-      if (nativos.bloqueantesCierre > 0) {
-        throw new Error(`No se puede aprobar el cierre: el checklist tiene ${nativos.bloqueantesCierre} bloqueante(s).`)
+      // Misma regla que la transición a cerrada, sin contar la propia aprobación.
+      const { paraAprobar } = await evaluarTransicionesDocumentales(ctx, rondaId)
+      if (paraAprobar.length > 0) {
+        throw new Error(`No se puede aprobar el cierre: el checklist tiene ${paraAprobar.length} bloqueante(s): ${paraAprobar.join(', ')}.`)
       }
     }
     const now = Date.now()

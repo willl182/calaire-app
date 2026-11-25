@@ -5,6 +5,7 @@ import { asignarReplicateCodeAlta, assertReplicateCodeManual, generateUniquePart
 import { getDirectorioByLookup, normalizeEmail } from './directorio'
 import { assertAllowedEstadoTransition } from './state'
 import { assertNivelesPTCuadran } from './ptLevels'
+import { assertTransicionDocumental } from '../sgc/cierre'
 import { requireManagerIdentity } from '../access'
 
 export const createRondaDefinition = defineRondaMutation({
@@ -36,6 +37,7 @@ export const updateRondaEstadoDefinition = defineRondaMutation({
     if (!ronda) throw new Error('La ronda no existe.')
     assertAllowedEstadoTransition(ronda.estado, estado)
     if (estado === 'activa' && ronda.estado !== 'activa') await assertNivelesPTCuadran(ctx, id)
+    await assertTransicionDocumental(ctx, ronda, estado)
     await ctx.db.patch(id, { estado })
   },
 })
@@ -330,6 +332,7 @@ export const transitionRondaEstadoDefinition = defineRondaMutation({
     if (!ronda) throw new Error('La ronda no existe.')
     assertAllowedEstadoTransition(ronda.estado, nextState)
     if (nextState === 'activa' && ronda.estado !== 'activa') await assertNivelesPTCuadran(ctx, id)
+    await assertTransicionDocumental(ctx, ronda, nextState)
     await ctx.db.patch(id, { estado: nextState })
   },
 })

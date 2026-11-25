@@ -1,5 +1,6 @@
 import { v } from 'convex/values'
 import { calcularChecklistSgc, derivarBloqueantes } from '../_lib/sgc/checklist'
+import { assertTransicionDocumental } from './cierre'
 import { FORMATOS_ARCHIVO, REVISION_CHECKS, HOMOGENEIDAD_CHECKS, requireSgcManage, writeAudit, getPlan, getRevision, getRevisionHomogeneidadDoc, collectCoverage, buildRevisionMetricas, buildHomogeneidadMetricas, collectChecklistFaltantes, collectChecklistFaltantesDocumentacionPendiente, collectDriveCierreCalidad, summarizeSnapshotPayload, SgcQueryConfig, SgcMutationConfig } from './shared'
 
 const getPanelSgcArgs = { rondaId: v.id('rondas') }
@@ -81,18 +82,13 @@ export const transitionRondaToDocumentacionPendienteConfig = {
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('La ronda no existe.')
     if (ronda.estado !== 'activa') throw new Error('Solo una ronda activa puede pasar a documentacion pendiente.')
-    const coverage = await collectCoverage(ctx, rondaId)
-    if (coverage.participantesEsperados === 0) throw new Error('Debe identificar participantes esperados.')
-    const faltantes = collectChecklistFaltantesDocumentacionPendiente(coverage)
-    const driveCierre = await collectDriveCierreCalidad(ctx, rondaId)
-    const faltantesCierre = [...faltantes, ...driveCierre.bloqueantes]
-    if (faltantesCierre.length > 0) throw new Error(`No se puede pasar a documentacion pendiente. Faltan: ${faltantesCierre.join(', ')}.`)
+    const evaluacion = await assertTransicionDocumental(ctx, ronda, 'documentacion_pendiente')
     await ctx.db.patch(rondaId, { estado: 'documentacion_pendiente' })
     await writeAudit(ctx, {
       rondaId,
       actor,
       evento: 'sgc.ronda.documentacion_pendiente',
-      detalle: `driveAdvertencias=${driveCierre.advertencias.length}; pendientesCriticos=${driveCierre.pendientesCriticos.length}`,
+      detalle: `driveAdvertencias=${evaluacion?.driveAdvertencias ?? 0}; pendientesCriticos=${evaluacion?.drivePendientesCriticos ?? 0}`,
     })
   },
 } satisfies SgcMutationConfig<typeof transitionRondaToDocumentacionPendienteArgs>
@@ -106,17 +102,14 @@ export const transitionRondaToCerradaConfig = {
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('La ronda no existe.')
     if (ronda.estado !== 'documentacion_pendiente') throw new Error('Solo una ronda en documentacion pendiente puede cerrarse.')
-    const coverage = await collectCoverage(ctx, rondaId)
-    const faltantes = collectChecklistFaltantes(coverage)
-    const driveCierre = await collectDriveCierreCalidad(ctx, rondaId)
-    const faltantesCierre = [...faltantes, ...driveCierre.bloqueantes]
-    if (faltantesCierre.length > 0) throw new Error(`No se puede cerrar. Faltan: ${faltantesCierre.join(', ')}.`)
+    // Exige checklist sin bloqueantes y la aprobación vigente de EVID-CIERRE (decisión 17).
+    const evaluacion = await assertTransicionDocumental(ctx, ronda, 'cerrada')
     await ctx.db.patch(rondaId, { estado: 'cerrada' })
     await writeAudit(ctx, {
       rondaId,
       actor,
       evento: 'sgc.ronda.cerrada',
-      detalle: `driveAdvertencias=${driveCierre.advertencias.length}; pendientesCriticos=${driveCierre.pendientesCriticos.length}`,
+      detalle: `driveAdvertencias=${evaluacion?.driveAdvertencias ?? 0}; pendientesCriticos=${evaluacion?.drivePendientesCriticos ?? 0}; aprobadoPor=${evaluacion?.aprobacionCierre.aprobadoPor ?? ''}`,
     })
   },
 } satisfies SgcMutationConfig<typeof transitionRondaToCerradaArgs>
