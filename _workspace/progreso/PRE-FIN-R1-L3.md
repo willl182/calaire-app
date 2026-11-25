@@ -62,3 +62,29 @@ Base `ce82d41`. Rama `t3/pt-capture-autosave-validation` en `/home/w421/.t3/work
 - **SGC** (Fable D-4/D-7, Opus D-5/D-6, Gemini A-3/D-3, Astra A-3). Los módulos y reportes de refactor de SGC quedan en su frente asignado. No se editaron sus archivos.
 - **Nombres de helpers citados por Gemini D-1**. La búsqueda de `recalculateRow` y `computeStatsWarnings` no devuelve definiciones en `src`. El cálculo que usa la tabla es `statsWarnings` de `decimal.ts`, cubierto por sus pruebas.
 - **Verificación visual autenticada**. La cobertura de la tabla, el foco y el diálogo se ejecutó en happy-dom. La matriz de capturas C2.6 corresponde a la Ola C.
+
+## Ronda 2 (revisión Gemini 4 Neon)
+
+- **Fecha/hora** — 2026-11-25, 15:32 (UTC−05:00).
+- **Commit de implementación y pruebas** — `d9d53de` en `t3/pt-capture-autosave-validation`.
+- **Verificación previa** — Las pruebas recuperadas reprodujeron nueve fallos sobre `9da1dba`. Los casos de cobertura del hallazgo 6 ya pasaban con la implementación existente.
+
+| Hallazgo | Corrección y archivos | Prueba |
+|---|---|---|
+| 1. Réplica sin validar al cambiar solo el perfil | `convex/rondas/mutations.ts` y `convex/agent/mutations.ts` llaman a `assertReplicateCodeManual` al cambiar el perfil o la réplica. | `convex/replicate-codes.test.ts` comprueba en ambas entradas que una referencia con 1 no pasa a participante y que un participante con 2 solo puede pasar a referencia si ya hay una principal. |
+| 2. Éxito de limpieza en rojo | `FormularioReferencia.tsx` reserva el tono de error para `importStatus === 'error'`. | `useFormularioPT.test.tsx` verifica los tonos del aviso de limpieza exitosa y del mensaje de error. |
+| 3. Salida sin aviso tras perder la respuesta del CSV | `useFormularioPT.ts` consulta las claves sin confirmar al decidir si cancela `beforeunload`. | `useFormularioPT.test.tsx` comprueba que el evento se cancela tras el rechazo de transporte y vuelve a pasar después de reimportar con éxito. |
+| 4. Mensaje del formulario duplicado | `FormularioRonda.tsx` y `FormularioReferencia.tsx` anuncian el mensaje visible con `role="alert"`. `TablasCapturaPT.tsx` usa su región de estado para el progreso y el CSV. Las alertas ya presentes correspondían a la ronda en borrador. | `useFormularioPT.test.tsx` provoca un error de envío en ambos formularios y exige una sola aparición en la alerta visible. |
+| 5. Imports de servidor en módulos compartidos | `eslint.config.mjs` aplica `calaire/no-server-values-in-client` en todo `src/lib/**`, incluidos módulos sin directiva de cliente. | `src/lib/rondas/server-boundary.test.ts` comprueba el rechazo de imports de valor, reexports relativos e imports dinámicos, y la aceptación de imports y reexports de tipos. |
+| 6. Cobertura de captura y administración | Se agregaron casos en `useFormularioPT.test.tsx` y `formulario-pt.test.ts`. | Cubren la segunda edición pendiente al desmontar durante un guardado, la prioridad de «Guardando…» y «Error de guardado» sobre el visto bueno, el foco en `#pt-global-k` en ambos formularios, las tres acciones de `adminTarget` y los valores iniciales de `initCells` e `initStatus`. |
+| 7. Reapertura concurrente y altura de los campos | `useFormularioPT.ts` bloquea confirmaciones y peticiones duplicadas, captura el fallo de transporte y permite reintentar. Ambos formularios deshabilitan el botón con «Reabriendo…». `configuracion-pt/page.tsx` aplica `min-h-[44px]` a Código y Réplica. | `useFormularioPT.test.tsx` comprueba el bloqueo durante la confirmación y la petición, el error y el reintento. `configuracion-pt/page.test.tsx` verifica la clase en ambos campos y la compilación de Tailwind confirmó `min-height: 44px`. |
+
+| Validación final | Resultado |
+|---|---|
+| `pnpm test` | 44 archivos y 261 pruebas aprobadas, 16 más que en la ronda anterior |
+| `pnpm lint` | 0 errores y 0 avisos de ESLint |
+| `npx tsc --noEmit` | Aprobado |
+| `pnpm sgc:validate-documents` | F-PSEA-19, F-PSEA-20 y F-PSEA-21 válidos |
+
+- **Decisiones de alcance** — `convex/pt/index.ts` declara únicamente los dos códigos y el identificador en `updateParticipantePT`, por lo que el cambio de perfil corresponde a las otras dos mutaciones. La extensión de ESLint cubre el hallazgo 5 por sí sola.
+- **Pendientes** — Los siete hallazgos de esta ronda quedaron atendidos. La verificación autenticada de tamaños en navegador y los pendientes de la primera ronda siguen abiertos.
