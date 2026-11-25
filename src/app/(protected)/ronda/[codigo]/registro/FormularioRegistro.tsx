@@ -62,6 +62,7 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
       telefono: acompanante.telefono,
       rol: acompanante.rol,
       seguridad_social_arl_storage_id: acompanante.seguridad_social_arl_storage_id,
+      seguridad_social_arl_archivo_id: acompanante.seguridad_social_arl_archivo_id ?? null,
       seguridad_social_arl_file_name: acompanante.seguridad_social_arl_file_name,
       seguridad_social_arl_content_type: acompanante.seguridad_social_arl_content_type,
       seguridad_social_arl_size: acompanante.seguridad_social_arl_size,
