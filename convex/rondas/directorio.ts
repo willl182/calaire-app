@@ -17,6 +17,18 @@ export function normalizeEmail(email: string) {
   return email.trim().toLowerCase()
 }
 
+/** Coincide con el vínculo al directorio que se muestra en Participantes. */
+export function resolverVinculoDirectorio(rows: readonly Doc<'directorioParticipantes'>[]) {
+  const porId = new Map(rows.map((row) => [row._id, row]))
+  const porCorreo = new Map(rows.map((row) => [normalizeEmail(row.correo), row]))
+  const porCuenta = new Map(rows.filter((row) => row.workosUserId).map((row) => [row.workosUserId, row]))
+  return (cupo: Doc<'rondaParticipantes'>) =>
+    (cupo.directorioParticipanteId && porId.get(cupo.directorioParticipanteId)) ||
+    porCorreo.get(normalizeEmail(cupo.email)) ||
+    porCuenta.get(cupo.workosUserId) ||
+    null
+}
+
 export async function getDirectorioByLookup(
   ctx: QueryCtx | MutationCtx,
   lookup: string

@@ -141,7 +141,7 @@ export function resumirPanel(rondas: { id: string; estado: EstadoRonda }[], acti
     avisos.push({
       id: 'cupos-sin-reclamar',
       mensaje: `${plural(cuposSinReclamar, 'cupo sin reclamar', 'cupos sin reclamar')} en rondas activas`,
-      href: enlaceAviso(conCupos, '/participantes?filtro=enlace_pendiente', '/dashboard/participantes#sin-enlace'),
+      href: enlaceAviso(conCupos, '/participantes?filtro=enlace_pendiente', '/dashboard/participantes?filtro=enlace_pendiente'),
       cantidad: cuposSinReclamar,
       tono: 'info',
     })

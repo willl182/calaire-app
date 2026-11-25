@@ -1,6 +1,7 @@
+import type { Id } from '../_generated/dataModel'
 import { v } from 'convex/values'
 import { defineRondaMutation, defineRondaQuery } from './definitions'
-import { getDirectorioByLookup, upsertDirectorioFromParticipant } from './directorio'
+import { getDirectorioByLookup, resolverVinculoDirectorio, upsertDirectorioFromParticipant } from './directorio'
 import { mapDirectorioParticipante } from './mapping'
 import { requireManagerIdentity } from '../access'
 
@@ -16,16 +17,19 @@ export const listDirectorioParticipantesDefinition = defineRondaQuery({
     })
 
     const links = await ctx.db.query('rondaParticipantes').collect()
-    const linkCount = new Map<string, number>()
-    for (const link of links) {
-      if (!link.directorioParticipanteId) continue
-      const key = String(link.directorioParticipanteId)
-      linkCount.set(key, (linkCount.get(key) ?? 0) + 1)
+    const resolverDirectorio = resolverVinculoDirectorio(rows)
+    const rondasPorLaboratorio = new Map<Id<'directorioParticipantes'>, Set<Id<'rondas'>>>()
+    for (const cupo of links) {
+      const laboratorio = resolverDirectorio(cupo)
+      if (!laboratorio) continue
+      const rondas = rondasPorLaboratorio.get(laboratorio._id) ?? new Set<Id<'rondas'>>()
+      rondas.add(cupo.rondaId)
+      rondasPorLaboratorio.set(laboratorio._id, rondas)
     }
 
     return rows.map((row) => ({
       ...mapDirectorioParticipante(row),
-      rondas_count: linkCount.get(String(row._id)) ?? 0,
+      rondas_count: rondasPorLaboratorio.get(row._id)?.size ?? 0,
     }))
   },
 })

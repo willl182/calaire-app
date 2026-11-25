@@ -2,6 +2,7 @@ import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import { defineRondaQuery } from './definitions'
 import { PENDING_PREFIX, contaminanteIdx } from './state'
+import { resolverVinculoDirectorio } from './directorio'
 import { getLatestFichaByRondaParticipante } from './fichas'
 import { isViewerIdentity, requireIdentity, requireParticipantOrAdminForRonda, requireParticipantOrAdminForRondaParticipante, requireViewerIdentity } from '../access'
 
@@ -257,12 +258,7 @@ export const listAllParticipantesDefinition = defineRondaQuery({
 
     const rondaCache = new Map<string, Doc<'rondas'> | null>()
     const fichaCache = new Map<string, Doc<'fichasRegistro'> | null>()
-    const directorioByLookup = new Map<string, Doc<'directorioParticipantes'>>()
-    for (const row of directorioRows) {
-      directorioByLookup.set(row.nit.toLowerCase(), row)
-      directorioByLookup.set(row.correo.toLowerCase(), row)
-      if (row.workosUserId) directorioByLookup.set(row.workosUserId, row)
-    }
+    const resolverDirectorio = resolverVinculoDirectorio(directorioRows)
 
     async function getFicha(rondaParticipanteId: Id<'rondaParticipantes'>) {
       const cached = fichaCache.get(rondaParticipanteId)
@@ -327,11 +323,7 @@ export const listAllParticipantesDefinition = defineRondaQuery({
       const estadoEnlace: 'pendiente' | 'reclamado' = row.workosUserId.startsWith(PENDING_PREFIX)
         ? 'pendiente'
         : 'reclamado'
-      const directorio =
-        (row.directorioParticipanteId ? await ctx.db.get(row.directorioParticipanteId) : null) ??
-        directorioByLookup.get(row.email.toLowerCase()) ??
-        directorioByLookup.get(row.workosUserId) ??
-        null
+      const directorio = resolverDirectorio(row)
       // Agrupa por laboratorio del directorio; si no hay, por correo real (un mismo
       // correo puede tener un cupo reclamado y otro pendiente en rondas distintas).
       // Los cupos pendientes con correo de marcador ("Participante 01 (pendiente)")

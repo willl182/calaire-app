@@ -1,4 +1,4 @@
-import type { DirectorioParticipante, ParticipanteGlobal } from '@/server/rondas'
+import type { DirectorioParticipante } from '@/server/rondas'
 import { upsertDirectorioParticipanteAction } from '../participantes/actions'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 
@@ -97,18 +97,9 @@ function DirectorioForm() {
   )
 }
 
-export function DirectorioPanel({
-  directorio,
-  allParticipantes,
-}: {
-  directorio: DirectorioParticipante[]
-  allParticipantes: ParticipanteGlobal[]
+export function DirectorioPanel({ directorio }: {
+  directorio: (DirectorioParticipante & { rondas_count: number })[]
 }) {
-  const rondasPorNit = new Map(
-    allParticipantes.filter((p) => p.nit).map((p) => [p.nit!.toLowerCase(), p.rondas.length])
-  )
-  const rondasDe = (entry: DirectorioParticipante) => rondasPorNit.get(entry.nit.toLowerCase()) ?? 0
-
   return (
     <section className="grid gap-6">
       <section className="sgc-kpis sgc-kpis-three">
@@ -125,7 +116,7 @@ export function DirectorioPanel({
         <div className="sgc-kpi">
           <div className="sgc-kpi-label">Con rondas</div>
           <div className="sgc-kpi-value numeric">
-            {directorio.filter((entry) => rondasDe(entry) > 0).length}
+            {directorio.filter((entry) => entry.rondas_count > 0).length}
           </div>
         </div>
       </section>
@@ -171,7 +162,7 @@ export function DirectorioPanel({
                     <td className="px-4 py-4 text-sm text-[var(--foreground)]">{entry.correo}</td>
                     <td className="px-4 py-4 text-right">
                       <span className="rounded-full bg-[var(--pt-primary-subtle)] px-3 py-1 text-xs font-semibold text-[var(--foreground)]">
-                        {rondasDe(entry)} {rondasDe(entry) === 1 ? 'ronda' : 'rondas'}
+                        {entry.rondas_count} {entry.rondas_count === 1 ? 'ronda' : 'rondas'}
                       </span>
                     </td>
                   </tr>

@@ -9,3 +9,8 @@ export async function getNombresUsuarios(): Promise<Record<string, string>> {
     return {}
   }
 }
+
+export function nombreUsuarioVisible(nombres: Record<string, string>, id?: string | null): string {
+  const userId = id?.split('|').at(-1)
+  return (userId && Object.hasOwn(nombres, userId) ? nombres[userId].trim() : '') || 'una persona sin identificar'
+}

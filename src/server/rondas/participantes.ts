@@ -114,7 +114,7 @@ export type DirectorioParticipante = {
   updated_at: string
 }
 
-export async function listDirectorioParticipantes(): Promise<DirectorioParticipante[]> {
+export async function listDirectorioParticipantes(): Promise<(DirectorioParticipante & { rondas_count: number })[]> {
   const rows = await safeConvexCall(
     'listDirectorioParticipantes',
     () => fetchQuery(api.rondas.index.listDirectorioParticipantes, {}),
@@ -133,6 +133,7 @@ export async function listDirectorioParticipantes(): Promise<DirectorioParticipa
     workos_user_id: row.workos_user_id ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    rondas_count: row.rondas_count,
   }))
 }
 

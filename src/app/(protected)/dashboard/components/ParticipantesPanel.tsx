@@ -2,6 +2,35 @@ import Link from 'next/link'
 
 import type { ParticipanteGlobal } from '@/server/rondas'
 
+export function CuposPendientesView({ participantes }: { participantes: ParticipanteGlobal[] }) {
+  const cupos = participantes.flatMap((participante) => participante.rondas
+    .filter((ronda) => ronda.estado === 'activa' && ronda.estado_enlace === 'pendiente')
+    .map((ronda) => ({ ronda, correo: participante.correo_laboratorio?.trim() || participante.email })))
+
+  return (
+    <section className="card grid gap-4 p-4" aria-labelledby="cupos-pendientes">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="cupos-pendientes" className="font-semibold">Cupos sin reclamar en rondas activas ({cupos.length})</h2>
+        <Link className="btn-outline" href="/dashboard/participantes">Ver todos los participantes</Link>
+      </header>
+      {cupos.length === 0 ? (
+        <p className="text-sm text-[var(--foreground-muted)]">No hay cupos sin reclamar en rondas activas.</p>
+      ) : (
+        <ul className="divide-y divide-[var(--border-soft)]">
+          {cupos.map(({ ronda, correo }) => (
+            <li key={ronda.ronda_participante_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span className="min-w-0 break-words">{correo}</span>
+              <Link className="btn-outline" href={`/dashboard/rondas/${ronda.id}/participantes?filtro=enlace_pendiente`}>
+                {ronda.codigo} · {ronda.nombre}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function ParticipantesGlobalView({
   participantes,
 }: {
