@@ -177,8 +177,12 @@ export const sesionSubida = query({
     const identity = await ctx.auth.getUserIdentity()
     if (!identity) return null
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || archivo.subidoPor !== identity.subject || archivo.estado !== 'pendiente' || !archivo.driveSesionUrl) return null
+    if (!archivo || archivo.subidoPor !== identity.subject) return null
+    // F4 (#10): reintento del último trozo tras confirmar: la subida ya terminó.
+    if (archivo.estado === 'activo') return { completo: true as const, tamano: archivo.tamano }
+    if (archivo.estado !== 'pendiente' || !archivo.driveSesionUrl) return null
     return {
+      completo: false as const,
       driveSesionUrl: archivo.driveSesionUrl,
       tamano: archivo.tamano,
       mimeType: archivo.mimeType,
@@ -263,16 +267,24 @@ export const accesoArchivo = query({
 // F3: fase 2 de la migración (copia de Convex Storage a Drive desde Next).
 // ---------------------------------------------------------------------------
 
-/** Archivos heredados (`proveedor: 'convex'`) aún sin copia en Drive. Solo administración. */
+/**
+ * Archivos heredados (`proveedor: 'convex'`) aún sin copia en Drive. Solo administración.
+ * F4 (#13): paginado con `cursor`, para que los fallos permanentes no bloqueen el resto.
+ */
 export const heredadosPendientesDeCopia = query({
-  args: { ...servidorArg, limite: v.optional(v.number()) },
-  handler: async (ctx, { limite = 20, servidor }) => {
+  args: { ...servidorArg, limite: v.optional(v.number()), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { limite = 20, cursor = null, servidor }) => {
     await exigirServidor(servidor)
     await requireAdminIdentity(ctx)
-    const resultado = []
-    for await (const archivo of ctx.db.query('archivos').withIndex('by_estado_and_subidoAt', (q) => q.eq('estado', 'activo'))) {
+    const numItems = Math.min(Math.max(Math.trunc(limite), 1), 100)
+    const pagina = await ctx.db
+      .query('archivos')
+      .withIndex('by_estado_and_subidoAt', (q) => q.eq('estado', 'activo'))
+      .paginate({ cursor, numItems })
+    const pendientes = []
+    for (const archivo of pagina.page) {
       if (archivo.proveedor !== 'convex' || !archivo.storageId) continue
-      resultado.push({
+      pendientes.push({
         archivoId: archivo._id,
         nombre: archivo.nombre,
         mimeType: archivo.mimeType,
@@ -281,9 +293,8 @@ export const heredadosPendientesDeCopia = query({
         entidadTipo: archivo.entidadTipo ?? null,
         storageUrl: await ctx.storage.getUrl(archivo.storageId),
       })
-      if (resultado.length >= Math.min(Math.max(limite, 1), 100)) break
     }
-    return resultado
+    return { pendientes, revisados: pagina.page.length, cursor: pagina.isDone ? null : pagina.continueCursor }
   },
 })
 

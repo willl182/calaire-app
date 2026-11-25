@@ -178,13 +178,17 @@ export const prepareCertificates = internalMutation({
   args: { rondaId: v.id('rondas'), actor: v.string() },
   handler: async (ctx, args) => {
     const participants = await ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', args.rondaId)).take(5000)
+    // F4 (#12): el primer certificado crea las carpetas de Drive; el resto arranca después
+    // y de forma escalonada para no crear carpetas homónimas en paralelo.
+    let programados = 0
     for (const participant of participants) {
       const submissions = await ctx.db.query('enviosPt').withIndex('by_participante', (q) => q.eq('rondaParticipanteId', participant._id)).take(5000)
       if (!submissions.some((row) => row.rondaId === args.rondaId && row.finalSubmittedAt)) continue
       const existing = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', args.rondaId).eq('rondaParticipanteId', participant._id)).unique()
       if (!existing) {
         const certificateId = await ctx.db.insert('ptCertificados', { rondaId: args.rondaId, rondaParticipanteId: participant._id, estado: 'pendiente', storageId: null, error: null, intentos: 0, createdAt: Date.now(), createdBy: args.actor, updatedAt: Date.now() })
-        await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, { certificateId })
+        await ctx.scheduler.runAfter(programados === 0 ? 0 : 5_000 + programados * 500, internal.pt.certificate_generation.generate, { certificateId })
+        programados += 1
       }
     }
   },

@@ -38,11 +38,12 @@ vi.mock('convex/nextjs', () => ({
     const nombre = getFunctionName(ref)
     const fila = db.get(String(args.archivoId))
     if (nombre.endsWith('sesionSubida')) {
+      if (fila?.estado === 'activo') return { completo: true, tamano: fila.tamano }
       if (!fila || fila.estado !== 'pendiente' || !fila.driveSesionUrl) return null
-      return { driveSesionUrl: fila.driveSesionUrl, tamano: fila.tamano, mimeType: fila.mimeType, bytesRecibidos: fila.bytesRecibidos }
+      return { completo: false, driveSesionUrl: fila.driveSesionUrl, tamano: fila.tamano, mimeType: fila.mimeType, bytesRecibidos: fila.bytesRecibidos }
     }
     if (nombre.endsWith('accesoArchivo')) return acceso
-    if (nombre.endsWith('heredadosPendientesDeCopia')) return heredados
+    if (nombre.endsWith('heredadosPendientesDeCopia')) return { pendientes: heredados, revisados: heredados.length, cursor: null }
     return null
   }),
 }))
@@ -256,6 +257,65 @@ describe('F4 crítico #2: URL de sesión resumable', () => {
   })
 })
 
+describe('F4 robustez de la subida (#9, #10, #12)', () => {
+  test('#10: reintento del último trozo ya confirmado devuelve completo (idempotente)', async () => {
+    db.set('arch5', { estado: 'activo', tamano: 9 })
+    expect(await files.subirTrozo('arch5', { inicio: 0, cuerpo: new Uint8Array(9) })).toMatchObject({ completo: true, archivoId: 'arch5' })
+    await expect(files.subirTrozo('arch5', { inicio: 0, cuerpo: new Uint8Array(4) })).rejects.toMatchObject({ status: 409 })
+    expect(llamadas.some((l) => l.url === SESION)).toBe(false)
+  })
+
+  test('#10: sesión de Drive caducada (410/404) → 410 sin reintentos y pendiente retirado', async () => {
+    for (const status of [404, 410]) {
+      db.set('arch6', { estado: 'pendiente', tamano: 9, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: SESION })
+      vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url) === SESION ? Response.json({ error: { message: 'gone' } }, { status }) : fetchDrive(url, init))))
+      await expect(files.subirTrozo('arch6', { inicio: 0, cuerpo: new Uint8Array(9) })).rejects.toMatchObject({ status: 410, message: expect.stringMatching(/caducó/) })
+      expect(db.get('arch6')?.estado).toBe('retirado')
+    }
+  })
+
+  test('#9: un 308 sin avance no se toma como progreso', async () => {
+    db.set('arch7', { estado: 'pendiente', tamano: 8 * MiB, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: SESION })
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url) === SESION ? new Response(null, { status: 308 }) : fetchDrive(url, init))))
+    await expect(files.subirTrozo('arch7', { inicio: 0, cuerpo: new Uint8Array(4 * MiB) })).rejects.toMatchObject({ status: 502 })
+    expect(db.get('arch7')?.bytesRecibidos).toBe(0)
+  })
+
+  test('#9: subida desde el servidor con 308 sin avance termina (sin bucle infinito)', async () => {
+    heredados = [{ archivoId: 'h9', nombre: 'n.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h9' }]
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url) === SESION ? new Response(null, { status: 308 }) : fetchDrive(url, init))))
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.fallidos).toEqual([{ archivoId: 'h9', error: 'Google Drive no confirmó el avance de la subida.' }])
+  })
+
+  test('#9: un heredado de 0 bytes no se intenta copiar', async () => {
+    heredados = [{ archivoId: 'h0', nombre: 'vacio.pdf', mimeType: 'application/pdf', tamano: 0, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h0' }]
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.fallidos).toEqual([{ archivoId: 'h0', error: 'Archivo vacío: no se copia.' }])
+    expect(llamadas.some((l) => l.url.includes('storage.test'))).toBe(false)
+  })
+
+  test('#12 / punto 6: subidas simultáneas crean la carpeta una sola vez y usan la más antigua', async () => {
+    let creadas = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      llamadas.push({ url: u, init })
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at', expires_in: 3600 })
+      if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) {
+        // Antes de crear no hay nada; después, otra instancia ya había creado una más antigua.
+        return Response.json({ files: creadas ? [{ id: 'carpeta-antigua' }, { id: `carpeta-${creadas}` }] : [] })
+      }
+      if (u.includes('/drive/v3/files') && init?.method === 'POST') return Response.json({ id: `carpeta-${++creadas}` })
+      return new Response('no', { status: 404 })
+    }))
+    const ids = await Promise.all([files.carpetaArchivos(['R-1']), files.carpetaArchivos(['R-1']), files.carpetaArchivos(['R-1'])])
+    expect(new Set(ids)).toEqual(new Set(['carpeta-antigua']))
+    expect(creadas).toBe(1) // tres llamadas simultáneas: una sola creación (luego aparece la más antigua)
+    const busqueda = llamadas.find((l) => l.url.includes('/drive/v3/files?') && (!l.init?.method || l.init.method === 'GET'))!
+    expect(new URL(busqueda.url).searchParams.get('orderBy')).toBe('createdTime')
+  })
+})
+
 describe('retirar', () => {
   test('manda a la papelera de Drive (PATCH trashed), no DELETE', async () => {
     const { uploadId } = await files.iniciarSubida({ nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 10, destino: { visibilidad: 'interna' } })
@@ -283,6 +343,8 @@ describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
     expect(r.dryRun).toBe(true)
     expect(JSON.stringify(r)).not.toContain('storage.test')
     expect(llamadas.some((l) => l.url.includes('storage.test') || l.url.includes('upload'))).toBe(false)
+    expect(r.resumen).toEqual({ pendientes: 1, bytes: 8, copiados: 0, fallidos: 0 })
+    expect(r).toMatchObject({ cursor: null, terminado: true })
   })
 
   test('copia, valida tamaño y marca; los fallos no detienen el lote', async () => {

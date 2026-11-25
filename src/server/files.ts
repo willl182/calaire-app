@@ -20,6 +20,7 @@ import {
   findGoogleDriveFolder,
   fetchGoogleDriveFileMedia,
   getGoogleDriveFileAppProperties,
+  GoogleDriveHttpError,
   googleDriveRootFolderId,
   trashGoogleDriveFile,
   uploadGoogleDriveChunk,
@@ -176,6 +177,20 @@ async function verificarVinculo(id: string, driveFileId: string) {
 
 export const CARPETA_ARCHIVOS_APP = 'Archivos de la aplicación'
 const carpetasCache = new Map<string, string>()
+/** F4 (#12): una sola búsqueda/creación en vuelo por carpeta dentro de esta instancia. */
+const carpetasEnCurso = new Map<string, Promise<string>>()
+
+/**
+ * Busca la carpeta y, si no existe, la crea. Tras crear vuelve a buscar: si otra
+ * instancia creó una homónima a la vez, todas usan la más antigua (orden por `createdTime`).
+ */
+async function buscarOCrearCarpeta(nombre: string, padre: string) {
+  const existente = await findGoogleDriveFolder({ name: nombre, parentId: padre })
+  if (existente) return existente.id
+  const creada = await createGoogleDriveFolder({ name: nombre, parentId: padre })
+  const masAntigua = await findGoogleDriveFolder({ name: nombre, parentId: padre }).catch(() => null)
+  return masAntigua?.id ?? creada.id
+}
 
 function nombreCarpetaSeguro(nombre: string) {
   return nombre.replace(/[\\/]/g, '-').trim().slice(0, 120) || 'sin-nombre'
@@ -193,8 +208,12 @@ export async function carpetaArchivos(ruta: readonly string[]): Promise<string> 
       padre = cacheada
       continue
     }
-    const existente = await findGoogleDriveFolder({ name: nombre, parentId: padre })
-    const id = existente?.id ?? (await createGoogleDriveFolder({ name: nombre, parentId: padre })).id
+    let enCurso = carpetasEnCurso.get(clave)
+    if (!enCurso) {
+      enCurso = buscarOCrearCarpeta(nombre, padre).finally(() => carpetasEnCurso.delete(clave))
+      carpetasEnCurso.set(clave, enCurso)
+    }
+    const id = await enCurso
     carpetasCache.set(clave, id)
     padre = id
   }
@@ -204,6 +223,7 @@ export async function carpetaArchivos(ruta: readonly string[]): Promise<string> 
 /** Solo para tests. */
 export function limpiarCacheCarpetas() {
   carpetasCache.clear()
+  carpetasEnCurso.clear()
 }
 
 async function resolverCarpeta(destino: DestinoArchivo) {
@@ -263,6 +283,11 @@ export async function subirTrozo(uploadId: string, args: { inicio: number; cuerp
   const sesion = await convex((token) => fetchQuery(api.archivos.index.sesionSubida, { servidor: servidor(), archivoId: id }, { token }))
   if (!sesion) throw new ArchivoError(404, 'La subida no existe o ya terminó.')
   const largo = args.cuerpo.byteLength
+  // F4 (#10): el servidor confirmó el último trozo pero el cliente no recibió la respuesta.
+  if (sesion.completo) {
+    if (args.inicio + largo === sesion.tamano) return { completo: true, archivoId: uploadId, url: urlDescarga(uploadId) }
+    throw new ArchivoError(409, 'La subida ya terminó.', { recibidos: sesion.tamano })
+  }
   if (args.inicio !== sesion.bytesRecibidos) {
     throw new ArchivoError(409, 'El trozo no corresponde al progreso de la subida.', { recibidos: sesion.bytesRecibidos })
   }
@@ -277,11 +302,21 @@ export async function subirTrozo(uploadId: string, args: { inicio: number; cuerp
   try {
     resultado = await uploadGoogleDriveChunk({ sessionUrl: sesion.driveSesionUrl, chunk: args.cuerpo, start: args.inicio, total: sesion.tamano })
   } catch (error) {
+    if (error instanceof GoogleDriveHttpError && (error.status === 404 || error.status === 410)) {
+      // F4 (#10): la sesión resumable caducó; reintentar es inútil.
+      await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: id }, { token })).catch(() => undefined)
+      throw new ArchivoError(410, 'La sesión de subida caducó. Seleccione el archivo de nuevo.')
+    }
     console.error('[archivos] Drive rechazó el trozo', error)
     throw new ArchivoError(502, 'No fue posible guardar el archivo. Intente de nuevo.')
   }
   if (!resultado.complete) {
     const recibidos = resultado.received
+    // F4 (#9): un 308 sin avance (o con menos bytes) no debe repetirse sin fin.
+    if (recibidos <= args.inicio || recibidos >= sesion.tamano) {
+      console.error('[archivos] Drive no confirmó el avance del trozo', { inicio: args.inicio, recibidos })
+      throw new ArchivoError(502, 'Google Drive no confirmó el trozo. Intente de nuevo.')
+    }
     await convex((token) => fetchMutation(api.archivos.index.avanzarSubida, { servidor: servidor(), archivoId: id, bytesRecibidos: recibidos }, { token }))
     return { completo: false, recibidos }
   }
@@ -410,12 +445,19 @@ export async function subirArchivoServidor(args: Omit<IniciarSubidaArgs, 'tamano
       : new Uint8Array(args.contenido instanceof Blob ? await args.contenido.arrayBuffer() : args.contenido)
   const { uploadId } = await iniciarSubida({ ...args, tamano: bytes.byteLength })
   let inicio = 0
-  for (;;) {
+  // F4 (#9): `subirTrozo` exige avance estricto; además, tope de vueltas.
+  for (let vuelta = 0; vuelta < maximoVueltas(bytes.byteLength); vuelta += 1) {
     const cuerpo = bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, bytes.byteLength))
     const r = await subirTrozo(uploadId, { inicio, cuerpo })
     if (r.completo) return { archivoId: r.archivoId, url: r.url, nombre: args.nombre.trim(), mimeType: args.mimeType, tamano: bytes.byteLength }
     inicio = r.recibidos
   }
+  throw new ArchivoError(502, 'La subida no avanzó. Intente de nuevo.')
+}
+
+/** Tope de vueltas de un bucle de subida: el doble de trozos necesarios, más margen. */
+function maximoVueltas(tamano: number) {
+  return Math.ceil(tamano / TAMANO_TROZO) * 2 + 4
 }
 
 /** Lee el contenido completo de un archivo (con permiso del usuario actual). Para exportaciones del servidor. */
@@ -454,31 +496,42 @@ export async function respuestaDesdeUrl(url: string, heredado: { nombre: string;
 
 /** Sube bytes ya validados a una sesión resumable propia, ligados a su registro `archivos`. */
 export async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string; archivoId: string }) {
+  if (args.bytes.byteLength === 0) throw new ArchivoError(400, 'El archivo está vacío.')
   const sesion = await createGoogleDriveResumableSession({
     name: args.nombre, mimeType: args.mimeType, size: args.bytes.byteLength, parentId: args.carpeta, appProperties: { calaireArchivoId: args.archivoId },
   })
   let inicio = 0
-  for (;;) {
+  for (let vuelta = 0; vuelta < maximoVueltas(args.bytes.byteLength); vuelta += 1) {
     const chunk = args.bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, args.bytes.byteLength))
     const r = await uploadGoogleDriveChunk({ sessionUrl: sesion, chunk, start: inicio, total: args.bytes.byteLength })
     if (r.complete) return r
+    // F4 (#9): exige avance estricto (un 308 sin `Range` no debe reiniciar desde 0 sin fin).
+    if (r.received <= inicio) throw new ArchivoError(502, 'Google Drive no confirmó el avance de la subida.')
     inicio = r.received
   }
+  throw new ArchivoError(502, 'La subida no avanzó. Intente de nuevo.')
 }
 
 /**
  * F3, fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
  * (`proveedor: 'convex'`) y cambia su proveedor. `dryRun = true` por defecto: solo lista.
  * Conserva el `storageId` (no borra nada en Convex Storage). Solo administración.
+ * F4 (#13 y punto 4): por lotes con `cursor` (los fallos no bloquean el resto),
+ * idempotente (lo ya copiado deja de ser `convex`) y con resumen.
  */
-export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite?: number } = {}) {
-  const { dryRun = true, limite = 20 } = opciones
-  const pendientes = await convex((token) => fetchQuery(api.archivos.index.heredadosPendientesDeCopia, { servidor: servidor(), limite }, { token }))
-  if (dryRun) return { dryRun, pendientes: pendientes.map((p) => ({ archivoId: p.archivoId, nombre: p.nombre, mimeType: p.mimeType, tamano: p.tamano, rondaId: p.rondaId, entidadTipo: p.entidadTipo })), copiados: [], fallidos: [] }
+export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite?: number; cursor?: string | null } = {}) {
+  const { dryRun = true, limite = 20, cursor = null } = opciones
+  const lote = await convex((token) => fetchQuery(api.archivos.index.heredadosPendientesDeCopia, { servidor: servidor(), limite, cursor }, { token }))
+  const base = { dryRun, revisados: lote.revisados, cursor: lote.cursor, terminado: lote.cursor === null }
+  if (dryRun) {
+    const pendientes = lote.pendientes.map((p) => ({ archivoId: p.archivoId, nombre: p.nombre, mimeType: p.mimeType, tamano: p.tamano, rondaId: p.rondaId, entidadTipo: p.entidadTipo }))
+    return { ...base, pendientes, copiados: [] as string[], fallidos: [] as Array<{ archivoId: string; error: string }>, resumen: { pendientes: pendientes.length, bytes: pendientes.reduce((t, p) => t + p.tamano, 0), copiados: 0, fallidos: 0 } }
+  }
   const copiados: string[] = []
   const fallidos: Array<{ archivoId: string; error: string }> = []
-  for (const archivo of pendientes) {
+  for (const archivo of lote.pendientes) {
     try {
+      if (archivo.tamano <= 0) throw new Error('Archivo vacío: no se copia.')
       if (!archivo.storageUrl) throw new Error('Sin URL de Convex Storage.')
       const respuesta = await fetch(archivo.storageUrl)
       if (!respuesta.ok) throw new Error(`Convex Storage respondió ${respuesta.status}.`)
@@ -494,5 +547,5 @@ export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite
       fallidos.push({ archivoId: archivo.archivoId, error: error instanceof Error ? error.message : 'Error desconocido.' })
     }
   }
-  return { dryRun, pendientes: [], copiados, fallidos }
+  return { ...base, pendientes: [], copiados, fallidos, resumen: { pendientes: lote.pendientes.length, bytes: 0, copiados: copiados.length, fallidos: fallidos.length } }
 }

@@ -51,4 +51,27 @@ describe('subirArchivoEnTrozos', () => {
     await expect(subirArchivoEnTrozos(archivo(10), { iniciar: async () => ({ error: 'Sin permiso.' }), fetchImpl: nada as typeof fetch })).rejects.toThrow('Sin permiso.')
     expect(nada).not.toHaveBeenCalled()
   })
+
+  test('F4 #9: sin avance (el servidor repite «recibidos») se detiene tras los reintentos', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ completo: false, recibidos: 0 }))
+    await expect(
+      subirArchivoEnTrozos(archivo(600 * KiB), { iniciar: async () => ({ uploadId: 'up1', tamanoTrozo: 256 * KiB }), fetchImpl: fetchImpl as unknown as typeof fetch, reintentos: 2 }),
+    ).rejects.toThrow(/no avanza/)
+    expect(fetchImpl.mock.calls.length).toBeLessThanOrEqual(4)
+  })
+
+  test('F4 #10: 410 (sesión caducada) no se reintenta', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ error: 'La sesión de subida caducó. Seleccione el archivo de nuevo.' }, { status: 410 }))
+    await expect(
+      subirArchivoEnTrozos(archivo(10), { iniciar: async () => ({ uploadId: 'up1', tamanoTrozo: 256 * KiB }), fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow(/caducó/)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  test('F4: .md sin tipo del navegador se inicia como text/markdown', async () => {
+    const md = Object.assign(new Blob(['# x'], { type: '' }), { name: 'P-PSEA-01.md' })
+    const iniciar = vi.fn(async () => ({ error: 'parar' }))
+    await expect(subirArchivoEnTrozos(md, { iniciar })).rejects.toThrow('parar')
+    expect(iniciar).toHaveBeenCalledWith({ nombre: 'P-PSEA-01.md', mimeType: 'text/markdown', tamano: 3 })
+  })
 })

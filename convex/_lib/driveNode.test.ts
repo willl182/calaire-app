@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { driveConfigurado, subirArchivoDrive } from './driveNode'
+import { carpetaArchivosDrive, driveConfigurado, subirArchivoDrive } from './driveNode'
 
 const env = {
   GOOGLE_DRIVE_AUTH_MODE: 'oauth',
@@ -48,4 +48,42 @@ describe('driveNode (Convex)', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { message: 'secreto interno' } }, { status: 401 })))
     await expect(subirArchivoDrive({ nombre: 'c.pdf', mimeType: 'application/pdf', bytes: new Uint8Array(1), ruta: [] }, env)).rejects.toThrow('Google Drive no entregó un token de acceso.')
   })
+
+  test('F4 #12: si la búsqueda falla no crea carpetas (evita duplicados ante 429/500)', async () => {
+    const creaciones: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      if (init?.method === 'POST') creaciones.push(u)
+      return new Response('lento', { status: 429 })
+    }))
+    await expect(carpetaArchivosDrive(['Rondas'], env)).rejects.toThrow(/búsqueda de carpetas \(429\)/)
+    expect(creaciones).toEqual([])
+  })
+
+  test('F4 punto 6 / #12: usa la más antigua, la unidad compartida y nombres saneados', async () => {
+    const busquedas: URL[] = []
+    const creadas: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      if (init?.method === 'POST') {
+        const nombre = JSON.parse(String(init.body)).name as string
+        creadas.push(nombre)
+        return Response.json({ id: `nueva-${nombre}` })
+      }
+      const parsed = new URL(u)
+      busquedas.push(parsed)
+      // Tras crear «R-1-2», aparece otra homónima más antigua creada a la vez por otra action.
+      const q = parsed.searchParams.get('q') ?? ''
+      if (q.includes("name = 'Archivos de la aplicación'")) return Response.json({ files: [{ id: 'app' }] })
+      if (q.includes("name = 'R-1-2'") && creadas.includes('R-1-2')) return Response.json({ files: [{ id: 'antigua' }, { id: 'nueva-R-1-2' }] })
+      return Response.json({ files: [] })
+    }))
+    const id = await carpetaArchivosDrive(['R-1/2'], { ...env, GOOGLE_DRIVE_SHARED_DRIVE_ID: 'unidad' })
+    expect(id).toBe('antigua')
+    expect(creadas).toEqual(['R-1-2'])
+    expect(busquedas.every((b) => b.searchParams.get('orderBy') === 'createdTime' && b.searchParams.get('driveId') === 'unidad' && b.searchParams.get('corpora') === 'drive')).toBe(true)
+  })
 })
+

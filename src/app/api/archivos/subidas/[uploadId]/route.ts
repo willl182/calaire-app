@@ -1,6 +1,6 @@
 import { TAMANO_TROZO } from '@/lib/archivos'
 import { ArchivoError, subirTrozo } from '@/server/files'
-import { respuestaError } from '@/server/files-http'
+import { leerCuerpoAcotado, respuestaError } from '@/server/files-http'
 
 export const dynamic = 'force-dynamic'
 
@@ -9,11 +9,11 @@ export const dynamic = 'force-dynamic'
 export async function PUT(request: Request, { params }: { params: Promise<{ uploadId: string }> }) {
   try {
     const { uploadId } = await params
-    const inicio = Number(request.headers.get('x-inicio-trozo'))
-    if (!Number.isInteger(inicio) || inicio < 0) throw new ArchivoError(400, 'Falta el inicio del trozo.')
-    const declarado = Number(request.headers.get('content-length') ?? 0)
-    if (declarado > TAMANO_TROZO) throw new ArchivoError(413, 'El trozo de la subida no tiene un tamaño válido.')
-    const cuerpo = new Uint8Array(await request.arrayBuffer())
+    // F4 (#11): cabecera obligatoria (Number(null) sería 0) y cuerpo acotado aunque falte Content-Length.
+    const crudo = request.headers.get('x-inicio-trozo')?.trim() ?? ''
+    if (!/^\d{1,15}$/.test(crudo)) throw new ArchivoError(400, 'Falta el inicio del trozo.')
+    const inicio = Number(crudo)
+    const cuerpo = await leerCuerpoAcotado(request, TAMANO_TROZO)
     return Response.json(await subirTrozo(uploadId, { inicio, cuerpo }))
   } catch (error) {
     return respuestaError(error)

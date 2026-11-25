@@ -151,6 +151,8 @@ export async function migrarLote(
       if (!definitivo?.storageId) continue
       const nombre = definitivo.fileName || `${String(fila.codigo)}-definitivo`
       const contexto = interna(fila.rondaId)
+      // F4 (#13): también en seco se comprueba el binario, para que `sinBinario` sea fiable.
+      if (!(await ctx.db.system.get(definitivo.storageId))) { sinBinario.push(`${fila._id}.definitivo`); continue }
       plan.push({ tabla: args.tabla, filaId: fila._id, campo: 'definitivo', storageId: definitivo.storageId, nombre, visibilidad: contexto.visibilidad })
       if (args.dryRun) continue
       const archivoId = await crearArchivoHeredado(ctx, { storageId: definitivo.storageId, nombre, contexto, entidadTipo: 'sgcDriveRecursos', entidadId: fila._id, fila, tipoDeclarado: definitivo.contentType })
@@ -169,6 +171,7 @@ export async function migrarLote(
       if (!storageId || fila[campo.archivo]) continue
       contexto ??= await descriptor.contexto(ctx, fila)
       const nombre = campo.nombre(fila)?.trim() || `${args.tabla}-${fila._id}`
+      if (!(await ctx.db.system.get(storageId))) { sinBinario.push(`${fila._id}.${campo.storage}`); continue }
       plan.push({ tabla: args.tabla, filaId: fila._id, campo: campo.storage, storageId, nombre, visibilidad: contexto.visibilidad })
       if (args.dryRun) continue
       const entidadTipo = args.tabla === 'fichasAcompanantes' ? 'fichasRegistro' : args.tabla

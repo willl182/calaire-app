@@ -60,27 +60,47 @@ function escapar(valorQ: string) {
   return valorQ.replaceAll('\\', '\\\\').replaceAll("'", "\\'")
 }
 
-async function carpeta(accessToken: string, nombre: string, padre: string) {
-  const headers = { Authorization: `Bearer ${accessToken}` }
+/** Mismo saneamiento que `nombreCarpetaSeguro` en `src/server/files.ts`. */
+export function nombreCarpetaSeguro(nombre: string) {
+  return nombre.replace(/[\\/]/g, '-').trim().slice(0, 120) || 'sin-nombre'
+}
+
+async function buscarCarpeta(accessToken: string, nombre: string, padre: string, env: Env) {
   const q = `'${escapar(padre)}' in parents and name = '${escapar(nombre)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
-  const busqueda = await fetch(`${DRIVE}/files?${new URLSearchParams({ q, fields: 'files(id)', pageSize: '1', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' })}`, { headers })
-  const encontrada = ((await busqueda.json().catch(() => null)) as { files?: Array<{ id: string }> } | null)?.files?.[0]?.id
+  // F4 (punto 6 y #12): la más antigua si hay homónimas; unidad compartida si está configurada.
+  const params = new URLSearchParams({ q, fields: 'files(id,createdTime)', orderBy: 'createdTime', pageSize: '10', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' })
+  const unidad = valor(env, 'GOOGLE_DRIVE_SHARED_DRIVE_ID')
+  if (unidad) {
+    params.set('corpora', 'drive')
+    params.set('driveId', unidad)
+  }
+  const busqueda = await fetch(`${DRIVE}/files?${params}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+  // Si la búsqueda falla, no se crea nada (evita duplicar carpetas ante un 429/500).
+  if (!busqueda.ok) throw new Error(`Google Drive no respondió la búsqueda de carpetas (${busqueda.status}).`)
+  return ((await busqueda.json().catch(() => null)) as { files?: Array<{ id: string }> } | null)?.files?.[0]?.id ?? null
+}
+
+async function carpeta(accessToken: string, nombreCrudo: string, padre: string, env: Env) {
+  const nombre = nombreCarpetaSeguro(nombreCrudo)
+  const encontrada = await buscarCarpeta(accessToken, nombre, padre, env)
   if (encontrada) return encontrada
   const creada = await fetch(`${DRIVE}/files?supportsAllDrives=true&fields=id`, {
     method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: nombre, mimeType: 'application/vnd.google-apps.folder', parents: [padre] }),
   })
   const id = ((await creada.json().catch(() => null)) as { id?: string } | null)?.id
   if (!creada.ok || !id) throw new Error('Google Drive no creó la carpeta.')
-  return id
+  // Varias actions del lote de certificados pueden crear la misma carpeta a la vez:
+  // todas terminan usando la más antigua.
+  return (await buscarCarpeta(accessToken, nombre, padre, env).catch(() => null)) ?? id
 }
 
 /** Busca o crea `raíz / Archivos de la aplicación / ...ruta` y devuelve el id de la última carpeta. */
 export async function carpetaArchivosDrive(ruta: readonly string[], env: Env = process.env, accessToken?: string) {
   const tokenAcceso = accessToken ?? (await token(env))
   let padre = valor(env, 'GOOGLE_DRIVE_ROOT_FOLDER_ID')!
-  for (const segmento of [CARPETA_ARCHIVOS_APP, ...ruta]) padre = await carpeta(tokenAcceso, segmento, padre)
+  for (const segmento of [CARPETA_ARCHIVOS_APP, ...ruta]) padre = await carpeta(tokenAcceso, segmento, padre, env)
   return padre
 }
 

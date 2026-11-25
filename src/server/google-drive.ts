@@ -272,8 +272,10 @@ export async function findGoogleDriveFolder(args: { name: string; parentId: stri
       "mimeType = 'application/vnd.google-apps.folder'",
       'trashed = false',
     ].join(' and '),
-    pageSize: '1',
-    fields: 'files(id,name,webViewLink,mimeType)',
+    // F4 (punto 6): si hay carpetas homónimas (creadas a la vez), se usa siempre la más antigua.
+    orderBy: 'createdTime',
+    pageSize: '10',
+    fields: 'files(id,name,webViewLink,mimeType,createdTime)',
   }
   if (config.sharedDriveId) {
     params.includeItemsFromAllDrives = true
@@ -340,6 +342,14 @@ export async function createGoogleDriveResumableSession(args: { name: string; mi
   return location
 }
 
+/** Error de Drive con su estado HTTP (p. ej. 404/410: sesión resumable caducada). */
+export class GoogleDriveHttpError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message)
+    this.name = 'GoogleDriveHttpError'
+  }
+}
+
 export type GoogleDriveChunkResult =
   | { complete: false; received: number }
   | { complete: true; fileId: string; size: number }
@@ -362,7 +372,7 @@ export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: 
     return { complete: false, received: match ? Number(match[1]) + 1 : 0 }
   }
   const body = (await response.json().catch(() => null)) as { id?: string; size?: string } | null
-  if (!response.ok || !body?.id) throw new Error(driveErrorMessage(body, 'Google Drive rechazó el trozo de la subida.'))
+  if (!response.ok || !body?.id) throw new GoogleDriveHttpError(response.status, driveErrorMessage(body, 'Google Drive rechazó el trozo de la subida.'))
   return { complete: true, fileId: body.id, size: body.size ? Number(body.size) : args.total }
 }
 

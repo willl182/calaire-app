@@ -1,7 +1,7 @@
 'use client'
 
 import { useId, useRef, useState } from 'react'
-import { formatearTamano, TAMANO_MAXIMO_POR_DEFECTO } from '@/lib/archivos'
+import { formatearTamano, inferirMimeType, TAMANO_MAXIMO_POR_DEFECTO } from '@/lib/archivos'
 import { subirArchivoEnTrozos, type ResultadoInicio, type SubidaCompleta } from '@/lib/subir-archivo'
 
 type Props = {
@@ -47,7 +47,7 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
         signal: controlador.signal,
         onProgreso: (enviados, total) => setEstado({ tipo: 'subiendo', nombre: archivo.name, enviados, total }),
       })
-      await onSubido?.({ ...resultado, nombre: archivo.name, mimeType: archivo.type || 'application/octet-stream', tamano: archivo.size })
+      await onSubido?.({ ...resultado, nombre: archivo.name, mimeType: inferirMimeType(archivo.name, archivo.type), tamano: archivo.size })
       setEstado({ tipo: 'listo', nombre: archivo.name })
     } catch (error) {
       setEstado({ tipo: 'error', mensaje: error instanceof Error && error.message ? error.message : 'No fue posible subir el archivo.' })

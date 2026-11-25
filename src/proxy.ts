@@ -12,6 +12,9 @@ export default authkitProxy({
       '/denied',
       '/guia.html',
       '/docs/screenshots/:path*',
+      // F4 (#15): los route handlers de archivos exigen la sesión con `withAuth()` y
+      // responden 401 JSON; un redirect a /login rompería las subidas por trozos (PUT).
+      '/api/archivos/:path*',
     ],
   },
 })

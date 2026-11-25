@@ -81,10 +81,11 @@ describe('migrarStorageAArchivos', () => {
 
   test('dryRun por defecto: plan sin escrituras', async () => {
     const { t, rondaId, rpA } = await preparar()
-    await sembrar(t, rondaId, rpA)
+    const { huerfana } = await sembrar(t, rondaId, rpA)
     const r = await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcEvidenciaVersiones' })
-    expect(r).toMatchObject({ dryRun: true, pendientes: 4, migrados: 0, terminado: true })
-    expect(r.plan.map((p) => p.nombre)).toEqual(['v1.pdf', 'v2.pdf', 'v3.pdf', 'x.pdf'])
+    // F4 (#13): en seco ya se informa el binario faltante y no entra en el plan.
+    expect(r).toMatchObject({ dryRun: true, pendientes: 3, migrados: 0, terminado: true, sinBinario: [`${huerfana}.storageId`] })
+    expect(r.plan.map((p) => p.nombre)).toEqual(['v1.pdf', 'v2.pdf', 'v3.pdf'])
     expect(await t.run((ctx) => ctx.db.query('archivos').collect())).toHaveLength(0)
   })
 
@@ -139,13 +140,22 @@ describe('migrarStorageAArchivos', () => {
     const { t, rondaId, rpA, userA, admin: a } = await preparar()
     const { versiones } = await sembrar(t, rondaId, rpA)
     await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcEvidenciaVersiones', dryRun: false })
-    const pendientes = await a.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR,})
+    const { pendientes } = await a.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR })
     expect(pendientes).toHaveLength(3)
-    await expect(userA.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR,})).rejects.toThrow()
+    await expect(userA.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR })).rejects.toThrow()
     const { archivoId } = pendientes[0]
     await expect(a.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-d', driveFolderId: 'c', tamano: 999 })).rejects.toThrow(/no coincide/)
     await a.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-d', driveFolderId: 'c', tamano: 15 })
-    expect(await a.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR,})).toHaveLength(2)
+    expect((await a.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR })).pendientes).toHaveLength(2)
+    // F4 (#13): paginado; con lotes de 1 se recorren todos sin repetir.
+    const vistos: string[] = []
+    let cursor: string | null = null
+    do {
+      const r: { pendientes: Array<{ archivoId: string }>; cursor: string | null } = await a.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR, limite: 1, cursor })
+      vistos.push(...r.pendientes.map((p) => p.archivoId))
+      cursor = r.cursor
+    } while (cursor)
+    expect(new Set(vistos).size).toBe(2)
     expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ proveedor: 'drive', driveFileId: 'drive-archivo-d' })
     void versiones
   })

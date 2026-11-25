@@ -44,7 +44,9 @@ describe('archivos: ciclo de subida', () => {
     await userA.mutation(api.archivos.index.avanzarSubida, { servidor: SERVIDOR, archivoId: id, bytesRecibidos: 5 })
     await expect(userA.mutation(api.archivos.index.avanzarSubida, { servidor: SERVIDOR, archivoId: id, bytesRecibidos: 11 })).rejects.toThrow(/inválido/)
     await userA.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: id, driveFileId: 'drive-archivo-1', tamano: 10 })
-    expect(await userA.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    // F4 (#10): tras confirmar, el subidor solo sabe que terminó (sin URL de sesión).
+    expect(await userA.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toEqual({ completo: true, tamano: 10 })
+    expect(await userB.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toBeNull()
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toMatchObject({ proveedor: 'drive', driveFileId: 'drive-archivo-1', nombre: 'arl.pdf' })
     await expect(userA.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: id, driveFileId: 'drive-archivo-x', tamano: 1 })).rejects.toThrow(/pendiente/)
   })
