@@ -2,6 +2,7 @@
 
 // Acciones de comunicación con el participante: publicaciones, comentarios y notificaciones.
 import { revalidatePath } from 'next/cache'
+import { unstable_rethrow } from 'next/navigation'
 import {
   createPublicacion,
   deletePublicacion,
@@ -27,6 +28,7 @@ export async function crearPublicacionAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Publicacion creada.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear la publicacion.')
   }
 }
@@ -39,6 +41,7 @@ export async function eliminarPublicacionAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Publicacion eliminada.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible eliminar la publicacion.')
   }
 }
@@ -55,6 +58,7 @@ export async function responderComentarioAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Comentario respondido.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible responder el comentario.')
   }
 }
@@ -77,6 +81,7 @@ export async function crearNotificacionAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Notificacion publicada.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear la notificacion.')
   }
 }

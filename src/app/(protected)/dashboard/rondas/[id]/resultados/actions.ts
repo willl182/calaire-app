@@ -1,7 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
+import { redirect, unstable_rethrow } from 'next/navigation'
 import { isAdmin, requireAuth } from '@/server/auth'
 import { importPtScoreDraft, previewPtScoreImport, publishPtResults, uploadPtGeneralReport } from '@/server/rondas'
 import { parsePtScoresCsv } from '@/server/rondas/pt-scores-csv'
@@ -24,7 +24,7 @@ export async function importPtScoresAction(formData: FormData) {
     revalidatePath(`/dashboard/rondas/${rondaId}/resultados`)
     redirect(url(rondaId, 'success', `${parsed.rows.length} puntajes importados como borrador.`))
   } catch (error) {
-    if (error && typeof error === 'object' && 'digest' in error) throw error
+    unstable_rethrow(error)
     redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo importar el CSV.'))
   }
 }
@@ -40,7 +40,7 @@ export async function uploadPtReportAction(formData: FormData) {
     revalidatePath(`/dashboard/rondas/${rondaId}/resultados`)
     redirect(url(rondaId, 'success', 'Informe general registrado.'))
   } catch (error) {
-    if (error && typeof error === 'object' && 'digest' in error) throw error
+    unstable_rethrow(error)
     redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo subir el informe.'))
   }
 }
@@ -54,7 +54,7 @@ export async function publishPtResultsAction(formData: FormData) {
     revalidatePath(`/dashboard/rondas/${rondaId}/resultados`)
     redirect(url(rondaId, 'success', 'Resultados publicados de forma irreversible.'))
   } catch (error) {
-    if (error && typeof error === 'object' && 'digest' in error) throw error
+    unstable_rethrow(error)
     redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo publicar.'))
   }
 }

@@ -2,6 +2,7 @@
 
 // Acciones de hitos de la ronda.
 import { revalidatePath } from 'next/cache'
+import { unstable_rethrow } from 'next/navigation'
 import { actualizarHitoRonda, crearHitoRonda } from '@/server/sgc'
 import { pageUrl, parseHitoEstado, parseText, redirectWith, requireAdmin } from './comunes'
 
@@ -26,6 +27,7 @@ export async function crearHitoRondaAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Hito creado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear el hito.')
   }
 }
@@ -51,6 +53,7 @@ export async function actualizarHitoRondaAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Hito actualizado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible actualizar el hito.')
   }
 }
