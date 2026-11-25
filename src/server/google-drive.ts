@@ -276,3 +276,79 @@ export async function copyGoogleDriveFile(args: { templateFileId: string; name: 
     webUrl: result.webViewLink ?? viewUrl(result.id),
   }
 }
+
+// ---------------------------------------------------------------------------
+// Subidas resumables, descarga de contenido y papelera (F1, DIAG 4.6).
+// La URL de sesión resumable autoriza por sí misma la subida: nunca debe
+// salir del servidor.
+// ---------------------------------------------------------------------------
+
+const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3'
+
+function driveErrorMessage(body: unknown, fallback: string) {
+  return (body as { error?: { message?: string } } | null)?.error?.message ?? fallback
+}
+
+export async function createGoogleDriveResumableSession(args: { name: string; mimeType: string; size: number; parentId: string }) {
+  const accessToken = await getAccessToken()
+  const url = new URL(`${DRIVE_UPLOAD_BASE}/files`)
+  url.searchParams.set('uploadType', 'resumable')
+  url.searchParams.set('supportsAllDrives', 'true')
+  url.searchParams.set('fields', 'id,size,mimeType')
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': args.mimeType,
+      'X-Upload-Content-Length': String(args.size),
+    },
+    body: JSON.stringify({ name: args.name, mimeType: args.mimeType, parents: [args.parentId] }),
+  })
+  const location = response.headers.get('location')
+  if (!response.ok || !location) {
+    const body = await response.json().catch(() => null)
+    throw new Error(driveErrorMessage(body, 'Google Drive no creó la sesión de subida.'))
+  }
+  return location
+}
+
+export type GoogleDriveChunkResult =
+  | { complete: false; received: number }
+  | { complete: true; fileId: string; size: number }
+
+/** Envía `chunk` (bytes desde `start`, de un total de `total`) a una sesión resumable. */
+export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: Uint8Array; start: number; total: number }): Promise<GoogleDriveChunkResult> {
+  const end = args.start + args.chunk.byteLength - 1
+  const response = await fetch(args.sessionUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Length': String(args.chunk.byteLength),
+      'Content-Range': `bytes ${args.start}-${end}/${args.total}`,
+    },
+    body: args.chunk as BodyInit,
+  })
+  if (response.status === 308) {
+    const match = response.headers.get('range')?.match(/bytes=0-(\d+)/)
+    return { complete: false, received: match ? Number(match[1]) + 1 : 0 }
+  }
+  const body = (await response.json().catch(() => null)) as { id?: string; size?: string } | null
+  if (!response.ok || !body?.id) throw new Error(driveErrorMessage(body, 'Google Drive rechazó el trozo de la subida.'))
+  return { complete: true, fileId: body.id, size: body.size ? Number(body.size) : args.total }
+}
+
+/** Descarga el contenido de un archivo (respuesta en streaming; reenvía `Range`). */
+export async function fetchGoogleDriveFileMedia(fileId: string, options: { range?: string | null } = {}) {
+  const accessToken = await getAccessToken()
+  const url = new URL(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`)
+  url.searchParams.set('alt', 'media')
+  url.searchParams.set('supportsAllDrives', 'true')
+  const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` }
+  if (options.range) headers.Range = options.range
+  return fetch(url, { headers })
+}
+
+/** Manda el archivo a la papelera de Drive (recuperable; no es borrado definitivo). */
+export async function trashGoogleDriveFile(fileId: string) {
+  await driveRequest(`/files/${encodeURIComponent(fileId)}`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) })
+}
