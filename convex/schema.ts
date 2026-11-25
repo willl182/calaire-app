@@ -1023,7 +1023,8 @@ export default defineSchema({
     entidadId: v.optional(v.union(v.string(), v.null())),
     visibilidad: v.union(v.literal('interna'), v.literal('participante'), v.literal('publica')),
     rondaParticipanteId: v.optional(v.union(v.id('rondaParticipantes'), v.null())),
-    estado: v.union(v.literal('pendiente'), v.literal('activo'), v.literal('retirado')),
+    // F4 (punto 5): `fallido` = subida pendiente abandonada (> 24 h), marcada por el cron.
+    estado: v.union(v.literal('pendiente'), v.literal('activo'), v.literal('retirado'), v.literal('fallido')),
     subidoPor: v.string(),
     subidoAt: v.number(),
     // Estado privado de la subida resumable: nunca se devuelve al navegador.
