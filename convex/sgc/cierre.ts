@@ -26,6 +26,8 @@ export const MOTIVO_SIN_APROBACION_CIERRE =
 export type EvaluacionTransicionesDocumentales = {
   /** Lo que impide pasar de activa a documentación pendiente. */
   paraDocumentacionPendiente: PendienteCierre[]
+  /** Pendientes de cierre informativos en el paso desde activa. */
+  avisosDocumentacionPendiente: PendienteCierre[]
   /** Lo que impide aprobar EVID-CIERRE (todo el checklist, sin EVID-CIERRE). */
   paraAprobar: PendienteCierre[]
   /** `paraAprobar` más la aprobación vigente de EVID-CIERRE. */
@@ -66,11 +68,10 @@ function evaluarTransiciones(
   const evidCierre = recursos.find((recurso) => recurso.tipo !== 'carpeta' && recurso.codigo === 'EVID-CIERRE')
   const aprobado = Boolean(evidCierre?.aprobadoAt)
   const paraAprobar = combinarPendientesCierre(avance.bloqueantes, checklist)
-  const paraDocumentacionPendiente = combinarPendientesCierre(
-    // El portal permite publicar el informe solo después de entrar en documentación pendiente.
-    avance.bloqueantes.filter(({ codigo }) => codigo !== 'EVID-ENVIO'),
-    checklist.filter((pendiente) => pendiente.paraDocumentacionPendiente)
-  )
+  // Decisión del usuario (2026-11-25): al pasar a documentación pendiente solo bloquean los requisitos operativos.
+  const paraDocumentacionPendiente: PendienteCierre[] = checklist.filter((pendiente) => pendiente.paraDocumentacionPendiente)
+  const codigosOperativosPendientes = new Set(paraDocumentacionPendiente.map(({ codigo }) => codigo))
+  const avisosDocumentacionPendiente = paraAprobar.filter(({ codigo }) => !codigosOperativosPendientes.has(codigo))
   const base = `/dashboard/rondas/${rondaId}`
   if (participantesEsperados === 0) {
     paraDocumentacionPendiente.unshift({
@@ -83,6 +84,7 @@ function evaluarTransiciones(
   }
   return {
     paraDocumentacionPendiente,
+    avisosDocumentacionPendiente,
     paraAprobar,
     paraCerrar: aprobado ? paraAprobar : [...paraAprobar, {
       clave: 'aprobacion_cierre',

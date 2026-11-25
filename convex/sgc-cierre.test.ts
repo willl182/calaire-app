@@ -90,6 +90,20 @@ async function sembrarRondaLista(t: T, estado: 'activa' | 'documentacion_pendien
   const { recursos } = await admin.query(api.sgc.index.getDriveTree, { rondaId })
   for (const recurso of recursos) {
     if (recurso.tipo === 'carpeta' || tieneEvaluacionNativa(recurso.codigo) || recurso.politica.obligatoriedad !== 'obligatorio') continue
+    if (recurso.codigo === 'F-PSEA-20') {
+      const archivoId = await t.run((ctx) => ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-rotulado', nombre: 'rotulado.pdf', mimeType: 'application/pdf', tamano: 10,
+        rondaId, visibilidad: 'interna', estado: 'activo', subidoPor: adminIdentity.subject, subidoAt: now,
+      }))
+      await admin.mutation(api.sgc.index.upsertDriveRecurso, {
+        rondaId, recursoId: recurso._id, parentId: recurso.parentId, codigo: recurso.codigo, nombre: recurso.nombre,
+        tipo: recurso.tipo, fase: recurso.fase ?? null, formatoRelacionado: recurso.formatoRelacionado ?? null,
+        webUrl: null, definitivo: { archivoId, tipo: 'archivo' },
+      })
+      // La Ola F habilita la confirmación por mutación para archivoId. Aquí se siembra el estado resultante.
+      await t.run((ctx) => ctx.db.patch(recurso._id, { usadoEnRonda: true, estado: 'diligenciado' }))
+      continue
+    }
     await admin.mutation(api.sgc.index.upsertDriveRecurso, {
       rondaId, recursoId: recurso._id, parentId: recurso.parentId, codigo: recurso.codigo, nombre: recurso.nombre,
       tipo: recurso.tipo, fase: recurso.fase ?? null, formatoRelacionado: recurso.formatoRelacionado ?? null,
@@ -114,14 +128,35 @@ async function sembrarAgente(t: T) {
   })
 }
 
-type Entrada = { nombre: string; cerrar: (t: T, rondaId: Id<'rondas'>) => Promise<unknown> }
+type Operacion = (t: T, rondaId: Id<'rondas'>) => Promise<unknown>
+type Entrada = { nombre: string; pasarADocumentacion: Operacion; cerrar: Operacion }
 
 const ENTRADAS: Entrada[] = [
-  { nombre: 'panel SGC', cerrar: (t, rondaId) => t.withIdentity(adminIdentity).mutation(api.sgc.index.transitionRondaToCerrada, { rondaId }) },
-  { nombre: 'rondas.transitionRondaEstado', cerrar: (t, id) => t.withIdentity(adminIdentity).mutation(api.rondas.index.transitionRondaEstado, { id, nextState: 'cerrada' }) },
-  { nombre: 'rondas.updateRondaEstado', cerrar: (t, id) => t.withIdentity(adminIdentity).mutation(api.rondas.index.updateRondaEstado, { id, estado: 'cerrada' }) },
-  { nombre: 'agente.updateRondaEstado', cerrar: (t, id) => t.mutation(api.agent.index.updateRondaEstado, { apiKey: API_KEY, id, estado: 'cerrada' }) },
-  { nombre: 'agente.transitionRondaToCerrada', cerrar: (t, rondaId) => t.mutation(api.agent.index.transitionRondaToCerrada, { apiKey: API_KEY, rondaId }) },
+  {
+    nombre: 'panel SGC',
+    pasarADocumentacion: (t, rondaId) => t.withIdentity(adminIdentity).mutation(api.sgc.index.transitionRondaToDocumentacionPendiente, { rondaId }),
+    cerrar: (t, rondaId) => t.withIdentity(adminIdentity).mutation(api.sgc.index.transitionRondaToCerrada, { rondaId }),
+  },
+  {
+    nombre: 'rondas.transitionRondaEstado',
+    pasarADocumentacion: (t, id) => t.withIdentity(adminIdentity).mutation(api.rondas.index.transitionRondaEstado, { id, nextState: 'documentacion_pendiente' }),
+    cerrar: (t, id) => t.withIdentity(adminIdentity).mutation(api.rondas.index.transitionRondaEstado, { id, nextState: 'cerrada' }),
+  },
+  {
+    nombre: 'rondas.updateRondaEstado',
+    pasarADocumentacion: (t, id) => t.withIdentity(adminIdentity).mutation(api.rondas.index.updateRondaEstado, { id, estado: 'documentacion_pendiente' }),
+    cerrar: (t, id) => t.withIdentity(adminIdentity).mutation(api.rondas.index.updateRondaEstado, { id, estado: 'cerrada' }),
+  },
+  {
+    nombre: 'agente.updateRondaEstado',
+    pasarADocumentacion: (t, id) => t.mutation(api.agent.index.updateRondaEstado, { apiKey: API_KEY, id, estado: 'documentacion_pendiente' }),
+    cerrar: (t, id) => t.mutation(api.agent.index.updateRondaEstado, { apiKey: API_KEY, id, estado: 'cerrada' }),
+  },
+  {
+    nombre: 'transición documental del agente',
+    pasarADocumentacion: (t, rondaId) => t.mutation(api.agent.index.transitionRondaToDocumentacionPendiente, { apiKey: API_KEY, rondaId }),
+    cerrar: (t, rondaId) => t.mutation(api.agent.index.transitionRondaToCerrada, { apiKey: API_KEY, rondaId }),
+  },
 ]
 
 async function estadoRonda(t: T, rondaId: Id<'rondas'>) {
@@ -166,7 +201,12 @@ describe('cierre: aprobación vigente de EVID-CIERRE en todas las entradas', () 
       const consulta = () => admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
       const antes = await consulta()
       expect(antes.cierre.paraDocumentacionPendiente).toEqual([])
+      expect(antes.cierre.avisosDocumentacionPendiente.map(({ codigo }) => codigo)).toEqual(['EVID-ENVIO'])
       expect(antes.cierre.paraAprobar.map((item) => item.codigo)).toEqual(['EVID-ENVIO'])
+      const rotulado = antes.items.find((item) => item.codigo === 'F-PSEA-20')
+      expect(rotulado).toMatchObject({ estado: 'completo', nivel: null })
+      const panel = await admin.query(api.sgc.index.getPanelSgc, { rondaId })
+      expect(panel?.driveCierre.pendientesCriticos.some((motivo) => motivo.includes('F-PSEA-20'))).toBe(false)
       const { recursos } = await admin.query(api.sgc.index.getDriveTree, { rondaId })
       const nativos = ['F-PSEA-03', 'F-PSEA-04', 'F-PSEA-05', 'F-PSEA-06', 'F-PSEA-13',
         'F-PSEA-19', 'F-PSEA-21', 'EVID-COM', 'EVID-ENVIO', 'EVID-CIERRE']
@@ -175,6 +215,9 @@ describe('cierre: aprobación vigente de EVID-CIERRE en todas las entradas', () 
         expect(recurso.webUrl).toBeFalsy()
         expect(recurso.estado).not.toBe('diligenciado')
       }
+      expect(recursos.find((r) => r.codigo === 'F-PSEA-20')).toMatchObject({
+        webUrl: null, usadoEnRonda: true, definitivo: { archivoId: expect.any(String) },
+      })
       await admin.mutation(api.sgc.index.transitionRondaToDocumentacionPendiente, { rondaId })
       expect(await estadoRonda(t, rondaId)).toBe('documentacion_pendiente')
       await admin.mutation(api.pt.scores.publicarResultados, { rondaId })
@@ -209,17 +252,51 @@ describe('cierre: aprobación vigente de EVID-CIERRE en todas las entradas', () 
       await ctx.db.patch(revision!._id, { estado: 'borrador' })
       await ctx.db.patch(hito!._id, { estado: 'pendiente' })
       await ctx.db.patch(ficha!._id, { estado: 'borrador' })
+      const participantes = await ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).collect()
+      for (const [index, participante] of participantes.entries()) {
+        await ctx.db.patch(participante._id, { workosUserId: `pendiente:lab-${index}`, participantCode: 'DUP' })
+      }
     })
     const { cierre } = await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
     const base = `/dashboard/rondas/${rondaId}`
     expect(cierre.paraAprobar).toEqual(expect.arrayContaining([
       expect.objectContaining({ codigo: 'F-PSEA-06', responsable: 'coordinador', destino: `${base}/sgc/f-psea-06` }),
       expect.objectContaining({ codigo: 'F-PSEA-05A', destino: `${base}/participantes` }),
+      expect.objectContaining({ clave: 'cupos_reclamados', codigo: 'F-PSEA-05', destino: `${base}/participantes` }),
+      expect.objectContaining({ clave: 'codigos_definitivos', codigo: 'F-PSEA-07', destino: `${base}/participantes` }),
       expect.objectContaining({ codigo: 'F-PSEA-13', destino: `${base}/sgc/f-psea-13` }),
       expect.objectContaining({ clave: 'hitos', destino: `${base}/sgc#hitos` }),
     ]))
     expect(cierre.paraAprobar.filter((item) => item.codigo === 'F-PSEA-06')).toHaveLength(1)
     expect(cierre.paraAprobar.filter((item) => item.codigo === 'F-PSEA-13')).toHaveLength(1)
+  })
+
+  test('el resumen SGC usa solo cupos reclamados y sus fichas, igual que el checklist de cierre', async () => {
+    const t = nuevaPrueba()
+    const { rondaId, admin } = await sembrarRondaLista(t)
+    const resumen = async () => (await admin.query(api.sgc.index.listRondasSgcResumen, {})).find((ronda) => ronda._id === rondaId)!
+    const estados = async () => (await resumen()).checklist
+      .filter(({ codigo }) => codigo === 'F-PSEA-05' || codigo === 'F-PSEA-05A')
+      .map(({ estado }) => estado)
+    expect(await estados()).toEqual(['completo', 'completo'])
+    expect((await resumen()).checklist.find(({ codigo }) => codigo === 'F-PSEA-05A')?.vinculo).toBe('1/1 fichas')
+
+    const reclamadoId = await t.run(async (ctx) => {
+      const ficha = (await ctx.db.query('fichasRegistro').first())!
+      const participantes = await ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).collect()
+      const pendiente = participantes.find((p) => p.workosUserId.startsWith('pendiente:'))!
+      await ctx.db.patch(ficha._id, { rondaParticipanteId: pendiente._id })
+      return ficha.rondaParticipanteId
+    })
+    expect(await estados()).toEqual(['completo', 'pendiente'])
+    expect((await resumen()).checklist.find(({ codigo }) => codigo === 'F-PSEA-05A')?.vinculo).toBe('0/1 fichas')
+
+    await t.run((ctx) => ctx.db.patch(reclamadoId, { workosUserId: 'pendiente:lab' }))
+    expect(await estados()).toEqual(['pendiente', 'pendiente'])
+    for (const formato of ['F-PSEA-05', 'F-PSEA-05A'] as const) {
+      await admin.mutation(api.sgc.index.upsertJustificacion, { rondaId, formato, alcance: 'ronda', razon: 'Cupos sin reclamar justificados.' })
+    }
+    expect(await estados()).toEqual(['completo', 'completo'])
   })
 
   test('aprobar EVID-CIERRE no depende de su propia aprobación (sin dependencia circular)', async () => {
@@ -239,23 +316,34 @@ describe('cierre: aprobación vigente de EVID-CIERRE en todas las entradas', () 
     await expect(admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'EVID-CIERRE', aprobado: true })).rejects.toThrow(/No se puede aprobar el cierre/)
     await expect(admin.mutation(api.sgc.index.transitionRondaToCerrada, { rondaId })).rejects.toThrow(/No se puede cerrar/)
   })
+})
 
-  test('pasar a documentación pendiente usa la misma regla en el panel y en las mutaciones de ronda', async () => {
+describe('paso a documentación pendiente en todas las entradas', () => {
+  test.each(ENTRADAS)('$nombre: un pendiente documental permite avanzar e impide cerrar', async (entrada) => {
     const t = nuevaPrueba()
     await sembrarAgente(t)
-    const { rondaId } = await sembrarRondaLista(t, 'activa')
-    await t.run(async (ctx) => {
+    const { rondaId, admin } = await sembrarRondaLista(t, 'activa')
+    const planId = await t.run(async (ctx) => {
       const plan = await ctx.db.query('sgcPlanRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first()
+      const revision = await ctx.db.query('sgcRevisionDatos').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first()
       await ctx.db.patch(plan!._id, { estado: 'borrador' })
+      await ctx.db.patch(revision!._id, { estado: 'borrador' })
+      return plan!._id
     })
-    const admin = t.withIdentity(adminIdentity)
-    await expect(admin.mutation(api.rondas.index.transitionRondaEstado, { id: rondaId, nextState: 'documentacion_pendiente' })).rejects.toThrow(/documentación pendiente/)
-    await expect(t.mutation(api.agent.index.transitionRondaToDocumentacionPendiente, { apiKey: API_KEY, rondaId })).rejects.toThrow(/documentación pendiente/)
-    await t.run(async (ctx) => {
-      const plan = await ctx.db.query('sgcPlanRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first()
-      await ctx.db.patch(plan!._id, { estado: 'finalizado' })
-    })
-    await admin.mutation(api.sgc.index.transitionRondaToDocumentacionPendiente, { rondaId })
+    const { recursos } = await admin.query(api.sgc.index.getDriveTree, { rondaId })
+    const salidas = recursos.find((recurso) => recurso.codigo === 'EVID-SALIDAS')!
+    await admin.mutation(api.sgc.index.actualizarEstadoDriveRecurso, { recursoId: salidas._id, estado: 'creado', notas: null })
+
+    await expect(entrada.pasarADocumentacion(t, rondaId)).rejects.toThrow(/documentación pendiente.*F-PSEA-06/)
+    expect(await estadoRonda(t, rondaId)).toBe('activa')
+    await t.run((ctx) => ctx.db.patch(planId, { estado: 'finalizado' }))
+
+    const { cierre } = await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
+    expect(cierre.paraDocumentacionPendiente).toEqual([])
+    expect(cierre.avisosDocumentacionPendiente.map(({ codigo }) => codigo)).toEqual(['EVID-SALIDAS', 'F-PSEA-13', 'EVID-ENVIO'])
+    await entrada.pasarADocumentacion(t, rondaId)
+    expect(await estadoRonda(t, rondaId)).toBe('documentacion_pendiente')
+    await expect(entrada.cerrar(t, rondaId)).rejects.toThrow(/No se puede cerrar.*EVID-SALIDAS.*F-PSEA-13.*EVID-ENVIO.*EVID-CIERRE/)
     expect(await estadoRonda(t, rondaId)).toBe('documentacion_pendiente')
   })
 })

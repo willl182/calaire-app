@@ -46,6 +46,7 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
   const bloqueantesActuales = puedePasarADocumentacion
     ? avance.cierre.paraDocumentacionPendiente
     : puedeCerrar ? avance.cierre.paraCerrar : avance.cierre.paraAprobar
+  const avisos = puedePasarADocumentacion ? avance.cierre.avisosDocumentacionPendiente : []
   const criticos = avance.criticos
   const sinBloqueantesActuales = bloqueantesActuales.length === 0
   const motivoId = 'cierre-motivo'
@@ -95,7 +96,9 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
 
       {!sinBloqueantesActuales && (
         <div className="rounded-lg border-2 border-danger-border bg-danger-soft p-3">
-          <h3 className="text-sm font-semibold text-danger-strong">Bloqueantes: impiden el cierre</h3>
+          <h3 className="text-sm font-semibold text-danger-strong">
+            {puedePasarADocumentacion ? 'Requisitos para pasar a documentación pendiente' : 'Bloqueantes del cierre'}
+          </h3>
           <ul className="mt-2 grid gap-1 text-sm text-danger-strong">
             {bloqueantesActuales.map((bloqueante) => (
               <li key={bloqueante.clave} className="flex items-start gap-2">
@@ -106,6 +109,21 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
                   </Link>
                   <p className="text-xs">Responsable: {RESPONSABLE_LABELS[bloqueante.responsable]}</p>
                 </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {avisos.length > 0 && (
+        <div className="rounded-lg border border-warning-border bg-warning-soft/60 p-3">
+          <h3 className="text-xs font-semibold text-warning-strong">Avisos para el cierre final</h3>
+          <ul className="mt-1 grid gap-0.5 text-xs text-warning-strong">
+            {avisos.map(({ clave, codigo, destino, motivo }) => (
+              <li key={clave}>
+                <Link className="underline-offset-2 hover:underline" href={destino}>
+                  {codigo && `${codigo} · `}{etiquetaVisible(motivo)}
+                </Link>
               </li>
             ))}
           </ul>

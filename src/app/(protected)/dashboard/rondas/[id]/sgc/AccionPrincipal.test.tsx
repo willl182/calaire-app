@@ -57,6 +57,36 @@ describe('Acción principal del expediente', () => {
     expect(marcar.closest('form')?.querySelector('input[name="estado"]')?.getAttribute('value')).toBe('diligenciado')
   })
 
+  test('F-PSEA-20 guía la carga y la confirmación de uso sin pedir enlace', () => {
+    const rotulado = { ...props, item: { ...item, codigo: 'F-PSEA-20' }, recurso: { ...recurso, codigo: 'F-PSEA-20', webUrl: null } }
+    const { rerender } = render(<AccionPrincipal {...rotulado} />)
+    expect(screen.getByRole('link', { name: 'Cargar definitivo' }).getAttribute('href')).toBe('#explorador')
+
+    const conArchivo = { ...rotulado.recurso, definitivo: { archivoId: 'archivo' } }
+    rerender(<AccionPrincipal {...rotulado} item={{ ...rotulado.item, estado: 'en_proceso' }}
+      recurso={{ ...conArchivo, estado: 'creado' }} />)
+    expect(screen.getByRole('link', { name: 'Confirmar uso en ronda' }).getAttribute('href')).toBe('#explorador')
+
+    rerender(<AccionPrincipal {...rotulado} tienePlantillaDrive={false}
+      item={{ ...rotulado.item, estado: 'completo' }} recurso={{ ...conArchivo, estado: 'diligenciado', usadoEnRonda: true }} />)
+    expect(screen.getByText('Definitivo cargado')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Registrar enlace' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Publicar/ })).toBeNull()
+  })
+
+  test('un archivo definitivo permite diligenciar y publicar sin un editable', () => {
+    const conArchivo = { ...recurso, webUrl: null, definitivo: { storageId: 'archivo' } }
+    const { rerender } = render(<AccionPrincipal {...props} item={{ ...item, estado: 'en_proceso' }}
+      recurso={{ ...conArchivo, estado: 'creado' }} />)
+    expect(screen.getByRole('button', { name: 'Marcar diligenciado' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: /^Diligenciar/ })).toBeNull()
+
+    rerender(<AccionPrincipal {...props} item={{ ...item, estado: 'completo' }}
+      recurso={{ ...conArchivo, estado: 'diligenciado' }} />)
+    expect(screen.getByRole('button', { name: 'Publicar F-PSEA-01 a participantes' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Crear en Drive' })).toBeNull()
+  })
+
   test.each([true, false])('un definitivo enlazado es interno, con visibilidad guardada %s', (publicaParticipante) => {
     render(<AccionPrincipal {...props} item={{ ...item, estado: 'completo' }} recurso={{
       ...recurso, estado: 'diligenciado', webUrl: 'https://drive.google.com/editable',

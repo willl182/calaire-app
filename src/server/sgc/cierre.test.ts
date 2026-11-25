@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import {
   evaluateDriveCierreCalidad,
   normalizeCodigoDocumento,
@@ -125,18 +125,22 @@ test('no_aplica exige justificacion en notas', () => {
   assert.deepEqual(evaluateDriveCierreCalidad(conNota, ETAPAS).bloqueantes, [])
 })
 
-test('reemplazado exige enlace vigente y motivo', () => {
+test('reemplazado exige archivo o enlace vigente y motivo', () => {
   const incompleto = recursosCompletos().map((r) =>
     r.codigo === 'F-PSEA-01' ? { ...r, estado: 'reemplazado', notas: null } : r
   )
   assert.deepEqual(evaluateDriveCierreCalidad(incompleto, ETAPAS).bloqueantes, [
-    'F-PSEA-01 Calendario: reemplazado sin enlace vigente o motivo',
+    'F-PSEA-01 Calendario: reemplazado sin archivo o enlace vigente, o sin motivo',
   ])
 
   const completo = recursosCompletos().map((r) =>
     r.codigo === 'F-PSEA-01' ? { ...r, estado: 'reemplazado', notas: 'reemplazado por F-PSEA-99' } : r
   )
   assert.deepEqual(evaluateDriveCierreCalidad(completo, ETAPAS).bloqueantes, [])
+  const conArchivo = completo.map((r) => (
+    r.codigo === 'F-PSEA-01' ? { ...r, webUrl: null, definitivo: { archivoId: 'archivo' } } : r
+  ))
+  assert.deepEqual(evaluateDriveCierreCalidad(conArchivo, ETAPAS).bloqueantes, [])
 })
 
 test('editable diligenciado sin definitivo es advertencia, no bloqueante', () => {
@@ -210,4 +214,21 @@ test('Drive deja los registros nativos al avance, incluso sin enlace o recurso',
   assert.deepEqual(result.bloqueantes, [])
   assert.deepEqual(result.pendientesCriticos, [])
   assert.deepEqual(result.advertencias, [])
+})
+
+test('el diagnóstico distingue un archivo definitivo de un enlace y comprueba el uso de F-PSEA-20', () => {
+  const etapas: DriveCierreEtapaInput[] = [{
+    documentos: [
+      { codigo: 'F-PSEA-01', nombre: 'Calendario' },
+      { codigo: 'F-PSEA-20', nombre: 'Rotulado anónimo' },
+    ],
+  }]
+  const rotulado = { codigo: 'F-PSEA-20', webUrl: null, bloqueaCierre: false, critico: true, definitivo: { archivoId: 'archivo' } }
+  const evaluar = (usoConfirmado: boolean) => evaluateDriveCierreCalidad([
+    recurso({ codigo: 'F-PSEA-01', webUrl: null, estado: 'diligenciado', definitivo: { storageId: 'archivo' } }),
+    recurso({ ...rotulado, estado: usoConfirmado ? 'diligenciado' : 'creado', usadoEnRonda: usoConfirmado }),
+  ], etapas)
+  assert.deepEqual(evaluar(true).bloqueantes, [])
+  assert.deepEqual(evaluar(true).pendientesCriticos, [])
+  assert.match(evaluar(false).pendientesCriticos[0], /F-PSEA-20.*Falta confirmar/)
 })

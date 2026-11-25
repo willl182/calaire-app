@@ -93,7 +93,10 @@ describe('sincronizacion del expediente (B1.3)', () => {
     expect(sinFecha.cierre.paraAprobar).toEqual(expect.arrayContaining([
       expect.objectContaining({ codigo: 'F-PSEA-05', motivo: 'Faltan datos: fecha de INICIO_RONDA.' }),
     ]))
-
+    await expect(admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'F-PSEA-05', aprobado: false }))
+      .resolves.toEqual({ aprobado: false })
+    const { recursos } = await admin.query(api.sgc.index.getDriveTree, { rondaId })
+    expect(recursos.find((r) => r.codigo === 'F-PSEA-05')?.aprobadoAt).toBeNull()
 
     await expect(
       admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'EVID-CIERRE', aprobado: true })

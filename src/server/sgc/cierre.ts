@@ -1,6 +1,5 @@
-// Logica pura del cierre documental SGC (sin dependencias de Convex) para poder
-// testearla directamente. `convex/sgc/shared.ts` re-exporta estos helpers y los
-// combina con la lectura de `ctx.db` en `collectDriveCierreCalidad`.
+import { tieneArchivoRef } from '../../../convex/_lib/archivoRef'
+import { evaluarRotulado } from '../../../convex/_lib/sgc/expediente'
 
 export function normalizeCodigoDocumento(codigo: string) {
   return codigo.trim().toUpperCase()
@@ -12,6 +11,7 @@ export type DriveCierreRecursoInput = {
   webUrl?: string | null
   notas?: string | null
   definitivo?: { webUrl?: string | null; storageId?: string | null; archivoId?: string | null } | null
+  usadoEnRonda?: boolean | null
   critico?: boolean | null
   bloqueaCierre?: boolean | null
 }
@@ -36,9 +36,9 @@ export type DriveCierreCalidad = {
 }
 
 /**
- * Evalua el expediente Drive contra el catalogo de etapas y devuelve bloqueantes
- * y advertencias de cierre. Sin expediente inicializado emite un unico bloqueante
- * accionable en vez de uno por documento del catalogo (fix Fase 7 F1).
+ * Alimenta el diagnóstico del explorador (pendientes críticos y advertencias).
+ * La decisión de cierre se toma en `evaluarTransicionesDocumentales`, que combina
+ * el avance del expediente y el checklist operativo.
  */
 export function evaluateDriveCierreCalidad(
   documentos: readonly DriveCierreRecursoInput[],
@@ -81,9 +81,7 @@ export function evaluateDriveCierreCalidad(
         continue
       }
 
-      const tieneEditable = Boolean(recurso.webUrl?.trim())
       const tieneJustificacion = Boolean(recurso.notas?.trim())
-      const tieneDefinitivo = Boolean(recurso.definitivo?.webUrl?.trim() || recurso.definitivo?.storageId || recurso.definitivo?.archivoId)
 
       if (recurso.estado === 'retirado') {
         reportarPendiente(`${label}: recurso retirado`, recurso)
@@ -95,14 +93,24 @@ export function evaluateDriveCierreCalidad(
         continue
       }
 
+      if (codigo === 'F-PSEA-20') {
+        const rotulado = evaluarRotulado(recurso)
+        if (rotulado.estado !== 'completo') reportarPendiente(`${label}: ${rotulado.motivo}`, recurso)
+        continue
+      }
+
+      const archivoSubido = tieneArchivoRef(recurso.definitivo?.storageId, recurso.definitivo?.archivoId)
+      const tieneDocumento = archivoSubido || Boolean(recurso.webUrl?.trim())
+      const tieneDefinitivo = archivoSubido || Boolean(recurso.definitivo?.webUrl?.trim())
+
       if (recurso.estado === 'reemplazado') {
-        if (!tieneEditable || !tieneJustificacion) {
-          reportarPendiente(`${label}: reemplazado sin enlace vigente o motivo`, recurso)
+        if (!tieneDocumento || !tieneJustificacion) {
+          reportarPendiente(`${label}: reemplazado sin archivo o enlace vigente, o sin motivo`, recurso)
         }
         continue
       }
 
-      if (!tieneEditable) {
+      if (!tieneDocumento) {
         reportarPendiente(`${label}: falta enlace editable`, recurso)
         continue
       }

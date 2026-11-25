@@ -37,6 +37,8 @@ const PALABRAS: Record<string, string> = {
   periodo: 'período',
   publica: 'pública',
   publico: 'público',
+  replica: 'réplica',
+  replicas: 'réplicas',
   sintesis: 'síntesis',
   tecnica: 'técnica',
   tecnico: 'técnico',

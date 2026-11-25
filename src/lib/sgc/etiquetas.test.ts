@@ -9,6 +9,7 @@ describe('etiquetaVisible', () => {
     expect(etiquetaVisible('Ficha basica de ronda')).toBe('Ficha básica de ronda')
     expect(etiquetaVisible('Preparacion y control del item')).toBe('Preparación y control del ítem')
     expect(etiquetaVisible('Revision tecnica')).toBe('Revisión técnica')
+    expect(etiquetaVisible('Replica y codigos de replicas')).toBe('Réplica y códigos de réplicas')
   })
 
   it('no toca códigos, plurales ni palabras ya acentuadas', () => {

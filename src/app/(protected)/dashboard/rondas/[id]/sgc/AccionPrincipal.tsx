@@ -35,8 +35,6 @@ const PAGINAS_PROPIAS: Record<string, string> = {
   'F-PSEA-21': 'Gestionar instrumentos',
   'F-PSEA-03': 'Ver participantes',
 }
-const NO_PUBLICABLES = new Set(['F-PSEA-20', 'F-PSEA-21'])
-
 const cls = 'btn-primary px-3 py-1 text-xs'
 const clsSec = 'btn-outline px-3 py-1 text-xs'
 
@@ -98,8 +96,16 @@ export function AccionPrincipal({ item, recurso, rondaId, rondaCodigo, rondaNomb
     return <>{csv}{detalleHref && <Link className={cls} href={detalleHref}>Gestionar recurso</Link>}</>
   }
 
+  const archivoSubido = definitivoEsArchivoSubido(recurso.definitivo)
+  if (item.codigo === 'F-PSEA-20') {
+    if (archivoSubido && recurso.usadoEnRonda) return <span className="text-xs text-muted">Definitivo cargado</span>
+    return detalleHref && (
+      <Link className={cls} href={detalleHref}>{archivoSubido ? 'Confirmar uso en ronda' : 'Cargar definitivo'}</Link>
+    )
+  }
+
   const editable = recurso.webUrl?.trim()
-  if (!editable && (recurso.estado === 'pendiente' || recurso.estado === 'creado' || recurso.estado === 'diligenciado')) {
+  if (!editable && !archivoSubido && (recurso.estado === 'pendiente' || recurso.estado === 'creado' || recurso.estado === 'diligenciado')) {
     return (
       <div className="flex flex-wrap items-center gap-2">
         {csv}
@@ -116,13 +122,15 @@ export function AccionPrincipal({ item, recurso, rondaId, rondaCodigo, rondaNomb
     )
   }
 
-  if (editable && item.estado === 'en_proceso' && item.codigo !== 'F-PSEA-20') {
+  if (item.estado === 'en_proceso' && (editable || archivoSubido)) {
     return (
       <div className="flex flex-wrap gap-2">
         {csv}
-        <a className={cls} href={editable} target="_blank" rel="noreferrer" aria-label={`Diligenciar ${item.codigo} en Google Drive (abre en otra pestaña)`}>
-          Diligenciar
-        </a>
+        {editable && (
+          <a className={cls} href={editable} target="_blank" rel="noreferrer" aria-label={`Diligenciar ${item.codigo} en Google Drive (abre en otra pestaña)`}>
+            Diligenciar
+          </a>
+        )}
         <form action={cambiarEstadoDriveAction}>
           <input type="hidden" name="ronda_id" value={rondaId} />
           <input type="hidden" name="recurso_id" value={recurso._id} />
@@ -133,10 +141,8 @@ export function AccionPrincipal({ item, recurso, rondaId, rondaCodigo, rondaNomb
     )
   }
 
-  const archivoSubido = definitivoEsArchivoSubido(recurso.definitivo)
-  const admitePublicacion = !NO_PUBLICABLES.has(item.codigo)
-  const publicado = admitePublicacion && esRecursoVisibleParaParticipante(recurso)
-  const puedePublicar = admitePublicacion && !publicado &&
+  const publicado = esRecursoVisibleParaParticipante(recurso)
+  const puedePublicar = !publicado &&
     esRecursoVisibleParaParticipante({ ...recurso, publicaParticipante: true })
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -150,7 +156,6 @@ export function AccionPrincipal({ item, recurso, rondaId, rondaCodigo, rondaNomb
           <SubmitButton className={clsSec} aria-label={`Publicar ${item.codigo} a participantes`}>Publicar</SubmitButton>
         </form>
       )}
-      {archivoSubido && !admitePublicacion && <span className="text-xs text-muted">Definitivo cargado</span>}
       {!archivoSubido && recurso.definitivo && <span className="text-xs text-muted">Enlace definitivo interno</span>}
       {!archivoSubido && detalleHref && <Link className={cls} href={detalleHref}>Cargar definitivo</Link>}
     </div>

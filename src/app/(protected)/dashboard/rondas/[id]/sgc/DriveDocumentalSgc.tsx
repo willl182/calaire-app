@@ -10,6 +10,7 @@ import type { FileTone } from '@/components/ui/drive/DriveIcons'
 import { estadoBadgeTone } from '@/components/ui/drive/estadoTone'
 import type { EstadoDriveRonda, SgcAvanceItem, SgcDriveRecurso, SgcDriveTree, SgcPanel } from '@/server/sgc'
 import { SGC_RONDA_ETAPAS } from '@/server/sgc/catalog'
+import { definitivoEsArchivoSubido, esRecursoVisibleParaParticipante } from '@/server/sgc/drive-visibility'
 import F20Control from './F20Control'
 import { nombrarUsuarios, notaVisible } from './notas'
 import { SgcRegistroDiligenciable } from './SgcRegistroDiligenciable'
@@ -147,6 +148,8 @@ function FormSection({ title, children }: { title: string; children: ReactNode }
 }
 
 function RecursoForms({ recurso, rondaId }: { recurso: SgcDriveRecurso; rondaId: string }) {
+  const publicado = esRecursoVisibleParaParticipante(recurso)
+  const faltaArchivo = !definitivoEsArchivoSubido(recurso.definitivo)
   return (
     <div className="grid gap-2">
       {recurso.codigo === 'F-PSEA-20' && <F20Control rondaId={rondaId} recurso={recurso} />}
@@ -254,12 +257,11 @@ function RecursoForms({ recurso, rondaId }: { recurso: SgcDriveRecurso; rondaId:
             <div>
               <div className="text-xs font-semibold text-[var(--foreground)]">Visible para participantes</div>
               <div className="text-xs text-[var(--foreground-muted)]">
-                {recurso.publicaParticipante ? 'Publicado explícitamente' : 'Interno por defecto'}
+                {publicado ? 'Publicado explícitamente' : 'Interno'}
               </div>
-              {recurso.publicaParticipante && (
+              {faltaArchivo && (
                 <div className="mt-1 text-xs text-[var(--foreground-muted)]">
-                  El participante solo ve el archivo que usted cargue como documento definitivo en la
-                  app; no recibe enlaces de Drive. Sin archivo cargado, este documento no le aparece.
+                  Cargue un archivo definitivo para compartir el documento. Los enlaces de Drive son internos.
                 </div>
               )}
               {recurso.evidenciaSerieId && (
@@ -269,7 +271,9 @@ function RecursoForms({ recurso, rondaId }: { recurso: SgcDriveRecurso; rondaId:
               )}
             </div>
             <SubmitButton className="btn-outline px-3 text-xs">
-              {recurso.publicaParticipante ? 'Despublicar' : 'Publicar'}
+              {recurso.publicaParticipante
+                ? publicado ? 'Despublicar' : 'Quitar marca de publicación'
+                : esRecursoVisibleParaParticipante({ ...recurso, publicaParticipante: true }) ? 'Publicar' : 'Marcar para publicar'}
             </SubmitButton>
           </form>
         </FormSection>
@@ -453,7 +457,7 @@ export function DriveDocumentalSgc({ drive, panel, avanceItems, estadoDrive, nom
                             <span>{tipoLabel(recurso.tipo)}</span>
                             {recurso.webUrl && <DocMetaDot label="Enlace editable disponible" tone="sky" />}
                             {recurso.definitivo && <DocMetaDot label="Versión definitiva disponible" tone="emerald" />}
-                            {recurso.publicaParticipante && <DocMetaDot label="Público para participantes" tone="violet" />}
+                            {esRecursoVisibleParaParticipante(recurso) && <DocMetaDot label="Público para participantes" tone="violet" />}
                             {recurso.critico && <DocMetaDot label="Crítico" tone="rose" />}
                           </>
                         }

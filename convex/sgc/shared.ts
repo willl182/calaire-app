@@ -2,6 +2,7 @@ import { v, type ObjectType, type PropertyValidators } from 'convex/values'
 import { type MutationCtx, type QueryCtx } from '../_generated/server'
 import type { Id } from '../_generated/dataModel'
 import { getSgcRondaDocumento, SGC_RONDA_ETAPAS } from '../_lib/sgc/catalog'
+import { cumplimientoCuposReclamados } from '../_lib/sgc/checklist'
 import { destinoDocumento, enriquecerRecursoConCatalogo, tieneEvaluacionNativa, type PendienteCierre } from '../_lib/sgc/expediente'
 import { evaluateDriveCierreCalidad, normalizeCodigoDocumento } from '../../src/server/sgc/cierre'
 
@@ -428,23 +429,20 @@ type Coverage = Awaited<ReturnType<typeof collectCoverage>>
 
 export function collectChecklistPendientes(coverage: Coverage, rondaId: string) {
   const pendientes: Array<PendienteCierre & { paraDocumentacionPendiente: boolean }> = []
-  const agregar = (clave: string, codigo: string | null, motivo: string, paraDocumentacionPendiente = false) => {
+  const agregar = (clave: string, codigo: string | null, motivo: string, paraDocumentacionPendiente = false, destino?: string) => {
     pendientes.push({
       clave,
       codigo,
       motivo,
       responsable: (codigo && getSgcRondaDocumento(codigo)?.responsable) || 'coordinador',
-      destino: codigo ? destinoDocumento(rondaId, codigo) : `/dashboard/rondas/${rondaId}/sgc#hitos`,
+      destino: destino ?? (codigo ? destinoDocumento(rondaId, codigo) : `/dashboard/rondas/${rondaId}/sgc#hitos`),
       paraDocumentacionPendiente,
     })
   }
 
   const planOk = coverage.planFinalizado && coverage.snapshotsPlan > 0
   const revisionOk = coverage.revisionFinalizada && coverage.snapshotsRevision > 0
-  const f05Ok = coverage.participantesReclamados > 0 || hasJustificacion(coverage, 'F-PSEA-05')
-  const f05aOk =
-    (coverage.participantesReclamados > 0 && coverage.fichasEnviadasReclamados >= coverage.participantesReclamados) ||
-    hasJustificacion(coverage, 'F-PSEA-05A')
+  const { f05Ok, f05aOk } = cumplimientoCuposReclamados(coverage)
   const f07Ok =
     coverage.participantesEsperados > 0 &&
     coverage.codigosDuplicados.length === 0 &&
@@ -455,9 +453,10 @@ export function collectChecklistPendientes(coverage: Coverage, rondaId: string) 
     hasJustificacion(coverage, 'F-PSEA-12')
 
   if (!planOk) agregar('plan_finalizado', 'F-PSEA-06', 'Finalice el plan de ronda y genere su copia de control.', true)
-  if (!f05Ok) agregar('cupos_reclamados', 'F-PSEA-05', 'Debe haber al menos un cupo reclamado o una justificación F-PSEA-05.', true)
+  const participantes = `/dashboard/rondas/${rondaId}/participantes`
+  if (!f05Ok) agregar('cupos_reclamados', 'F-PSEA-05', 'Debe haber al menos un cupo reclamado o una justificación F-PSEA-05.', true, participantes)
   if (!f05aOk) agregar('fichas_enviadas', 'F-PSEA-05A', 'Complete las fichas de los cupos reclamados o registre una justificación F-PSEA-05A.', true)
-  if (!f07Ok) agregar('codigos_definitivos', 'F-PSEA-07', 'Verifique que los códigos sean únicos y definitivos.', true)
+  if (!f07Ok) agregar('codigos_definitivos', 'F-PSEA-07', 'Verifique que los códigos sean únicos y definitivos.', true, participantes)
   for (const formato of FORMATOS_ARCHIVO) {
     if (formato === 'F-PSEA-14' || coverage.evidenciasVigentes[formato]) continue
     agregar(`evidencia_${formato}`, formato, 'Cargue una evidencia vigente.')

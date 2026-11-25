@@ -11,6 +11,7 @@ import {
   type SgcResponsable,
   type SgcRondaEtapa,
 } from './catalog'
+import { tieneArchivoRef } from '../archivoRef'
 
 export type SgcPoliticaDocumento = {
   enCatalogo: boolean
@@ -189,6 +190,8 @@ export type RecursoAvanceInput = {
   estado: string
   notas?: string | null
   webUrl?: string | null
+  definitivo?: { webUrl?: string | null; storageId?: string | null; archivoId?: string | null } | null
+  usadoEnRonda?: boolean | null
   aplica?: boolean | null
   aprobadoAt?: number | null
 }
@@ -279,6 +282,15 @@ export function destinoDocumento(rondaId: string, codigo: string) {
 
 type Evaluacion = { estado: SgcAvanceEstado; subestado?: string | null; motivo: string }
 
+export function evaluarRotulado(recurso: Pick<RecursoAvanceInput, 'definitivo' | 'usadoEnRonda'>): Evaluacion {
+  if (!tieneArchivoRef(recurso.definitivo?.storageId, recurso.definitivo?.archivoId)) {
+    return { estado: 'pendiente', motivo: 'Cargue el archivo definitivo de rotulado.' }
+  }
+  return recurso.usadoEnRonda
+    ? { estado: 'completo', motivo: 'Uso confirmado en la ronda.' }
+    : { estado: 'en_proceso', motivo: 'Archivo cargado. Falta confirmar su uso en la ronda.' }
+}
+
 function evaluarDocumento(
   codigo: string,
   recurso: RecursoAvanceInput | undefined,
@@ -342,7 +354,7 @@ function evaluarDocumento(
       if (!recurso?.aprobadoAt) return { estado: 'pendiente', motivo: 'Checklist completo. Falta la aprobación del coordinador.' }
       return { estado: 'completo', motivo: 'Cierre aprobado por el coordinador.' }
     }
-    default:
+    default: {
       if (!recurso) return { estado: 'pendiente', motivo: 'Recurso faltante. Actualice el expediente.' }
       if (recurso.estado === 'retirado') return { estado: 'pendiente', motivo: 'Recurso retirado.' }
       if (recurso.estado === 'no_aplica') {
@@ -350,14 +362,21 @@ function evaluarDocumento(
           ? { estado: 'no_aplica', motivo: recurso.notas.trim() }
           : { estado: 'pendiente', motivo: 'Falta justificar por qué el documento no aplica.' }
       }
+      if (codigo === 'F-PSEA-20') return evaluarRotulado(recurso)
+      const archivoSubido = tieneArchivoRef(recurso.definitivo?.storageId, recurso.definitivo?.archivoId)
+      const tieneDocumento = archivoSubido || Boolean(recurso.webUrl?.trim())
       if (recurso.estado === 'reemplazado') {
-        return recurso.webUrl?.trim() && recurso.notas?.trim()
-          ? { estado: 'completo', motivo: 'Documento reemplazado con enlace vigente y motivo.' }
-          : { estado: 'pendiente', motivo: 'Falta el enlace vigente o el motivo del reemplazo.' }
+        return tieneDocumento && recurso.notas?.trim()
+          ? { estado: 'completo', motivo: 'Documento reemplazado con respaldo vigente y motivo.' }
+          : { estado: 'pendiente', motivo: 'Falta el archivo o enlace vigente, o el motivo del reemplazo.' }
       }
-      if (!recurso.webUrl?.trim()) return { estado: 'pendiente', motivo: 'Falta el enlace editable.' }
+      if (!tieneDocumento) return { estado: 'pendiente', motivo: 'Falta el enlace editable.' }
       if (recurso.estado === 'diligenciado') return { estado: 'completo', motivo: 'Documento diligenciado.' }
-      return { estado: 'en_proceso', motivo: 'Enlace disponible. Falta marcar el documento como diligenciado.' }
+      return {
+        estado: 'en_proceso',
+        motivo: `${archivoSubido ? 'Archivo cargado' : 'Enlace disponible'}. Falta marcar el documento como diligenciado.`,
+      }
+    }
   }
 }
 
@@ -491,7 +510,7 @@ export function calcularPasosPrevios(rondaId: string, input: PasosPreviosInput):
     },
     {
       key: 'configuracion_pt',
-      nombre: 'Configuracion PT (niveles por gas)',
+      nombre: 'Configuración PT (niveles por gas)',
       completo: ptOk,
       motivo: ptOk
         ? 'Niveles PT cuadran con la ronda.'
@@ -503,13 +522,13 @@ export function calcularPasosPrevios(rondaId: string, input: PasosPreviosInput):
     },
     {
       key: 'codigos_replica',
-      nombre: 'Codigos de participante y de replica',
+      nombre: 'Códigos de participante y de réplica',
       completo: codigosOk,
       motivo: codigosOk
-        ? 'Todos los cupos tienen codigo y replica.'
+        ? 'Todos los cupos tienen código y réplica.'
         : input.participantes === 0
         ? 'Registre los cupos (participantes y referencia).'
-        : `Cupos sin codigo: ${input.participantesSinCodigo}; sin replica: ${input.participantesSinCodigoReplica}.`,
+        : `Cupos sin código: ${input.participantesSinCodigo}, sin réplica: ${input.participantesSinCodigoReplica}.`,
       destino: `${base}/participantes`,
       responsable: 'automatico',
     },

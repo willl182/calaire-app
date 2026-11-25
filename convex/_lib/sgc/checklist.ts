@@ -13,7 +13,7 @@ export type SgcCoverageInput = {
   snapshotsRevision: number
   participantesEsperados: number
   participantesReclamados: number
-  fichasEnviadas: number
+  fichasEnviadasReclamados: number
   codigosDuplicados: string[]
   codigosProvisionales: string[]
   enviosFinales: number
@@ -62,7 +62,21 @@ export function agruparChecklistPorFase(items: SgcChecklistItem[]) {
   )
 }
 
+/** F-PSEA-05 y F-PSEA-05A comparten el criterio de la decisión 19 en el resumen y el cierre. */
+export function cumplimientoCuposReclamados(input: Pick<
+  SgcCoverageInput,
+  'participantesReclamados' | 'fichasEnviadasReclamados' | 'justificacionesVigentes'
+>) {
+  const hayCuposReclamados = input.participantesReclamados > 0
+  return {
+    f05Ok: hayCuposReclamados || Boolean(input.justificacionesVigentes['F-PSEA-05']?.razon.trim()),
+    f05aOk: (hayCuposReclamados && input.fichasEnviadasReclamados >= input.participantesReclamados) ||
+      Boolean(input.justificacionesVigentes['F-PSEA-05A']?.razon.trim()),
+  }
+}
+
 export function calcularChecklistSgc(input: SgcCoverageInput): SgcChecklistItem[] {
+  const { f05Ok, f05aOk } = cumplimientoCuposReclamados(input)
   return SGC_FORMATOS_FASE_1.map((formato) => {
     let estado: SgcItemEstado = 'pendiente'
     let observaciones = formato.descripcion
@@ -79,30 +93,24 @@ export function calcularChecklistSgc(input: SgcCoverageInput): SgcChecklistItem[
         ? `Plan finalizado con ${input.snapshotsPlan} snapshot(s).`
         : 'Plan pendiente de finalizar o sin snapshot.'
     } else if (formato.codigo === 'F-PSEA-05') {
-      const completo =
-        input.participantesEsperados > 0 &&
-        input.participantesReclamados >= input.participantesEsperados
-      estado = completo || justificacion ? 'completo' : 'pendiente'
-      vinculo = `${input.participantesReclamados}/${input.participantesEsperados} participantes`
-      observaciones = justificacion
+      estado = f05Ok ? 'completo' : 'pendiente'
+      vinculo = `${input.participantesReclamados}/${input.participantesEsperados} cupos reclamados`
+      observaciones = justificacion?.razon.trim()
         ? `Justificado: ${justificacion.razon}`
-        : completo
-        ? 'Todos los cupos esperados estan reclamados.'
-        : 'Hay cupos sin reclamar o sin justificacion.'
-      if (justificacion) {
+        : f05Ok
+        ? 'Hay al menos un cupo reclamado.'
+        : 'Debe haber al menos un cupo reclamado o una justificación F-PSEA-05.'
+      if (justificacion?.razon.trim()) {
         responsable = justificacion.updatedBy
         ultimaActualizacion = new Date(justificacion.updatedAt).toISOString()
       }
     } else if (formato.codigo === 'F-PSEA-05A') {
-      const completo =
-        input.participantesEsperados > 0 &&
-        input.fichasEnviadas >= input.participantesEsperados
-      estado = completo || justificacion ? 'completo' : 'pendiente'
-      vinculo = `${input.fichasEnviadas}/${input.participantesEsperados} fichas`
-      observaciones = justificacion
+      estado = f05aOk ? 'completo' : 'pendiente'
+      vinculo = `${input.fichasEnviadasReclamados}/${input.participantesReclamados} fichas`
+      observaciones = justificacion?.razon.trim()
         ? `Justificado: ${justificacion.razon}`
-        : completo ? 'Fichas enviadas.' : 'Hay fichas pendientes de envio.'
-      if (justificacion) {
+        : f05aOk ? 'Fichas de los cupos reclamados enviadas.' : 'Complete las fichas de los cupos reclamados o registre una justificación F-PSEA-05A.'
+      if (justificacion?.razon.trim()) {
         responsable = justificacion.updatedBy
         ultimaActualizacion = new Date(justificacion.updatedAt).toISOString()
       }
