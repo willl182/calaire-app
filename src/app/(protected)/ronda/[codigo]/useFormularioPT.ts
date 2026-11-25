@@ -6,12 +6,12 @@
 import { useEffect, useRef, useState } from 'react'
 // Solo tipos del barril: en el cliente no puede cargarse `@/server/rondas` (incluye módulos server-only).
 import type { EnvioPT, Ronda, RondaPTItem, RondaPTSampleGroup } from '@/server/rondas'
-import { CONTAMINANTES } from '@/server/rondas/constants'
+import { CONTAMINANTES } from '@/lib/rondas/constants'
 import {
   buildReferenciaImportPreview,
   parseReferenciaCsv,
   type ReferenciaImportPreview,
-} from '@/server/rondas/referencia-csv'
+} from '@/lib/rondas/referencia-csv'
 import {
   adminEnviarInformeFinalAction,
   adminGuardarEnvioAction,
