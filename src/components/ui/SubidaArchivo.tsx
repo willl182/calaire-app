@@ -17,6 +17,8 @@ type Props = {
   ariaDescribedBy?: string
   /** Nombre accesible del selector cuando no hay texto visible que lo describa. */
   ariaLabel?: string
+  /** Id del `<input type="file">` (para enfocarlo desde fuera). */
+  inputId?: string
 }
 
 type Estado =
@@ -26,8 +28,9 @@ type Estado =
   | { tipo: 'error'; mensaje: string }
 
 /** Selector + subida por trozos con progreso accesible. El navegador solo habla con `/api/archivos`. */
-export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', accept, tamanoMaximo = TAMANO_MAXIMO_POR_DEFECTO, disabled, className, ariaDescribedBy, ariaLabel }: Props) {
-  const id = useId()
+export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', accept, tamanoMaximo = TAMANO_MAXIMO_POR_DEFECTO, disabled, className, ariaDescribedBy, ariaLabel, inputId }: Props) {
+  const autoId = useId()
+  const id = inputId ?? autoId
   const inputRef = useRef<HTMLInputElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const [estado, setEstado] = useState<Estado>({ tipo: 'inactivo' })

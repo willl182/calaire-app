@@ -424,6 +424,18 @@ export async function servirAcceso(
   return new Response(upstream.body, { status: upstream.status === 206 ? 206 : 200, headers })
 }
 
+/**
+ * F4 (punto 2): metadatos confiables de un archivo recién subido por el usuario actual
+ * (los registra Convex, no el formulario). Nunca devuelve ids de Drive ni URLs.
+ */
+export async function infoArchivoSubido(id: string): Promise<{ archivoId: string; nombre: string; mimeType: string; tamano: number }> {
+  if (!/^[a-z0-9]{10,64}$/i.test(id)) throw new ArchivoError(400, 'Suba el archivo antes de continuar.')
+  const token = await tokenUsuario()
+  const { acceso } = await accesoConCache(id, token)
+  if (!acceso) throw new ArchivoError(404, 'El archivo subido no está disponible. Súbalo de nuevo.')
+  return { archivoId: id, nombre: acceso.nombre, mimeType: acceso.mimeType, tamano: acceso.tamano }
+}
+
 /** Variante para server actions: nunca lanza; devuelve `{ error }` con mensaje en español. */
 export async function iniciarSubidaSegura(args: IniciarSubidaArgs): Promise<{ uploadId: string; tamanoTrozo: number } | { error: string }> {
   try {

@@ -4,7 +4,8 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { rutaDeRonda } from '@/server/archivos-rutas'
-import { subirArchivoServidor } from '@/server/files'
+import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
+import { TIPOS_PERMITIDOS_POR_DEFECTO } from '@/lib/archivos'
 import {
   getSgcDownloadUrl,
   guardarJustificacionSgc,
@@ -20,22 +21,14 @@ export async function subirEvidenciaAction(formData: FormData) {
   const formatoFocus = parseText(formData, 'formato_focus')
   try {
     const serieId = parseText(formData, 'serie_id')
-    const file = formData.get('archivo')
-    if (!(file instanceof File) || file.size === 0) throw new Error('Seleccione un archivo.')
-    // F2: el binario va a Drive (servicio común); Convex guarda metadatos y permisos.
-    const archivo = await subirArchivoServidor({
-      nombre: file.name,
-      mimeType: file.type,
-      contenido: file,
-      tamanoMaximo: 10 * 1024 * 1024,
-      destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'Evidencias') },
-    })
+    // F4 (punto 2): subido por trozos con `iniciarSubidaEvidenciaAction`; metadatos de Convex.
+    const archivo = await infoArchivoSubido(parseText(formData, 'archivo_id'))
     await registrarEvidenciaVersion({
       serieId,
       archivoId: archivo.archivoId,
-      fileName: file.name,
-      contentType: file.type,
-      size: file.size,
+      fileName: archivo.nombre,
+      contentType: archivo.mimeType,
+      size: archivo.tamano,
       hash: null,
     })
     revalidatePath(pageUrl(rondaId))
@@ -43,6 +36,17 @@ export async function subirEvidenciaAction(formData: FormData) {
   } catch (error) {
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la evidencia.', formatoFocus)
   }
+}
+
+/** F4 (punto 2): prepara la subida por trozos de una evidencia (interna, máx. 10 MB). */
+export async function iniciarSubidaEvidenciaAction(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
+  await requireAdmin()
+  return iniciarSubidaSegura({
+    ...meta,
+    tiposPermitidos: TIPOS_PERMITIDOS_POR_DEFECTO,
+    tamanoMaximo: 10 * 1024 * 1024,
+    destino: { visibilidad: 'interna', rondaId, entidadTipo: 'sgcEvidenciaVersiones', ruta: await rutaDeRonda(rondaId, 'SGC', 'Evidencias') },
+  })
 }
 
 export async function retirarEvidenciaAction(formData: FormData) {

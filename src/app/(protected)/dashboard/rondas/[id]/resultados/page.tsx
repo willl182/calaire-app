@@ -10,7 +10,8 @@ import {
   listResultadosPTRonda,
   type ResultadoParticipantePT,
 } from '@/server/rondas'
-import { importPtScoresAction, publishPtResultsAction, uploadPtReportAction } from './actions'
+import { importPtScoresAction, iniciarSubidaInformePtAction, publishPtResultsAction, uploadPtReportAction } from './actions'
+import { CampoArchivo } from '@/components/ui/CampoArchivo'
 import { RondaContextNav } from '../RondaContextNav'
 import { RondaPageHeader } from '../RondaPageHeader'
 import { getNombresUsuarios } from '../sgc/textos'
@@ -288,8 +289,13 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
             </form>
             <form action={uploadPtReportAction} className="rounded-xl border border-[var(--border-soft)] p-4">
               <input type="hidden" name="ronda_id" value={rondaId} />
-              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-informe-pdf">2. Informe general PDF</label>
-              <FileInput id="pt-informe-pdf" required name="informe" accept="application/pdf" />
+              <CampoArchivo
+                descripcion="2. Informe general PDF (máximo 20 MB)"
+                etiqueta="Elegir PDF"
+                accept="application/pdf,.pdf"
+                tamanoMaximo={20 * 1024 * 1024}
+                iniciar={iniciarSubidaInformePtAction.bind(null, rondaId)}
+              />
               <SubmitButton className="btn-outline mt-4" pendingLabel="Subiendo…">Subir informe</SubmitButton>
               {evaluacion?.informeNombreArchivo && <p className="mt-2 text-xs text-success-strong">Actual: {evaluacion.informeNombreArchivo}</p>}
             </form>

@@ -3,7 +3,9 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { isAdmin, requireAuth } from '@/server/auth'
-import { importPtScoreDraft, previewPtScoreImport, publishPtResults, uploadPtGeneralReport } from '@/server/rondas'
+import { importPtScoreDraft, previewPtScoreImport, publishPtResults, registrarPtGeneralReport } from '@/server/rondas'
+import { rutaDeRonda } from '@/server/archivos-rutas'
+import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
 import { parsePtScoresCsv } from '@/server/rondas/pt-scores-csv'
 
 async function admin() { const auth = await requireAuth(); if (!isAdmin(auth)) redirect('/denied?reason=role') }
@@ -33,16 +35,27 @@ export async function uploadPtReportAction(formData: FormData) {
   await admin()
   const rondaId = String(formData.get('ronda_id') ?? '')
   try {
-    const file = formData.get('informe')
-    if (!(file instanceof File) || file.size === 0) throw new Error('Seleccione el informe PDF.')
-    if (file.type !== 'application/pdf') throw new Error('El informe debe ser PDF.')
-    await uploadPtGeneralReport(rondaId, file)
+    // F4 (punto 2): subido por trozos con `iniciarSubidaInformePtAction`; metadatos de Convex.
+    const archivo = await infoArchivoSubido(String(formData.get('archivo_id') ?? ''))
+    if (archivo.mimeType !== 'application/pdf') throw new Error('El informe debe ser PDF.')
+    await registrarPtGeneralReport(rondaId, archivo)
     revalidatePath(`/dashboard/rondas/${rondaId}/resultados`)
     redirect(url(rondaId, 'success', 'Informe general registrado.'))
   } catch (error) {
     if (error && typeof error === 'object' && 'digest' in error) throw error
     redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo subir el informe.'))
   }
+}
+
+/** F4 (punto 2): prepara la subida por trozos del informe general (PDF interno hasta publicar, máx. 20 MB). */
+export async function iniciarSubidaInformePtAction(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
+  await admin()
+  return iniciarSubidaSegura({
+    ...meta,
+    tiposPermitidos: ['application/pdf'],
+    tamanoMaximo: 20 * 1024 * 1024,
+    destino: { visibilidad: 'interna', rondaId, entidadTipo: 'ptEvaluaciones', ruta: await rutaDeRonda(rondaId, 'Resultados PT') },
+  })
 }
 
 export async function publishPtResultsAction(formData: FormData) {

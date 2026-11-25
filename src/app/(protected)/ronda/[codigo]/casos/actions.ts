@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { inferirMimeType } from '@/lib/archivos'
-import { retirar, subirArchivoServidor } from '@/server/files'
+import { iniciarSubidaSegura, infoArchivoSubido, retirar } from '@/server/files'
 import { addPtCaseDocument, addPtCaseMessage, createPtCase, getPtCase, getRondaByCodigo, getRondaParticipantePT, submitPtCase } from '@/server/rondas'
 
 function text(data: FormData, key: string) { return String(data.get(key) ?? '').trim() }
@@ -37,29 +37,37 @@ async function casoParaSubida(codigo: string, casoId: string) {
   return { ronda, participante, caso: datos.caso }
 }
 
-export async function uploadCaseDocumentAction(codigo: string, casoId: string, data: FormData) {
-  const file = data.get('archivo')
-  const categoria = text(data, 'categoria')
-  if (!(file instanceof File) || !file.size) throw new Error('Seleccione un archivo.')
-  if (file.size > TAMANO_MAXIMO_CASO) throw new Error('El archivo supera el límite de 15 MB.')
-  const mimeType = inferirMimeType(file.name, file.type)
-  if (!TIPOS_CASO.includes(mimeType)) throw new Error('Solo se admiten PDF, imágenes, CSV y hojas de cálculo.')
-  if (!(CATEGORIAS_CASO as readonly string[]).includes(categoria)) throw new Error('Categoría inválida.')
-  const { ronda, participante, caso } = await casoParaSubida(codigo, casoId)
-  // F3: documento del caso en Drive, visible solo para el participante y el equipo.
-  const { archivoId } = await subirArchivoServidor({
-    nombre: file.name,
-    mimeType,
-    contenido: file,
-    tiposPermitidos: TIPOS_CASO,
-    tamanoMaximo: TAMANO_MAXIMO_CASO,
-    destino: { visibilidad: 'participante', rondaId: ronda.id, rondaParticipanteId: participante.id, entidadTipo: 'sgcCasos', ruta: ['Rondas', ronda.codigo, 'Casos', caso.codigo] },
-  })
+/**
+ * F4 (punto 2 y #8): prepara la subida por trozos de un documento del caso (máx. 15 MB).
+ * El caso se valida antes de crear nada en Drive; la carpeta usa `caso.codigo`.
+ */
+export async function iniciarSubidaCasoAction(codigo: string, casoId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
   try {
-    await addPtCaseDocument({ casoId, categoria: categoria as CategoriaCaso, archivoId, nombreArchivo: file.name, contentType: mimeType })
+    const { ronda, participante, caso } = await casoParaSubida(codigo, casoId)
+    return await iniciarSubidaSegura({
+      ...meta,
+      mimeType: inferirMimeType(meta.nombre, meta.mimeType),
+      tiposPermitidos: TIPOS_CASO,
+      tamanoMaximo: TAMANO_MAXIMO_CASO,
+      destino: { visibilidad: 'participante', rondaId: ronda.id, rondaParticipanteId: participante.id, entidadTipo: 'sgcCasos', ruta: ['Rondas', ronda.codigo, 'Casos', caso.codigo] },
+    })
   } catch (error) {
-    // El archivo aún no está vinculado: se retira para no dejarlo huérfano en Drive.
-    await retirar(archivoId).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivoId, e))
+    return { error: error instanceof Error ? error.message : 'No fue posible preparar la subida.' }
+  }
+}
+
+export async function uploadCaseDocumentAction(codigo: string, casoId: string, data: FormData) {
+  const categoria = text(data, 'categoria')
+  if (!(CATEGORIAS_CASO as readonly string[]).includes(categoria)) throw new Error('Categoría inválida.')
+  await casoParaSubida(codigo, casoId)
+  // El archivo ya está en Drive (subido por trozos); nombre, tipo y tamaño salen de Convex.
+  const archivo = await infoArchivoSubido(text(data, 'archivo_id'))
+  try {
+    if (!TIPOS_CASO.includes(archivo.mimeType) || archivo.tamano > TAMANO_MAXIMO_CASO) throw new Error('Solo se admiten PDF, imágenes, CSV y hojas de cálculo de hasta 15 MB.')
+    await addPtCaseDocument({ casoId, categoria: categoria as CategoriaCaso, archivoId: archivo.archivoId, nombreArchivo: archivo.nombre, contentType: archivo.mimeType })
+  } catch (error) {
+    // F4 (#8): el archivo aún no está vinculado: se retira para no dejarlo huérfano en Drive.
+    await retirar(archivo.archivoId).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivo.archivoId, e))
     throw error
   }
   revalidatePath(`/ronda/${codigo}/casos/${casoId}`)

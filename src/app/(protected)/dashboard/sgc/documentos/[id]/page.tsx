@@ -3,8 +3,8 @@ import { notFound, redirect } from 'next/navigation'
 import { canEditSgcMaestro, canViewSgcMaestro, requireAuth } from '@/server/auth'
 import { normalizeHttpUrl } from '@/lib/safe-url'
 import { getDocumentoMaestro } from '@/server/sgc'
-import { crearRegistroDerivadoAction, guardarDocumentoMaestroAction, registrarVersionOficialAction } from '../actions'
-import { FileInput } from '@/components/ui/FileInput'
+import { crearRegistroDerivadoAction, guardarDocumentoMaestroAction, iniciarSubidaVersionOficialAction, registrarVersionOficialAction } from '../actions'
+import { CampoArchivo } from '@/components/ui/CampoArchivo'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import { Alert } from '@/components/ui/Alert'
 import { etiquetaVisible } from '@/lib/sgc/etiquetas'
@@ -150,7 +150,13 @@ export default async function DocumentoDetallePage({ params, searchParams }: Pag
                 <option value="retirada">Retirada</option>
               </select>
             </div>
-            <FileInput name="archivo" aria-label="Archivo oficial" required />
+            <CampoArchivo
+              descripcion="Archivo oficial (PDF, Word, Excel, CSV, Markdown, texto o imagen; máximo 10 MB)"
+              etiqueta="Elegir archivo"
+              accept=".pdf,.docx,.xlsx,.csv,.md,.markdown,.txt,.png,.jpg,.jpeg"
+              tamanoMaximo={10 * 1024 * 1024}
+              iniciar={iniciarSubidaVersionOficialAction}
+            />
             <textarea className="input" name="resumen_cambios" placeholder="Resumen de cambios" rows={3} aria-label="Resumen de cambios" required />
             <div className="grid gap-3 sm:grid-cols-3">
               <input className="input" name="elaborado_por" placeholder="Elaborado por" aria-label="Elaborado por" />

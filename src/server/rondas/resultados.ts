@@ -33,11 +33,16 @@ export async function uploadPtGeneralReport(rondaId: string, file: File) {
     contenido: file,
     tiposPermitidos: ['application/pdf'],
     tamanoMaximo: 20 * 1024 * 1024,
-    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'Resultados PT') },
+    destino: { visibilidad: 'interna', rondaId, entidadTipo: 'ptEvaluaciones', ruta: await rutaDeRonda(rondaId, 'Resultados PT') },
   })
+  await registrarPtGeneralReport(rondaId, archivo)
+}
+
+/** F4 (punto 2): registra un informe ya subido por trozos (metadatos del registro `archivos`). */
+export async function registrarPtGeneralReport(rondaId: string, archivo: { archivoId: string; nombre: string; mimeType: string; tamano: number }) {
   await fetchMutation(api.pt.scores.registrarInformeGeneral, {
     rondaId: rondaId as Id<'rondas'>, archivoId: archivo.archivoId as Id<'archivos'>,
-    nombreArchivo: file.name, contentType: file.type, size: file.size,
+    nombreArchivo: archivo.nombre, contentType: archivo.mimeType, size: archivo.tamano,
   })
 }
 

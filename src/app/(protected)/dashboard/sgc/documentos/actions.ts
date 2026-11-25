@@ -13,7 +13,7 @@ import {
   type RegistroSgc,
 } from '@/server/sgc'
 import { rutaTransversal } from '@/server/archivos-rutas'
-import { subirArchivoServidor } from '@/server/files'
+import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
 import { inferirMimeType, TIPOS_DOCUMENTO_SGC } from '@/lib/archivos'
 
 function parseText(formData: FormData, key: string) {
@@ -104,18 +104,11 @@ export async function registrarVersionOficialAction(formData: FormData) {
   const documentoId = parseText(formData, 'documento_id')
   try {
     if (!documentoId) throw new Error('Selecciona un documento.')
-    const file = formData.get('archivo')
-    if (!(file instanceof File) || file.size === 0) throw new Error('La version oficial exige archivo.')
-    // F2: versión oficial en Drive (servicio común), carpeta transversal del SGC.
-    // F4 (#7): Markdown y texto plano también son versiones oficiales válidas.
-    const mimeType = inferirMimeType(file.name, file.type)
-    const uploaded = await subirArchivoServidor({
-      nombre: file.name,
-      mimeType,
-      contenido: file,
-      tiposPermitidos: TIPOS_DOCUMENTO_SGC,
-      destino: { visibilidad: 'interna', entidadTipo: 'documentoSgcVersiones', ruta: rutaTransversal('SGC', 'Documentos') },
-    })
+    // F4 (punto 2): subido por trozos con `iniciarSubidaVersionOficialAction`; nombre, tipo y
+    // tamaño salen del registro en Convex. F4 (#7): admite Markdown y texto plano.
+    const uploaded = await infoArchivoSubido(parseText(formData, 'archivo_id'))
+    const file = { name: uploaded.nombre, size: uploaded.tamano }
+    const mimeType = uploaded.mimeType
     await registrarVersionOficial({
       documentoId,
       version: Number(parseText(formData, 'version')) || null,
@@ -139,6 +132,18 @@ export async function registrarVersionOficialAction(formData: FormData) {
   }
   revalidatePath(`/dashboard/sgc/documentos/${documentoId}`)
   redirectDocument(documentoId, 'success', 'Version oficial registrada.')
+}
+
+/** F4 (punto 2 y #7): prepara la subida por trozos de una versión oficial (admite .md y .txt). */
+export async function iniciarSubidaVersionOficialAction(meta: { nombre: string; mimeType: string; tamano: number }) {
+  await requireSgcEditor()
+  return iniciarSubidaSegura({
+    ...meta,
+    mimeType: inferirMimeType(meta.nombre, meta.mimeType),
+    tiposPermitidos: TIPOS_DOCUMENTO_SGC,
+    tamanoMaximo: 10 * 1024 * 1024,
+    destino: { visibilidad: 'interna', entidadTipo: 'documentoSgcVersiones', ruta: rutaTransversal('SGC', 'Documentos') },
+  })
 }
 
 export async function crearRegistroDerivadoAction(formData: FormData) {
