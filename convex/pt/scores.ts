@@ -1,4 +1,4 @@
-import { exigirArchivoNuevo, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, exigirMetadatos, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
@@ -150,8 +150,7 @@ export const registrarInformeGeneral = mutation({
     if (!evaluation || evaluation.estado === 'publicada') throw new ConvexError('Primero importe un borrador no publicado.')
     if (args.contentType !== 'application/pdf' || args.size > 20 * 1024 * 1024) throw new ConvexError('Solo se admite PDF de máximo 20 MB.')
     exigirArchivoNuevo(args)
-    const metadata = await metadatosArchivo(ctx, args)
-    if (!metadata || metadata.size !== args.size) throw new ConvexError('Archivo de storage inválido.')
+    await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size }).catch((e: Error) => { throw new ConvexError(e.message) })
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'ptEvaluaciones', entidadId: evaluation._id, rondaId: args.rondaId })
     await ctx.db.patch(evaluation._id, { informeStorageId: null, informeArchivoId: args.archivoId ?? null, informeNombreArchivo: args.nombreArchivo, updatedAt: Date.now(), updatedBy: identity.subject })
     return null

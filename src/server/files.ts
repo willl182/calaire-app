@@ -336,10 +336,13 @@ export function urlDescarga(id: string) {
   return urlDescargaArchivo(id)
 }
 
-/** Marca `retirado` y manda el binario a la papelera de Drive (no lo borra). */
-export async function retirar(id: string) {
+/**
+ * Marca `retirado` y manda el binario a la papelera de Drive (no lo borra).
+ * `soloSinVincular`: solo si es propio y no está asociado a ningún registro (descarte desde la UI).
+ */
+export async function retirar(id: string, opciones: { soloSinVincular?: boolean } = {}) {
   olvidarPermisos(id)
-  const resultado = await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: archivoId(id) }, { token }))
+  const resultado = await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: archivoId(id), soloSinVincular: opciones.soloSinVincular }, { token }))
   if (resultado.proveedor === 'drive' && resultado.driveFileId) {
     try {
       await trashGoogleDriveFile(resultado.driveFileId)

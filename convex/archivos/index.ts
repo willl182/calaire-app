@@ -221,7 +221,7 @@ export const confirmarArchivo = mutation({
 
 /** Marca retirado y devuelve lo necesario para mandar el binario a la papelera. */
 export const retirarArchivo = mutation({
-  args: { ...servidorArg, archivoId: v.id('archivos') },
+  args: { ...servidorArg, archivoId: v.id('archivos'), soloSinVincular: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
     const identity = await requireIdentity(ctx)
@@ -230,6 +230,10 @@ export const retirarArchivo = mutation({
     // F4 (#4): quien no es gestor solo retira lo suyo que no esté vinculado a ningún
     // registro (subida pendiente o recién confirmada y aún sin usar).
     if (!isViewerIdentity(identity) && (archivo.subidoPor !== identity.subject || archivo.entidadId)) {
+      throw new Error('Permisos insuficientes para retirar este archivo.')
+    }
+    // F4 (#17): descarte desde la UI tras un registro fallido: nunca algo ya vinculado.
+    if (args.soloSinVincular && (archivo.entidadId || archivo.subidoPor !== identity.subject)) {
       throw new Error('Permisos insuficientes para retirar este archivo.')
     }
     if (archivo.estado === 'retirado') return { proveedor: archivo.proveedor, driveFileId: null, yaRetirado: true }

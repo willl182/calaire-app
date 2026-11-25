@@ -51,6 +51,18 @@ export async function metadatosArchivo(ctx: Ctx, ref: RefArchivo): Promise<{ siz
   return null
 }
 
+/**
+ * F4 (#16): el tipo y el tamaño declarados por quien registra deben coincidir con los
+ * del almacén (el registro `archivos` o `_storage`), no solo con lo que envía el cliente.
+ */
+export async function exigirMetadatos(ctx: Ctx, ref: RefArchivo, declarado: { contentType: string; size?: number | null }) {
+  const real = await metadatosArchivo(ctx, ref)
+  if (!real) throw new Error('El archivo no está disponible.')
+  if (real.contentType && real.contentType !== declarado.contentType) throw new Error('El tipo del archivo no coincide con el declarado.')
+  if (declarado.size !== undefined && declarado.size !== null && real.size !== declarado.size) throw new Error('El tamaño del archivo no coincide con el declarado.')
+  return real
+}
+
 /** URL de descarga: la propia (`/api/archivos/<id>`) para Drive; URL firmada para lo heredado. */
 export async function urlDeRef(ctx: Ctx, ref: RefArchivo): Promise<string | null> {
   if (ref.archivoId) return urlArchivoApp(ref.archivoId)

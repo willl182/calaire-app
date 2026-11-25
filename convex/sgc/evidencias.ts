@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import { FORMATOS_ARCHIVO_SUBIBLES, formatoValidator, requireSgcManage, requireParticipanteOAdmin, writeAudit, SgcQueryConfig, SgcMutationConfig } from './shared'
-import { exigirArchivoNuevo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, exigirMetadatos, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 
 const listEvidenciaSeriesArgs = { rondaId: v.id('rondas') }
 
@@ -103,6 +103,7 @@ export const registrarEvidenciaVersionConfig = {
     const allowed = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv', 'image/png', 'image/jpeg']
     if (!allowed.includes(args.contentType)) throw new Error('Tipo de archivo no permitido.')
     exigirArchivoNuevo(args)
+    await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
 
     const anteriores = await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_serieId', (q) => q.eq('serieId', args.serieId)).collect()
     for (const anterior of anteriores.filter((v0) => v0.estado === 'vigente')) {

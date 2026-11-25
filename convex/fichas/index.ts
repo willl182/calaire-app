@@ -409,6 +409,10 @@ async function validarArchivosArl(
     if (!archivo || archivo.estado !== 'activo' || archivo.rondaParticipanteId !== ficha.rondaParticipanteId) {
       throw new Error('El PDF de seguridad social y ARL no está disponible.')
     }
+    // F4 (#16): el registro de Drive debe ser un PDF de hasta 10 MB.
+    if (archivo.mimeType !== 'application/pdf' || archivo.tamano > 10 * 1024 * 1024) {
+      throw new Error('El soporte de seguridad social y ARL debe ser un PDF de hasta 10 MB.')
+    }
     if (archivo.entidadId && archivo.entidadId !== ficha._id) throw new Error('El PDF de seguridad social y ARL pertenece a otra ficha.')
     if (!archivo.entidadId) await ctx.db.patch(archivo._id, { entidadTipo: 'fichasRegistro', entidadId: ficha._id })
   }

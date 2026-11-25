@@ -132,6 +132,8 @@ describe('alto #4: un participante no retira archivos vinculados', () => {
     await userA.mutation(api.archivos.index.retirarArchivo, { servidor: SERVIDOR, archivoId: suelto })
     expect((await t.run((ctx) => ctx.db.get(suelto)))?.estado).toBe('retirado')
 
+    // #17: el descarte desde la UI (soloSinVincular) nunca retira algo vinculado, ni siquiera un gestor.
+    await expect(staff.mutation(api.archivos.index.retirarArchivo, { servidor: SERVIDOR, archivoId: vinculado, soloSinVincular: true })).rejects.toThrow(/Permisos/)
     await staff.mutation(api.archivos.index.retirarArchivo, { servidor: SERVIDOR, archivoId: vinculado })
     expect((await t.run((ctx) => ctx.db.get(vinculado)))?.estado).toBe('retirado')
   })
@@ -184,5 +186,35 @@ describe('alto #7: rol consulta y documentos SGC públicos', () => {
     expect(await consulta.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: publico })).toMatchObject({ nombre: 'd.md' })
     expect(await consulta.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: interno })).toBeNull()
     expect(await participante.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: publico })).toBeNull()
+  })
+})
+
+describe('bajo #16: tipo y tamaño declarados deben coincidir con el almacén', () => {
+  async function archivoDe(t: Awaited<ReturnType<typeof preparar>>['t'], datos: { subidoPor: string; mimeType: string; tamano: number; rondaId: Id<'rondas'>; rondaParticipanteId?: Id<'rondaParticipantes'> }) {
+    return t.run((ctx) =>
+      ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-archivo-16', driveFolderId: 'c', storageId: null, nombre: 'x', mimeType: datos.mimeType, tamano: datos.tamano,
+        rondaId: datos.rondaId, entidadTipo: null, entidadId: null, visibilidad: datos.rondaParticipanteId ? 'participante' : 'interna', rondaParticipanteId: datos.rondaParticipanteId ?? null,
+        estado: 'activo', subidoPor: datos.subidoPor, subidoAt: 0,
+      }),
+    )
+  }
+
+  test('evidencia SGC con tamaño o tipo falsos: rechazada', async () => {
+    const { t, rondaId, staff } = await preparar()
+    const serieId = await t.run((ctx) => ctx.db.insert('sgcEvidenciaSeries', { rondaId, formato: 'F-PSEA-08', seccion: null, nombre: 'F08', requerida: true, publicaParticipante: false, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' }))
+    const archivoId = await archivoDe(t, { subidoPor: 'staff-1', mimeType: 'text/csv', tamano: 10, rondaId })
+    await expect(staff.mutation(api.sgc.index.registrarEvidenciaVersion, { serieId, archivoId, fileName: 'e.pdf', contentType: 'application/pdf', size: 10, hash: null })).rejects.toThrow(/tipo del archivo no coincide/)
+    await expect(staff.mutation(api.sgc.index.registrarEvidenciaVersion, { serieId, archivoId, fileName: 'e.csv', contentType: 'text/csv', size: 11, hash: null })).rejects.toThrow(/tamaño del archivo no coincide/)
+    await staff.mutation(api.sgc.index.registrarEvidenciaVersion, { serieId, archivoId, fileName: 'e.csv', contentType: 'text/csv', size: 10, hash: null })
+  })
+
+  test('ARL que no es PDF: rechazada', async () => {
+    const { t, rondaId, rpA, userA } = await preparar()
+    const fichaId = await t.run((ctx) => ctx.db.insert('fichasRegistro', { rondaParticipanteId: rpA, estacionamiento: false, decDatosCorrectos: false, decAceptaCondiciones: false, decCompromisos: false, decFirmaAutorizada: false, estado: 'borrador', createdAt: 0, updatedAt: 0 }))
+    const archivoId = await archivoDe(t, { subidoPor: 'user-a', mimeType: 'image/png', tamano: 10, rondaId, rondaParticipanteId: rpA })
+    await expect(
+      userA.mutation(api.fichas.index.replaceAcompanantes, { fichaId, items: [{ sortOrder: 1, nombreCompleto: 'Ana', documentoIdentidad: '1', rol: 'T', seguridadSocialArlArchivoId: archivoId }] }),
+    ).rejects.toThrow(/debe ser un PDF/)
   })
 })

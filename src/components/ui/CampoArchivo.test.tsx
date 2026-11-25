@@ -1,6 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, test } from 'vitest'
-import { CampoArchivo } from './CampoArchivo'
+import { describe, expect, test, vi } from 'vitest'
+
+// En el navegador es una referencia a server action; aquí basta un doble.
+vi.mock('@/app/_acciones/archivos', () => ({ descartarArchivoSubidoAction: vi.fn() }))
+const { CampoArchivo } = await import('./CampoArchivo')
 
 // F4 (punto 2): marcado accesible del campo de archivo por trozos.
 describe('CampoArchivo', () => {
@@ -13,5 +16,11 @@ describe('CampoArchivo', () => {
     expect(html).toContain('aria-live="polite"')
     expect(html).toContain('min-h-[44px]')
     expect(html).not.toContain('name="archivo"')
+  })
+
+  test('#17: SubidaArchivo antepone el texto visible al nombre accesible si falta', async () => {
+    const { SubidaArchivo } = await import('./SubidaArchivo')
+    const html = renderToStaticMarkup(<SubidaArchivo etiqueta="Elegir PDF" ariaLabel="PDF de seguridad social y ARL del acompañante 1" iniciar={async () => ({ error: 'x' })} />)
+    expect(html).toContain('aria-label="Elegir PDF: PDF de seguridad social y ARL del acompañante 1"')
   })
 })

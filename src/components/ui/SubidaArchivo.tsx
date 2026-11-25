@@ -3,6 +3,7 @@
 import { useId, useRef, useState } from 'react'
 import { formatearTamano, inferirMimeType, TAMANO_MAXIMO_POR_DEFECTO } from '@/lib/archivos'
 import { subirArchivoEnTrozos, type ResultadoInicio, type SubidaCompleta } from '@/lib/subir-archivo'
+import { descartarArchivoSubidoAction } from '@/app/_acciones/archivos'
 
 type Props = {
   /** Server action que llama a `iniciarSubida` con el destino (carpeta y permisos) decidido en el servidor. */
@@ -36,29 +37,52 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
   const [estado, setEstado] = useState<Estado>({ tipo: 'inactivo' })
   const subiendo = estado.tipo === 'subiendo'
 
+  function limpiarSelector() {
+    if (inputRef.current) inputRef.current.value = ''
+  }
+
   async function subir(archivo: File) {
     if (archivo.size > tamanoMaximo) {
+      // F4 (#17): se limpia para que volver a elegir el mismo archivo dispare `onChange`.
+      limpiarSelector()
       setEstado({ tipo: 'error', mensaje: `El archivo supera el máximo de ${formatearTamano(tamanoMaximo)}.` })
       return
     }
     const controlador = new AbortController()
     abortRef.current = controlador
     setEstado({ tipo: 'subiendo', nombre: archivo.name, enviados: 0, total: archivo.size })
+    let subido: SubidaCompleta | null = null
     try {
-      const resultado = await subirArchivoEnTrozos(archivo, {
+      subido = await subirArchivoEnTrozos(archivo, {
         iniciar,
         signal: controlador.signal,
         onProgreso: (enviados, total) => setEstado({ tipo: 'subiendo', nombre: archivo.name, enviados, total }),
       })
-      await onSubido?.({ ...resultado, nombre: archivo.name, mimeType: inferirMimeType(archivo.name, archivo.type), tamano: archivo.size })
+      await onSubido?.({ ...subido, nombre: archivo.name, mimeType: inferirMimeType(archivo.name, archivo.type), tamano: archivo.size })
       setEstado({ tipo: 'listo', nombre: archivo.name })
     } catch (error) {
-      setEstado({ tipo: 'error', mensaje: error instanceof Error && error.message ? error.message : 'No fue posible subir el archivo.' })
+      const mensaje = error instanceof Error && error.message ? error.message : 'No fue posible subir el archivo.'
+      if (subido) {
+        // F4 (#17): la subida terminó pero el registro falló: se descarta para no dejar un huérfano.
+        await descartarArchivoSubidoAction(subido.archivoId).catch(() => undefined)
+        setEstado({ tipo: 'error', mensaje: `El archivo se subió, pero no se pudo registrar: ${mensaje}` })
+      } else {
+        setEstado({ tipo: 'error', mensaje })
+      }
     } finally {
       abortRef.current = null
-      if (inputRef.current) inputRef.current.value = ''
+      limpiarSelector()
     }
   }
+
+  function cancelar() {
+    abortRef.current?.abort()
+    // F4 (#17): el botón Cancelar desaparece; el foco vuelve al selector (ya habilitado).
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
+  // F4 (#17, WCAG 2.5.3): el nombre accesible empieza por el texto visible del botón.
+  const nombreAccesible = ariaLabel ? (ariaLabel.startsWith(etiqueta) ? ariaLabel : `${etiqueta}: ${ariaLabel}`) : undefined
 
   const porcentaje = estado.tipo === 'subiendo' && estado.total > 0 ? Math.round((estado.enviados / estado.total) * 100) : 0
 
@@ -71,7 +95,7 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
           type="file"
           accept={accept}
           aria-describedby={ariaDescribedBy}
-          aria-label={ariaLabel}
+          aria-label={nombreAccesible}
           disabled={disabled || subiendo}
           className="peer sr-only"
           onChange={(event) => {
@@ -88,7 +112,7 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
           {etiqueta}
         </label>
         {subiendo ? (
-          <button type="button" className="btn-outline min-h-[44px]" onClick={() => abortRef.current?.abort()}>
+          <button type="button" className="btn-outline min-h-[44px]" onClick={cancelar}>
             Cancelar
           </button>
         ) : null}

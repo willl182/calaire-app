@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import { canReadDocumentoSgc, DOCUMENTO_SGC_CONTENT_TYPES, requireSgcManage, requireSgcViewerAccess, writeGlobalAudit, normalizeCodigoDocumento, SgcQueryConfig, SgcMutationConfig } from './shared'
-import { MENSAJE_STORAGE_RECHAZADO, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirMetadatos, MENSAJE_STORAGE_RECHAZADO, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 
 const listDocumentosSgcArgs = {
     proceso: v.optional(v.union(v.string(), v.null())),
@@ -197,6 +197,7 @@ export const registrarDocumentoSgcVersionConfig = {
       if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) {
         throw new Error('Tipo de archivo no permitido para documento SGC.')
       }
+      await exigirMetadatos(ctx, { archivoId: args.archivoId }, { contentType: args.contentType, size: args.size })
     }
     const anteriores = await ctx.db
       .query('documentoSgcVersiones')
