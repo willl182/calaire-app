@@ -12,6 +12,7 @@ import {
   DRIVE_ROOT_CODIGO,
   type EstadosNativosExpediente,
 } from '../_lib/sgc/expediente'
+import { informePublicadoDisponible } from '../_lib/archivoRef'
 import { detectarCodigosProvisionales } from '../_lib/sgc/checklist'
 import { getNivelesPTDescuadres } from '../rondas/ptLevels'
 import { collectAutomaticos } from './autollenado'
@@ -55,7 +56,8 @@ export async function collectEstadosNativosExpediente(
     fichasEnviadas: coverage.fichasEnviadas,
     actaInicioEstado: acta?.estado ?? null,
     relacionInstrumentosEstado: relacion?.estado ?? null,
-    informePublicado: evaluacion?.estado === 'publicada' && Boolean(evaluacion.informeStorageId),
+    // Desde la Ola F el informe nuevo vive en Drive (`informeArchivoId`); el heredado en Storage.
+    informePublicado: informePublicadoDisponible(evaluacion),
     bloqueantesCierre: collectChecklistFaltantes(coverage).length + bloqueantesDrive.length,
     // B2: cumplidos automaticos (F-PSEA-03, F-PSEA-04).
     automaticos,

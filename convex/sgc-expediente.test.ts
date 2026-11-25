@@ -130,3 +130,32 @@ describe('sincronizacion del expediente (B1.3)', () => {
     ).rejects.toThrow()
   })
 })
+
+describe('EVID-ENVIO con el informe en Drive (regresión de la Ola F)', () => {
+  test('una evaluación publicada con solo informeArchivoId completa EVID-ENVIO', async () => {
+    const t = convexTest(schema, modules)
+    const rondaId = await seedRonda(t)
+    const admin = t.withIdentity(adminIdentity)
+    await admin.mutation(api.sgc.index.actualizarExpediente, { rondaId })
+    const estadoEnvio = async () =>
+      (await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })).items.find((item) => item.codigo === 'EVID-ENVIO')?.estado
+
+    const evaluacionId = await t.run(async (ctx) => {
+      const archivoId = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-informe', nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 10,
+        rondaId, visibilidad: 'participante', estado: 'activo', subidoPor: 'admin', subidoAt: Date.now(),
+      })
+      return ctx.db.insert('ptEvaluaciones', {
+        rondaId, estado: 'borrador_validado', informeStorageId: null, informeArchivoId: archivoId, updatedAt: Date.now(), updatedBy: 'admin',
+      })
+    })
+    expect(await estadoEnvio()).toBe('pendiente')
+
+    await t.run((ctx) => ctx.db.patch(evaluacionId, { estado: 'publicada' }))
+    expect(await estadoEnvio()).toBe('completo')
+
+    // Publicada pero sin ningún archivo: sigue pendiente.
+    await t.run((ctx) => ctx.db.patch(evaluacionId, { informeArchivoId: null }))
+    expect(await estadoEnvio()).toBe('pendiente')
+  })
+})

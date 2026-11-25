@@ -3,6 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { notFound, redirect } from 'next/navigation'
 import { canEditSgcMaestro, isAdmin, requireAuth } from '@/server/auth'
 import { actualizarActaInicio, cambiarPublicacionActaInicio, getActaInicio, getActaInicioDownloadUrl, getPanelSgc, inicializarActaInicio } from '@/server/sgc'
+import { tieneArchivoCampo } from '@/lib/archivo-ref'
 import ActaArchivos from './ActaArchivos'
 import type { Metadata } from 'next'
 
@@ -85,6 +86,8 @@ export default async function ActaInicioPage({ params }: { params: Promise<{ id:
     revalidatePath(`/dashboard/rondas/${id}/sgc/f-psea-19`)
   }
 
+  // Desde la Ola F el PDF firmado nuevo se guarda en Drive (`pdfArchivoId`).
+  const pdfFirmadoSubido = tieneArchivoCampo(acta, 'pdf')
   const organizadores = acta?.firmantes.filter((item: { tipo: string }) => item.tipo === 'organizador') ?? []
   return (
     <main className="mx-auto grid max-w-5xl gap-6 px-6 py-8">
@@ -114,7 +117,7 @@ export default async function ActaInicioPage({ params }: { params: Promise<{ id:
             <PasosActa estado={acta.estado} />
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="font-semibold">Estado para el avance:</span>
-              {acta.pdfStorageId
+              {pdfFirmadoSubido
                 ? <span className="rounded-full bg-success-soft px-3 py-1 text-xs font-semibold text-success-strong">Subida</span>
                 : <span className="rounded-full bg-warning-soft px-3 py-1 text-xs font-semibold text-warning-strong">Diligenciada / por subir</span>}
               <span className="text-xs text-[var(--foreground-muted)]">Solo cuenta como completa con el PDF firmado subido. Publicar es aparte y no cambia el avance.</span>
@@ -131,7 +134,7 @@ export default async function ActaInicioPage({ params }: { params: Promise<{ id:
           </form>
           <section className="card p-6"><h2 className="font-semibold">Firmantes precargados</h2><ul className="mt-3 grid gap-2 text-sm">{acta.firmantes.map((item: { _id: string; nombre: string; entidad: string; tipo: string }) => <li key={item._id} className="rounded border border-[var(--border)] p-2">{item.nombre || 'Pendiente'} · {item.entidad} · {item.tipo}</li>)}</ul></section>
           <ActaArchivos rondaId={id} actaId={acta._id} docxUrl={docxUrl} pdfUrl={pdfUrl} />
-          {isAdmin(auth) ? <form action={publicar} className="card flex flex-wrap items-center gap-3 p-6"><h2 className="w-full font-semibold">Publicación a participantes <span className="text-xs font-normal text-[var(--foreground-muted)]">(acción aparte, no afecta el avance)</span></h2><input type="hidden" name="acta_id" value={acta._id} /><button className="btn-primary" name="publicar" value={acta.publicaParticipante ? 'false' : 'true'} disabled={!acta.pdfStorageId}>{acta.publicaParticipante ? 'Despublicar acta' : 'Publicar PDF firmado'}</button>{!acta.pdfStorageId && <span className="text-sm text-[var(--foreground-muted)]">Carga de PDF firmado pendiente.</span>}</form> : <section className="card p-6 text-sm text-[var(--foreground-muted)]">Publicación reservada para coordinación.</section>}
+          {isAdmin(auth) ? <form action={publicar} className="card flex flex-wrap items-center gap-3 p-6"><h2 className="w-full font-semibold">Publicación a participantes <span className="text-xs font-normal text-[var(--foreground-muted)]">(acción aparte, no afecta el avance)</span></h2><input type="hidden" name="acta_id" value={acta._id} /><button className="btn-primary" name="publicar" value={acta.publicaParticipante ? 'false' : 'true'} disabled={!pdfFirmadoSubido}>{acta.publicaParticipante ? 'Despublicar acta' : 'Publicar PDF firmado'}</button>{!pdfFirmadoSubido && <span className="text-sm text-[var(--foreground-muted)]">Carga de PDF firmado pendiente.</span>}</form> : <section className="card p-6 text-sm text-[var(--foreground-muted)]">Publicación reservada para coordinación.</section>}
         </>
       )}
     </main>
