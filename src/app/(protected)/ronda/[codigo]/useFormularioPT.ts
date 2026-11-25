@@ -3,15 +3,15 @@
 // Estado y comportamiento comunes de la captura PT (FormularioRonda / FormularioReferencia):
 // celdas, autoguardado con espera de 1,2 s, factor k grupal, previsualización y carga CSV,
 // envío final, reapertura (admin) y la lista de celdas pendientes ("Faltan N").
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 // Solo tipos del barril: en el cliente no puede cargarse `@/server/rondas` (incluye módulos server-only).
 import type { EnvioPT, Ronda, RondaPTItem, RondaPTSampleGroup } from '@/server/rondas'
-import { CONTAMINANTES } from '@/server/rondas/constants'
+import { CONTAMINANTES } from '@/lib/rondas/constants'
 import {
   buildReferenciaImportPreview,
   parseReferenciaCsv,
   type ReferenciaImportPreview,
-} from '@/server/rondas/referencia-csv'
+} from '@/lib/rondas/referencia-csv'
 import {
   adminEnviarInformeFinalAction,
   adminGuardarEnvioAction,
@@ -21,13 +21,13 @@ import { enviarInformeFinalAction, guardarEnvioAction } from './actions'
 import {
   firstPendingField,
   fromCellKey,
-  getCellIssue,
   initCells,
   initStatus,
   isCellComplete,
   isValidNumberInput,
   num,
   toCellKey,
+  validarCelda,
   type AdminPTTarget,
   type CellData,
   type CellKey,
@@ -39,6 +39,9 @@ import { formatDecimal } from '@/lib/decimal'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 
 export type GuardarCsvResult = { ok?: boolean; saved?: number; errors?: string[]; error?: string }
+
+type CellEdit = { version: number; data: CellData }
+type Operation = 'importing' | 'clearing' | 'submitting'
 
 export function useFormularioPT({
   ronda,
@@ -62,6 +65,9 @@ export function useFormularioPT({
   adminTarget?: AdminPTTarget
 }) {
   const [submitDone, setSubmitDone] = useState(envioFinalizado)
+  const finalized = useRef(envioFinalizado)
+  const [operation, setOperation] = useState<Operation | null>(null)
+  const activeOperation = useRef<Operation | null>(null)
   const [submittedAt, setSubmittedAt] = useState<string | null>(enviadoAt)
   const [cells, setCells] = useState(() => initCells(ptItems, sampleGroups, enviosIniciales))
   const [saveStatus, setSaveStatus] = useState<Record<CellKey, SaveStatus>>(() =>
@@ -75,7 +81,15 @@ export function useFormularioPT({
   const [importMessage, setImportMessage] = useState<string | null>(null)
   const [kMode, setKMode] = useState<KMode>('individual')
   const [globalK, setGlobalK] = useState('2')
-  const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const currentCells = useRef(cells)
+  const versions = useRef(new Map<CellKey, number>())
+  const edits = useRef(new Map<CellKey, CellEdit>())
+  const timers = useRef(new Map<CellKey, ReturnType<typeof setTimeout>>())
+  const runningSaves = useRef(new Map<CellKey, Promise<void>>())
+  const importKeys = useRef(new Set<CellKey>())
+  const unconfirmedImportKeys = useRef(new Set<CellKey>())
+  const mounted = useRef(false)
+  const confirmingClear = useRef(false)
   const { confirm, dialog: confirmDialog } = useConfirm()
   const importFileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -87,44 +101,114 @@ export function useFormularioPT({
   const hasParticipantCodes = Boolean(participantCode) && replicateCode != null
 
   const totalCells = ptItems.length * sampleGroups.length
-  const cellEntries = ptItems.flatMap((item) =>
-    sampleGroups.map((group) => ({ key: toCellKey(item.id, group.id) }))
-  )
-  const completedCells = cellEntries.filter(({ key }) => isCellComplete(cells[key])).length
-  const invalidCells = cellEntries.filter(({ key }) => getCellIssue(cells[key]) !== null).length
+  const cellEntries = ptItems.flatMap((item) => sampleGroups.map((group) => {
+    const key = toCellKey(item.id, group.id)
+    return { item, group, key, issues: validarCelda(cells[key]) }
+  }))
+  const completedCells = cellEntries.filter(({ issues }) => issues.length === 0).length
+  const invalidCells = cellEntries.filter(({ issues }) => issues.some((issue) => !issue.faltante)).length
   const progressPct = totalCells > 0 ? Math.round((completedCells / totalCells) * 100) : 0
   const allComplete = totalCells > 0 && completedCells === totalCells
-  const allSaved = Object.values(saveStatus).every((status) => status === 'saved' || status === 'idle')
-  const canSubmit =
-    hasPTConfig && hasParticipantCodes && allComplete && allSaved && invalidCells === 0 && !soloLectura
+  const pendingCells = cellEntries.filter(({ key, issues }) => issues.length > 0 || saveStatus[key] !== 'saved')
+  const allSaved = pendingCells.length === 0
+  const hasUnsavedWork = operation !== null || Object.values(saveStatus).some((status) =>
+    status === 'dirty' || status === 'saving' || status === 'error'
+  )
+  const canSubmit = hasPTConfig && hasParticipantCodes && allComplete && allSaved && !soloLectura && operation === null
+  const submitting = operation === 'submitting'
+  const clearing = operation === 'clearing'
+  const edicionBloqueada = soloLectura || submitting || clearing
+
+  const flushPendingSaves = useEffectEvent(() => {
+    for (const key of edits.current.keys()) {
+      cancelPendingSave(key)
+      triggerSave(key)
+    }
+  })
 
   useEffect(() => {
-    const activeTimers = timers.current
+    mounted.current = true
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingSaves()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
-      for (const timer of Object.values(activeTimers)) {
-        clearTimeout(timer)
-      }
+      mounted.current = false
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      flushPendingSaves()
     }
   }, [])
 
-  function cancelAllPendingSaves() {
-    for (const [key, timer] of Object.entries(timers.current)) {
-      clearTimeout(timer)
-      delete timers.current[key]
+  useEffect(() => {
+    if (!hasUnsavedWork) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (edits.current.size === 0 && runningSaves.current.size === 0 && activeOperation.current === null) return
+      event.preventDefault()
+      event.returnValue = true
     }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasUnsavedWork])
+
+  function beginOperation(next: Operation) {
+    activeOperation.current = next
+    setOperation(next)
   }
 
-  async function triggerSave(key: CellKey, data: CellData) {
-    const { ptItemId, sampleGroupId } = fromCellKey(key)
-    const issue = getCellIssue(data)
-    if (issue) {
-      setSaveStatus((prev) => ({ ...prev, [key]: 'error' }))
-      setSaveErrors((prev) => ({ ...prev, [key]: issue }))
+  function endOperation() {
+    activeOperation.current = null
+    setOperation(null)
+  }
+
+  function setCell(key: CellKey, data: CellData) {
+    currentCells.current = { ...currentCells.current, [key]: data }
+    setCells(currentCells.current)
+  }
+
+  function setCellStatus(key: CellKey, status: SaveStatus, error?: string) {
+    setSaveStatus((prev) => ({ ...prev, [key]: status }))
+    setSaveErrors((prev) => {
+      if (error) return { ...prev, [key]: error }
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  function cancelPendingSave(key: CellKey) {
+    clearTimeout(timers.current.get(key))
+    timers.current.delete(key)
+  }
+
+  function scheduleSave(key: CellKey) {
+    cancelPendingSave(key)
+    if (!mounted.current || document.visibilityState === 'hidden') {
+      triggerSave(key)
       return
     }
-    if (!isCellComplete(data)) return
-    if (soloLectura) return
+    timers.current.set(key, setTimeout(() => {
+      timers.current.delete(key)
+      triggerSave(key)
+    }, 1200))
+  }
 
+  function triggerSave(key: CellKey) {
+    const edit = edits.current.get(key)
+    if (!edit || !isCellComplete(edit.data) || ronda.estado !== 'activa' || finalized.current) return
+    if (runningSaves.current.has(key) || importKeys.current.has(key) || activeOperation.current === 'clearing') return
+
+    const write = saveCell(key, edit).finally(() => {
+      runningSaves.current.delete(key)
+      // Si venció el temporizador mientras había una escritura en vuelo, continúa con la última edición.
+      const latest = edits.current.get(key)
+      if (latest && latest.version !== edit.version && !timers.current.has(key)) triggerSave(key)
+    })
+    runningSaves.current.set(key, write)
+  }
+
+  async function saveCell(key: CellKey, { version, data }: CellEdit) {
+    const { ptItemId, sampleGroupId } = fromCellKey(key)
     const d1 = num(data.d1)
     const d2 = data.d2.trim() === '' ? null : num(data.d2)
     const d3 = data.d3.trim() === '' ? null : num(data.d3)
@@ -133,60 +217,58 @@ export function useFormularioPT({
     const ux = num(data.ux)
     const k = num(data.k)
     const uxExp = num(data.uxExp)
-    setSaveStatus((prev) => ({ ...prev, [key]: 'saving' }))
+    setCellStatus(key, 'saving')
 
-    const result = adminTarget
-      ? await adminGuardarEnvioAction(ronda.id, adminTarget.rondaParticipanteId, ptItemId, sampleGroupId, d1, d2, d3, meanValue, sdValue, ux, uxExp, k)
-      : await guardarEnvioAction(ronda.id, ptItemId, sampleGroupId, d1, d2, d3, meanValue, sdValue, ux, uxExp, k)
-
-    if (result.error) {
-      setSaveStatus((prev) => ({ ...prev, [key]: 'error' }))
-      setSaveErrors((prev) => ({ ...prev, [key]: result.error ?? 'No fue posible guardar.' }))
-      setFormMessage(result.error)
-      return
+    let error: string | undefined
+    try {
+      const result = adminTarget
+        ? await adminGuardarEnvioAction(ronda.id, adminTarget.rondaParticipanteId, ptItemId, sampleGroupId, d1, d2, d3, meanValue, sdValue, ux, uxExp, k)
+        : await guardarEnvioAction(ronda.id, ptItemId, sampleGroupId, d1, d2, d3, meanValue, sdValue, ux, uxExp, k)
+      error = result.error ?? (result.ok ? undefined : 'No fue posible guardar la celda.')
+    } catch {
+      error = 'No fue posible guardar la celda.'
     }
 
-    setSaveStatus((prev) => ({ ...prev, [key]: 'saved' }))
-    setSaveErrors((prev) => {
-      const next = { ...prev }
-      delete next[key]
-      return next
-    })
+    if (edits.current.get(key)?.version !== version) return
+    if (error) {
+      setCellStatus(key, 'error', error)
+    } else {
+      edits.current.delete(key)
+      unconfirmedImportKeys.current.delete(key)
+      setCellStatus(key, 'saved')
+    }
   }
 
-  function updateCell(key: CellKey, nextData: CellData) {
+  function updateCell(key: CellKey, changes: Partial<CellData>) {
+    if (ronda.estado !== 'activa' || finalized.current || activeOperation.current === 'submitting' || activeOperation.current === 'clearing') return
+    const nextData = { ...currentCells.current[key], ...changes }
+    const version = (versions.current.get(key) ?? 0) + 1
+    versions.current.set(key, version)
+    edits.current.set(key, { version, data: nextData })
     setFormMessage(null)
-    setCells((prev) => ({ ...prev, [key]: nextData }))
-    setSaveStatus((prev) => ({ ...prev, [key]: 'dirty' }))
-    setSaveErrors((prev) => {
-      const next = { ...prev }
-      delete next[key]
-      return next
-    })
-
-    clearTimeout(timers.current[key])
-    timers.current[key] = setTimeout(() => {
-      void triggerSave(key, nextData)
-    }, 1200)
+    setCell(key, nextData)
+    setCellStatus(key, 'dirty')
+    scheduleSave(key)
   }
 
   function handleKModeChange(nextMode: KMode) {
     setKMode(nextMode)
     if (nextMode !== 'grupal' || !isValidNumberInput(globalK) || num(globalK) < 0) return
-    for (const [key, data] of Object.entries(cells) as [CellKey, CellData][]) {
-      updateCell(key, { ...data, k: globalK })
+    for (const { key } of cellEntries) {
+      updateCell(key, { k: globalK })
     }
   }
 
   function handleGlobalKChange(value: string) {
     setGlobalK(value)
     if (kMode !== 'grupal' || !isValidNumberInput(value) || num(value) < 0) return
-    for (const [key, data] of Object.entries(cells) as [CellKey, CellData][]) {
-      updateCell(key, { ...data, k: value })
+    for (const { key } of cellEntries) {
+      updateCell(key, { k: value })
     }
   }
 
   async function handlePreviewImport() {
+    if (soloLectura || activeOperation.current) return
     if (!importFile) {
       setImportMessage('Selecciona un archivo CSV antes de previsualizar.')
       setImportStatus('error')
@@ -199,7 +281,7 @@ export function useFormularioPT({
       const text = await importFile.text()
       const parsedRows = parseReferenciaCsv(text)
       const existingCells = new Set(
-        Object.entries(cells)
+        Object.entries(currentCells.current)
           .filter(([, data]) => data.meanValue.trim() !== '' || data.d1.trim() !== '')
           .map(([key]) => key)
       )
@@ -229,68 +311,123 @@ export function useFormularioPT({
     mensajeExito: (guardadas: number) => string,
   ) {
     if (!guardar || !importPreview || importPreview.errors.length > 0 || importPreview.cells.length === 0) return
-    cancelAllPendingSaves()
+    if (soloLectura || finalized.current || activeOperation.current) return
+    const rows = importPreview.cells
+    const versionsAtStart = new Map(rows.map((row) => {
+      const key = toCellKey(row.ptItemId, row.sampleGroupId)
+      return [key, versions.current.get(key)] as const
+    }))
+    beginOperation('importing')
     setImportStatus('saving')
     setImportMessage(null)
-
-    const result = await guardar(importPreview.cells)
-    const savedRows = importPreview.cells.slice(0, result.saved ?? (result.ok ? importPreview.cells.length : 0))
-
-    if (savedRows.length > 0) {
-      setCells((prev) => {
-        const next = { ...prev }
-        for (const row of savedRows) {
-          next[toCellKey(row.ptItemId, row.sampleGroupId)] = {
-            d1: formatDecimal(row.d1),
-            d2: formatDecimal(row.d2),
-            d3: formatDecimal(row.d3),
-            meanValue: formatDecimal(row.meanValue),
-            sdValue: formatDecimal(row.sdValue),
-            ux: formatDecimal(row.ux),
-            k: formatDecimal(row.k),
-            uxExp: formatDecimal(row.uxExp),
-          }
-        }
-        return next
-      })
-      setSaveStatus((prev) => {
-        const next = { ...prev }
-        for (const row of savedRows) {
-          next[toCellKey(row.ptItemId, row.sampleGroupId)] = 'saved'
-        }
-        return next
-      })
-      setSaveErrors((prev) => {
-        const next = { ...prev }
-        for (const row of savedRows) {
-          delete next[toCellKey(row.ptItemId, row.sampleGroupId)]
-        }
-        return next
-      })
+    for (const key of versionsAtStart.keys()) {
+      importKeys.current.add(key)
+      cancelPendingSave(key)
     }
 
-    if (result.error || (result.errors && result.errors.length > 0)) {
+    try {
+      // Las escrituras de una misma celda deben llegar al servidor en el orden de edición.
+      await Promise.all(Array.from(versionsAtStart.keys(), (key) => runningSaves.current.get(key)))
+      const result = await guardar(rows)
+      const savedRows = rows.slice(0, result.saved ?? (result.ok ? rows.length : 0))
+
+      const importedCells = { ...currentCells.current }
+      for (const row of savedRows) {
+        const key = toCellKey(row.ptItemId, row.sampleGroupId)
+        unconfirmedImportKeys.current.delete(key)
+        if (versions.current.get(key) !== versionsAtStart.get(key)) continue
+        edits.current.delete(key)
+        importedCells[key] = {
+          d1: formatDecimal(row.d1),
+          d2: formatDecimal(row.d2),
+          d3: formatDecimal(row.d3),
+          meanValue: formatDecimal(row.meanValue),
+          sdValue: formatDecimal(row.sdValue),
+          ux: formatDecimal(row.ux),
+          k: formatDecimal(row.k),
+          uxExp: formatDecimal(row.uxExp),
+        }
+        setCellStatus(key, 'saved')
+      }
+
+      if (savedRows.length > 0) {
+        currentCells.current = importedCells
+        setCells(importedCells)
+      }
+      if (result.error || result.errors?.length || savedRows.length < rows.length) {
+        setImportStatus('error')
+        setImportMessage(result.error ?? (result.errors?.length ? result.errors.join(' ') : 'No fue posible guardar toda la importación.'))
+      } else {
+        setImportStatus('saved')
+        setImportMessage(mensajeExito(savedRows.length))
+      }
+    } catch {
+      // Un fallo de transporte puede ocurrir después de que el servidor haya escrito filas.
+      for (const key of versionsAtStart.keys()) {
+        unconfirmedImportKeys.current.add(key)
+        if (!edits.current.has(key)) setCellStatus(key, 'error', 'No se pudo confirmar si el CSV reemplazó esta celda.')
+      }
       setImportStatus('error')
-      setImportMessage(result.error ?? result.errors?.join(' ') ?? 'No fue posible guardar la importación.')
-      return
+      setImportMessage('No fue posible confirmar la importación. Vuelve a cargar el CSV o corrige las celdas afectadas.')
+    } finally {
+      importKeys.current.clear()
+      endOperation()
+      for (const key of versionsAtStart.keys()) {
+        if (edits.current.has(key) && !timers.current.has(key)) scheduleSave(key)
+      }
     }
-
-    setImportStatus('saved')
-    setImportMessage(mensajeExito(savedRows.length))
   }
 
-  /** Vacía la tabla y la carga CSV (tras borrar los envíos en el servidor). */
-  function resetCaptura() {
-    setCells(() => initCells(ptItems, sampleGroups, []))
-    setSaveStatus(() => initStatus(ptItems, sampleGroups, []))
-    setSaveErrors({})
-    setImportFile(null)
-    if (importFileInputRef.current) importFileInputRef.current.value = ''
-    setImportPreview(null)
+  async function handleClear(limpiar: () => Promise<{ deleted?: number; error?: string }>) {
+    if (soloLectura || activeOperation.current || confirmingClear.current) return
+    confirmingClear.current = true
+    const confirmed = await confirm({
+      title: 'Limpiar los datos de referencia',
+      message: 'Se eliminarán los resultados guardados y los cambios pendientes del laboratorio de referencia para esta ronda. ¿Continuar?',
+      confirmLabel: 'Limpiar datos',
+      tone: 'danger',
+    })
+    confirmingClear.current = false
+    if (!confirmed || activeOperation.current || finalized.current || !mounted.current) return
+    beginOperation('clearing')
+    setImportMessage(null)
+    for (const key of timers.current.keys()) cancelPendingSave(key)
+
+    try {
+      await Promise.all(runningSaves.current.values())
+      const result = await limpiar()
+      if (result.error) {
+        setImportStatus('error')
+        setImportMessage(result.error)
+        return
+      }
+
+      edits.current.clear()
+      unconfirmedImportKeys.current.clear()
+      currentCells.current = initCells(ptItems, sampleGroups, [])
+      setCells(currentCells.current)
+      setSaveStatus(initStatus(ptItems, sampleGroups, []))
+      setSaveErrors({})
+      setFormMessage(null)
+      setImportFile(null)
+      if (importFileInputRef.current) importFileInputRef.current.value = ''
+      setImportPreview(null)
+      setImportStatus('idle')
+      setImportMessage(`Se eliminaron ${result.deleted ?? 0} registros cargados.`)
+    } catch {
+      setImportStatus('error')
+      setImportMessage('No fue posible limpiar los datos de referencia.')
+    } finally {
+      endOperation()
+      for (const key of edits.current.keys()) scheduleSave(key)
+    }
   }
 
   async function handleSubmit() {
-    if (!canSubmit) {
+    if (activeOperation.current || finalized.current) return
+    // Las referencias se actualizan en el mismo evento, antes del siguiente render.
+    if (soloLectura || !hasPTConfig || !hasParticipantCodes || edits.current.size > 0 ||
+      runningSaves.current.size > 0 || unconfirmedImportKeys.current.size > 0 || !cellEntries.every(({ key }) => isCellComplete(currentCells.current[key]))) {
       if (!hasPTConfig) {
         setFormMessage('La ronda aún no tiene configuración PT completa (corridas y grupos de muestra).')
       } else if (!hasParticipantCodes) {
@@ -301,17 +438,25 @@ export function useFormularioPT({
       return
     }
 
+    beginOperation('submitting')
     setFormMessage(null)
-    const result = adminTarget
-      ? await adminEnviarInformeFinalAction(ronda.id, adminTarget.rondaParticipanteId)
-      : await enviarInformeFinalAction(ronda.id)
-    if (result.error) {
-      setFormMessage(result.error)
-      return
-    }
+    try {
+      const result = adminTarget
+        ? await adminEnviarInformeFinalAction(ronda.id, adminTarget.rondaParticipanteId)
+        : await enviarInformeFinalAction(ronda.id)
+      if (result.error || !result.ok) {
+        setFormMessage(result.error ?? 'No fue posible enviar el informe final PT.')
+        return
+      }
 
-    setSubmitDone(true)
-    setSubmittedAt(result.submittedAt ?? new Date().toISOString())
+      finalized.current = true
+      setSubmitDone(true)
+      setSubmittedAt(result.submittedAt ?? new Date().toISOString())
+    } catch {
+      setFormMessage('No fue posible enviar el informe final PT.')
+    } finally {
+      endOperation()
+    }
   }
 
   async function handleReopen() {
@@ -329,6 +474,7 @@ export function useFormularioPT({
       setFormMessage(result.error)
       return
     }
+    finalized.current = false
     setSubmitDone(false)
     setSubmittedAt(null)
     setFormMessage(null)
@@ -339,15 +485,9 @@ export function useFormularioPT({
     items: ptItems.filter((item) => item.contaminante === contaminante),
   })).filter((entry) => entry.items.length > 0)
 
-  const pendingCells = ptItems.flatMap((item) =>
-    sampleGroups.map((group) => ({ item, group, key: toCellKey(item.id, group.id) }))
-  ).filter(({ key }) => {
-    const status = saveStatus[key] ?? 'idle'
-    return !isCellComplete(cells[key]) || getCellIssue(cells[key]) !== null || saveErrors[key] != null || status === 'dirty' || status === 'saving'
-  })
-
   function focusPendingCell(itemId: string, groupId: string, data: CellData) {
-    const el = document.getElementById(`msg-${itemId}-${groupId}-${firstPendingField(data)}`)
+    const field = firstPendingField(data)
+    const el = document.getElementById(field === 'k' && kMode === 'grupal' ? 'pt-global-k' : `msg-${itemId}-${groupId}-${field}`)
     el?.scrollIntoView({ block: 'center' })
     el?.focus()
   }
@@ -373,6 +513,9 @@ export function useFormularioPT({
     cerrada,
     enBorrador,
     soloLectura,
+    edicionBloqueada,
+    submitting,
+    clearing,
     hasPTConfig,
     hasParticipantCodes,
     totalCells,
@@ -381,13 +524,12 @@ export function useFormularioPT({
     progressPct,
     allComplete,
     canSubmit,
-    cancelAllPendingSaves,
     updateCell,
     handleKModeChange,
     handleGlobalKChange,
     handlePreviewImport,
     handleImportSave,
-    resetCaptura,
+    handleClear,
     handleSubmit,
     handleReopen,
     confirmDialog,

@@ -65,7 +65,7 @@ export default function FormularioReferencia({
     importFileInputRef,
     cerrada,
     enBorrador,
-    soloLectura,
+    edicionBloqueada,
     hasPTConfig,
     hasParticipantCodes,
     totalCells,
@@ -73,11 +73,11 @@ export default function FormularioReferencia({
     invalidCells,
     progressPct,
     allComplete,
-    cancelAllPendingSaves,
+    clearing,
     handleKModeChange,
     handleGlobalKChange,
     handlePreviewImport,
-    resetCaptura,
+    handleClear,
     handleReopen,
     confirmDialog,
   } = form
@@ -91,26 +91,10 @@ export default function FormularioReferencia({
     )
   }
 
-  async function handleLimpiar() {
-    if (soloLectura) return
-    cancelAllPendingSaves()
-
-    setImportStatus('saving')
-    setImportMessage(null)
-
-    const result = adminTarget
-      ? await adminLimpiarEnviosReferenciaAction(ronda.id, adminTarget.rondaParticipanteId)
-      : await limpiarEnviosReferenciaAction(ronda.id)
-    if (result.error) {
-      setImportStatus('error')
-      setImportMessage(result.error)
-      return
-    }
-
-    // Resetear celdas al estado vacío
-    resetCaptura()
-    setImportStatus('idle')
-    setImportMessage(`Se eliminaron ${result.deleted ?? 0} registros cargados.`)
+  function handleLimpiar() {
+    return handleClear(() => adminTarget
+      ? adminLimpiarEnviosReferenciaAction(ronda.id, adminTarget.rondaParticipanteId)
+      : limpiarEnviosReferenciaAction(ronda.id))
   }
 
   return (
@@ -232,7 +216,7 @@ export default function FormularioReferencia({
 
           {!hasParticipantCodes && (
             <div className="rounded-lg border border-warning-border bg-warning-soft px-4 py-3 text-sm text-warning-strong">
-              No tienes asignado `participant_id` o `replicate`. Solicita al coordinador completar esa configuración.
+              Falta tu código de participante PT o tu código de réplica. Solicita al coordinador completar esa configuración.
             </div>
           )}
 
@@ -272,23 +256,24 @@ export default function FormularioReferencia({
                 <button
                   type="button"
                   onClick={() => handleKModeChange('individual')}
-                  className={`rounded px-3 py-1 ${kMode === 'individual' ? 'bg-[var(--pt-primary)] text-white' : 'text-[var(--foreground-muted)]'}`}
-                  disabled={soloLectura}
+                  className={`rounded px-3 py-1 ${kMode === 'individual' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
+                  disabled={edicionBloqueada}
                 >
                   Factor individual
                 </button>
                 <button
                   type="button"
                   onClick={() => handleKModeChange('grupal')}
-                  className={`rounded px-3 py-1 ${kMode === 'grupal' ? 'bg-[var(--pt-primary)] text-white' : 'text-[var(--foreground-muted)]'}`}
-                  disabled={soloLectura}
+                  className={`rounded px-3 py-1 ${kMode === 'grupal' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
+                  disabled={edicionBloqueada}
                 >
                   Factor grupal
                 </button>
               </div>
               <DecimalInput
                 value={globalK}
-                disabled={soloLectura}
+                disabled={edicionBloqueada}
+                id="pt-global-k"
                 onValueChange={handleGlobalKChange}
                 className="w-24 rounded border border-[var(--border)] px-3 py-2 text-sm numeric disabled:bg-[var(--surface-muted)]"
                 aria-label="Valor grupal del factor de cobertura k"
@@ -299,7 +284,7 @@ export default function FormularioReferencia({
                 aria-label="Archivo CSV de resultados"
                 buttonLabel="Elegir CSV"
                 fileName={importFile?.name ?? null}
-                disabled={soloLectura}
+                disabled={edicionBloqueada || importStatus === 'saving' || importStatus === 'previewing'}
                 onChange={(event) => {
                   setImportFile(event.target.files?.[0] ?? null)
                   setImportPreview(null)
@@ -311,31 +296,32 @@ export default function FormularioReferencia({
                 type="button"
                 onClick={() => void handlePreviewImport()}
                 className="btn-outline"
-                disabled={soloLectura || importStatus === 'previewing' || !importFile}
+                disabled={edicionBloqueada || importStatus === 'previewing' || importStatus === 'saving' || !importFile}
               >
-                Previsualizar
+                {importStatus === 'previewing' ? 'Leyendo…' : 'Previsualizar'}
               </button>
               <button
                 type="button"
                 onClick={() => void handleImportSave()}
                 className="btn-primary"
                 disabled={
-                  soloLectura ||
+                  edicionBloqueada ||
+                  importStatus === 'previewing' ||
                   importStatus === 'saving' ||
                   !importPreview ||
                   importPreview.errors.length > 0 ||
                   importPreview.cells.length === 0
                 }
               >
-                Cargar datos
+                {importStatus === 'saving' ? 'Cargando…' : 'Cargar datos'}
               </button>
               <button
                 type="button"
                 onClick={() => void handleLimpiar()}
                 className="btn-outline"
-                disabled={soloLectura || importStatus === 'saving'}
+                disabled={edicionBloqueada || importStatus === 'saving' || importStatus === 'previewing'}
               >
-                {importStatus === 'saving' ? 'Limpiando…' : 'Limpiar datos'}
+                {clearing ? 'Limpiando…' : 'Limpiar datos'}
               </button>
             </div>
           </div>

@@ -95,5 +95,5 @@ export function statsWarnings(input: {
 }
 
 function formatNum(value: number): string {
-  return Number(value.toPrecision(6)).toLocaleString('es-CO', { maximumFractionDigits: 6 })
+  return Number(value.toPrecision(6)).toLocaleString('es-CO', { maximumFractionDigits: 6, useGrouping: false })
 }

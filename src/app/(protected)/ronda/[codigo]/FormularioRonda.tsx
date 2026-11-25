@@ -63,7 +63,7 @@ export default function FormularioRonda({
     importFileInputRef,
     cerrada,
     enBorrador,
-    soloLectura,
+    edicionBloqueada,
     hasPTConfig,
     hasParticipantCodes,
     totalCells,
@@ -203,7 +203,7 @@ export default function FormularioRonda({
 
           {!hasParticipantCodes && (
             <div className="rounded-lg border border-warning-border bg-warning-soft px-4 py-3 text-sm text-warning-strong">
-              No tienes asignado `participant_id` o `replicate`. Solicita al coordinador completar esa configuración.
+              Falta tu código de participante PT o tu código de réplica. Solicita al coordinador completar esa configuración.
             </div>
           )}
 
@@ -246,19 +246,19 @@ export default function FormularioRonda({
                 aria-label="Archivo CSV de resultados"
                 buttonLabel="Elegir CSV"
                 fileName={importFile?.name ?? null}
-                disabled={soloLectura}
-                onChange={(event) => {
-                    setImportFile(event.target.files?.[0] ?? null)
-                    setImportPreview(null)
-                    setImportStatus('idle')
-                    setImportMessage(null)
-                  }}
-              />
+                  disabled={edicionBloqueada || importStatus === 'saving' || importStatus === 'previewing'}
+                  onChange={(event) => {
+                      setImportFile(event.target.files?.[0] ?? null)
+                      setImportPreview(null)
+                      setImportStatus('idle')
+                      setImportMessage(null)
+                    }}
+                />
                 <button
                   type="button"
                   onClick={() => void handlePreviewImport()}
                   className="btn-outline"
-                  disabled={soloLectura || importStatus === 'previewing' || !importFile}
+                  disabled={edicionBloqueada || importStatus === 'previewing' || importStatus === 'saving' || !importFile}
                 >
                   {importStatus === 'previewing' ? 'Leyendo…' : 'Previsualizar'}
                 </button>
@@ -267,7 +267,8 @@ export default function FormularioRonda({
                   onClick={() => void handleImportSave()}
                   className="btn-primary"
                   disabled={
-                    soloLectura ||
+                    edicionBloqueada ||
+                    importStatus === 'previewing' ||
                     importStatus === 'saving' ||
                     !importPreview ||
                     importPreview.errors.length > 0 ||
@@ -350,23 +351,24 @@ export default function FormularioRonda({
               <button
                 type="button"
                 onClick={() => handleKModeChange('individual')}
-                className={`rounded px-3 py-1 ${kMode === 'individual' ? 'bg-[var(--pt-primary)] text-white' : 'text-[var(--foreground-muted)]'}`}
-                disabled={soloLectura}
+                className={`rounded px-3 py-1 ${kMode === 'individual' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
+                disabled={edicionBloqueada}
               >
                 Factor individual
               </button>
               <button
                 type="button"
                 onClick={() => handleKModeChange('grupal')}
-                className={`rounded px-3 py-1 ${kMode === 'grupal' ? 'bg-[var(--pt-primary)] text-white' : 'text-[var(--foreground-muted)]'}`}
-                disabled={soloLectura}
+                className={`rounded px-3 py-1 ${kMode === 'grupal' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
+                disabled={edicionBloqueada}
               >
                 Factor grupal
               </button>
             </div>
             <DecimalInput
               value={globalK}
-              disabled={soloLectura}
+              disabled={edicionBloqueada}
+              id="pt-global-k"
               onValueChange={handleGlobalKChange}
               className="w-24 rounded border border-[var(--border)] px-3 py-2 text-sm numeric disabled:bg-[var(--surface-muted)]"
               aria-label="Valor grupal del factor de cobertura k"

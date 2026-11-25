@@ -41,11 +41,6 @@ function parseText(formData: FormData, key: string) {
   return String(formData.get(key) ?? '').trim()
 }
 
-function parseNumber(formData: FormData, key: string) {
-  const val = parseText(formData, key)
-  return val ? parseInt(val, 10) : null
-}
-
 async function ensureDefaultSampleGroup(rondaId: string) {
   const existing = await listPTSampleGroups(rondaId)
   const found = existing.find((row) => row.sample_group === 'A')
@@ -238,7 +233,8 @@ export async function updateParticipantePTAction(formData: FormData) {
   const rondaId = parseText(formData, 'ronda_id')
   const participanteId = parseText(formData, 'participante_id')
   const participantCode = parseText(formData, 'participant_code') || null
-  const replicateCode = parseNumber(formData, 'replicate_code')
+  const replicateInput = parseText(formData, 'replicate_code')
+  const replicateCode = replicateInput ? Number(replicateInput) : null
   let targetUrl = errorUrl(rondaId, 'Error al actualizar el participante PT.')
 
   try {
@@ -246,8 +242,8 @@ export async function updateParticipantePTAction(formData: FormData) {
       throw new Error('Datos incompletos para actualizar el participante PT.')
     }
 
-    if (replicateCode !== null && replicateCode < 1) {
-      throw new Error('El código de réplica debe ser mayor o igual a 1.')
+    if (replicateCode !== null && !Number.isFinite(replicateCode)) {
+      throw new Error('El código de réplica debe ser un número válido.')
     }
 
     await updateParticipantePT(participanteId, participantCode, replicateCode)

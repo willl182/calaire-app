@@ -284,7 +284,9 @@ export const updateParticipanteAdminDefinition = defineAgentMutation({
       if (duplicate) throw new Error('Ya existe otro cupo con ese código en la ronda.')
     }
 
-    await assertReplicateCodeManual(ctx, participante.rondaId, participanteId, participantProfile, replicateCode)
+    if (replicateCode !== participante.replicateCode) {
+      await assertReplicateCodeManual(ctx, participante.rondaId, participanteId, participantProfile, replicateCode)
+    }
 
     await ctx.db.patch(participanteId, {
       email: normalizedEmail,

@@ -187,8 +187,8 @@ test('edicion manual: Configuracion PT y edicion de admin rechazan codigos fuera
   await expect(asAdmin.mutation(api.pt.index.updateParticipantePT, { participanteId: lab, participantCode: 'LAB001', replicateCode: 3 })).rejects.toThrow(/Ya existe otro cupo/)
   await expect(asAdmin.mutation(api.pt.index.updateParticipantePT, { participanteId: ref, participantCode: 'REF001', replicateCode: 4 })).rejects.toThrow(/referencia siempre lleva/)
   await expect(
-    asAdmin.mutation(api.rondas.index.updateParticipanteAdmin, { participanteId: otro, email: 'otro@x', participantProfile: 'member_special', participantCode: 'LAB002', replicateCode: 3 })
-  ).rejects.toThrow(/referencia siempre lleva/)
+    asAdmin.mutation(api.rondas.index.updateParticipanteAdmin, { participanteId: otro, email: 'otro@x', participantProfile: 'member_special', participantCode: 'LAB002', replicateCode: 2 })
+  ).rejects.toThrow(/Ya existe otro cupo/)
   await expect(
     asAdmin.mutation(api.rondas.index.addParticipante, { rondaId, workosUserId: 'nuevo', email: 'n@x', participantProfile: 'member', replicateCode: 1 })
   ).rejects.toThrow(/reservado a la referencia/)
@@ -198,9 +198,7 @@ test('edicion manual: Configuracion PT y edicion de admin rechazan codigos fuera
   expect(await codesByUser(t, rondaId)).toEqual({ ref: 1, lab: 5, otro: null })
 })
 
-test('agent API addParticipante asigna codigo de replica', async () => {
-  const t = convexTest(schema, modules)
-  const rondaId = await seedRonda(t)
+async function seedAgentKey(t: ReturnType<typeof convexTest>) {
   const apiKey = 'k'.repeat(40)
   const apiKeyHash = await sha256(apiKey)
   await t.run(async (ctx) => {
@@ -212,9 +210,53 @@ test('agent API addParticipante asigna codigo de replica', async () => {
       apiKeyHash, claimId, email: 'agent@lab.test', scopes: ['calaire.agent.admin'], expiresAt: Date.now() + 1e6, createdAt: Date.now(),
     })
   })
+  return apiKey
+}
+
+test('agent API addParticipante asigna código de réplica', async () => {
+  const t = convexTest(schema, modules)
+  const rondaId = await seedRonda(t)
+  const apiKey = await seedAgentKey(t)
 
   await t.mutation(api.agent.index.addParticipante, { apiKey, rondaId, workosUserId: 'ag', email: 'ag@lab.test', participantProfile: 'member' })
   expect(await codesByUser(t, rondaId)).toEqual({ ag: 2 })
+})
+
+test('las tres ediciones conservan la réplica heredada si el formulario devuelve el mismo código', async () => {
+  const t = convexTest(schema, modules)
+  const asAdmin = t.withIdentity(ADMIN)
+  const rondaId = await seedRonda(t)
+  const apiKey = await seedAgentKey(t)
+  const participantProfile = 'member' as const
+  const participanteId = await t.run((ctx) =>
+    ctx.db.insert('rondaParticipantes', { rondaId, workosUserId: 'lab', email: 'lab@x', participantProfile, replicateCode: 1, invitadoAt: 1 })
+  )
+  const replicateCode = 1
+
+  await asAdmin.mutation(api.rondas.index.updateParticipanteAdmin, { participanteId, participantProfile, replicateCode, email: 'admin@x', participantCode: 'ADM' })
+  await t.mutation(api.agent.index.updateParticipanteAdmin, { apiKey, participanteId, participantProfile, replicateCode, email: 'agente@x', participantCode: 'AGT' })
+  await asAdmin.mutation(api.pt.index.updateParticipantePT, { participanteId, replicateCode, participantCode: 'LPT' })
+
+  expect(await t.run((ctx) => ctx.db.get(participanteId))).toMatchObject({ email: 'agente@x', participantCode: 'LPT', replicateCode: 1 })
+  await expect(t.mutation(api.agent.index.updateParticipanteAdmin, {
+    apiKey, participanteId, participantProfile, replicateCode: 0, email: 'agente@x', participantCode: 'AGT',
+  })).rejects.toThrow(/entero mayor o igual a 1/)
+})
+
+test('la referencia adicional recibe y puede editar una réplica mayor o igual a 2', async () => {
+  const t = convexTest(schema, modules)
+  const asAdmin = t.withIdentity(ADMIN)
+  const rondaId = await seedRonda(t)
+  await asAdmin.mutation(api.rondas.index.addReferenceSlot, { rondaId, workosUserId: 'ref1', email: 'ref1@x' })
+  const secondary = await asAdmin.mutation(api.rondas.index.addParticipante, {
+    rondaId, workosUserId: 'ref2', email: 'ref2@x', participantProfile: 'member_special',
+  })
+  expect(await codesByUser(t, rondaId)).toEqual({ ref1: 1, ref2: 2 })
+  await asAdmin.mutation(api.pt.index.updateParticipantePT, { participanteId: secondary, replicateCode: 3, participantCode: 'REF2' })
+  await expect(asAdmin.mutation(api.pt.index.updateParticipantePT, {
+    participanteId: secondary, replicateCode: 1, participantCode: 'REF2',
+  })).rejects.toThrow(/otro cupo con el código de réplica 1/)
+  expect(await codesByUser(t, rondaId)).toEqual({ ref1: 1, ref2: 3 })
 })
 
 test('migracion backfillReplicateCodes rellena huecos, es idempotente y no reasigna codigos validos', async () => {
@@ -281,4 +323,22 @@ test('migracion: excluye rondas con envios finales salvo que se incluyan de form
   const incluida = await t.mutation(internal.migrations.backfillReplicateCodes, { dryRun: false, incluirRondasConResultados: [rondaId] })
   expect(incluida).toMatchObject({ cambios: 1, renumerados: 1, updated: 1, excluidas: [] })
   expect(await codesByUser(t, rondaId)).toEqual({ ref: 1, lab: 2 })
+})
+
+test('el alta de una referencia adicional conserva el 1 de la principal aunque otro cupo heredado lo duplique', async () => {
+  const t = convexTest(schema, modules)
+  const asAdmin = t.withIdentity(ADMIN)
+  const rondaId = await seedRonda(t)
+  await t.run(async (ctx) => {
+    await ctx.db.insert('rondaParticipantes', {
+      rondaId, workosUserId: 'lab', email: 'lab@x', participantProfile: 'member', replicateCode: 1, invitadoAt: 1,
+    })
+    await ctx.db.insert('rondaParticipantes', {
+      rondaId, workosUserId: 'ref1', email: 'ref1@x', participantProfile: 'member_special', replicateCode: 1, invitadoAt: 2,
+    })
+  })
+  await asAdmin.mutation(api.rondas.index.addParticipante, {
+    rondaId, workosUserId: 'ref2', email: 'ref2@x', participantProfile: 'member_special',
+  })
+  expect(await codesByUser(t, rondaId)).toEqual({ lab: 1, ref1: 1, ref2: 2 })
 })
