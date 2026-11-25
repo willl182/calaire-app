@@ -5,6 +5,7 @@ import QRCode from 'qrcode'
 import { v } from 'convex/values'
 import { internalAction } from '../_generated/server'
 import { internal } from '../_generated/api'
+import { driveConfigurado, subirArchivoDrive } from '../_lib/driveNode'
 
 function ascii(value: string) { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '') }
 
@@ -29,9 +30,17 @@ export const generate = internalAction({
       page.drawText('Este certificado acredita exclusivamente la participacion y no implica un desempeno satisfactorio.', { x: 90, y: 225, size: 11, font, color: rgb(0.45, 0.18, 0.05) })
       page.drawText(ascii(`Emitido: ${new Date().toISOString().slice(0, 10)}`), { x: 90, y: 170, size: 11, font })
       const qr = await pdf.embedPng(qrDataUrl); page.drawImage(qr, { x: 650, y: 70, width: 120, height: 120 }); page.drawText('Verificacion', { x: 675, y: 55, size: 9, font })
-      const bytes = await pdf.save()
-      const storageId = await ctx.storage.store(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }))
-      await ctx.runMutation(internal.pt.certificates.markResult, { certificateId, storageId, error: null })
+      const bytes = new Uint8Array(await pdf.save())
+      if (driveConfigurado()) {
+        // F3: Drive es el almacén oficial; el participante descarga por `/api/archivos/<id>`.
+        const nombre = `certificado-${data.ronda.codigo}-${data.participantCode}.pdf`
+        const subido = await subirArchivoDrive({ nombre, mimeType: 'application/pdf', bytes, ruta: ['Rondas', data.ronda.codigo, 'Certificados'] })
+        await ctx.runMutation(internal.pt.certificates.markResultDrive, { certificateId, nombre, ...subido })
+      } else {
+        // Sin credenciales de Drive en Convex: se conserva el comportamiento heredado.
+        const storageId = await ctx.storage.store(new Blob([bytes], { type: 'application/pdf' }))
+        await ctx.runMutation(internal.pt.certificates.markResult, { certificateId, storageId, error: null })
+      }
     } catch (error) {
       await ctx.runMutation(internal.pt.certificates.markResult, { certificateId, storageId: null, error: error instanceof Error ? error.message.slice(0, 500) : 'Error de generación.' })
     }
