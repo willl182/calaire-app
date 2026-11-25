@@ -20,7 +20,20 @@ export type SgcDriveDefinitivoArchivo = {
   size?: number | null
   tipo?: string | null
 }
-export type SgcDriveDefinitivo = SgcDriveDefinitivoEnlace | SgcDriveDefinitivoArchivo
+/** F2: archivo cargado en la app y guardado en Drive (objeto `archivos`); se descarga por `/api/archivos/<id>`. */
+export type SgcDriveDefinitivoArchivoApp = {
+  archivoId: string
+  fileName?: string | null
+  contentType?: string | null
+  size?: number | null
+  tipo?: string | null
+}
+export type SgcDriveDefinitivo = SgcDriveDefinitivoEnlace | SgcDriveDefinitivoArchivoApp | SgcDriveDefinitivoArchivo
+
+/** URL de descarga del definitivo cargado en la app (Drive o heredado), o null si es un enlace. */
+export function urlDefinitivoArchivo(definitivo: SgcDriveDefinitivo | null | undefined) {
+  return definitivo && 'archivoId' in definitivo ? `/api/archivos/${encodeURIComponent(definitivo.archivoId)}` : null
+}
 
 export type SgcDriveRecurso = {
   _id: string
@@ -115,6 +128,7 @@ export async function upsertDriveRecurso(args: {
     definitivo: args.definitivo as
       | SgcDriveDefinitivoEnlace
       | (Omit<SgcDriveDefinitivoArchivo, 'storageId'> & { storageId: Id<'_storage'> })
+      | (Omit<SgcDriveDefinitivoArchivoApp, 'archivoId'> & { archivoId: Id<'archivos'> })
       | null
       | undefined,
   }, { token })

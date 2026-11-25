@@ -3,6 +3,7 @@ import { internalMutation, internalQuery, mutation, query } from '../_generated/
 import { internal } from '../_generated/api'
 import { requireAdminIdentity, requireParticipantForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
+import { urlDeRef } from '../archivos/vinculo'
 
 export const getGenerationData = internalQuery({
   args: { certificateId: v.id('ptCertificados') },
@@ -36,6 +37,36 @@ export const markResult = internalMutation({
   },
 })
 
+/** F3: registra el certificado subido a Drive como `archivo` del participante. */
+export const markResultDrive = internalMutation({
+  args: { certificateId: v.id('ptCertificados'), nombre: v.string(), driveFileId: v.string(), driveFolderId: v.string(), tamano: v.number() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.certificateId)
+    if (!row) return null
+    const now = Date.now()
+    const archivoId = await ctx.db.insert('archivos', {
+      proveedor: 'drive',
+      driveFileId: args.driveFileId,
+      driveFolderId: args.driveFolderId,
+      storageId: null,
+      nombre: args.nombre,
+      mimeType: 'application/pdf',
+      tamano: args.tamano,
+      rondaId: row.rondaId,
+      entidadTipo: 'ptCertificados',
+      entidadId: row._id,
+      visibilidad: 'participante',
+      rondaParticipanteId: row.rondaParticipanteId,
+      estado: 'activo',
+      subidoPor: 'sistema',
+      subidoAt: now,
+      confirmadoAt: now,
+    })
+    await ctx.db.patch(args.certificateId, { estado: 'generado', archivoId, error: null, updatedAt: now })
+    return archivoId
+  },
+})
+
 export const retry = mutation({
   args: { certificateId: v.id('ptCertificados') },
   handler: async (ctx, { certificateId }) => {
@@ -52,7 +83,7 @@ export const getMine = query({
   handler: async (ctx, { rondaId }) => {
     const { participante } = await requireParticipantForRonda(ctx, rondaId)
     const row = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', rondaId).eq('rondaParticipanteId', participante._id)).unique()
-    return row ? { id: row._id, estado: row.estado, url: row.estado === 'generado' && row.storageId ? await ctx.storage.getUrl(row.storageId) : null } : null
+    return row ? { id: row._id, estado: row.estado, url: row.estado === 'generado' ? await urlDeRef(ctx, row) : null } : null
   },
 })
 
@@ -61,9 +92,9 @@ export const getMineDownload = mutation({
   handler: async (ctx, { rondaId }) => {
     const { participante, identity } = await requireParticipantForRonda(ctx, rondaId)
     const row = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', rondaId).eq('rondaParticipanteId', participante._id)).unique()
-    if (!row || row.estado !== 'generado' || !row.storageId) return null
+    if (!row || row.estado !== 'generado' || (!row.storageId && !row.archivoId)) return null
     await writeAudit(ctx, { rondaId, actor: identity.subject, evento: 'pt.certificado.descargado', targetTipo: 'ptCertificados', targetId: row._id })
-    return { url: await ctx.storage.getUrl(row.storageId), nombreArchivo: `certificado-${row._id}.pdf` }
+    return { url: await urlDeRef(ctx, row), nombreArchivo: `certificado-${row._id}.pdf` }
   },
 })
 

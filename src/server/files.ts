@@ -1,0 +1,373 @@
+import 'server-only'
+import { fetchMutation, fetchQuery } from 'convex/nextjs'
+import { api } from '@/convex/_generated/api'
+import type { Id } from '@/convex/_generated/dataModel'
+import {
+  contentDisposition,
+  MULTIPLO_TROZO_DRIVE,
+  TAMANO_MAXIMO_POR_DEFECTO,
+  TAMANO_TROZO,
+  TIPOS_PERMITIDOS_POR_DEFECTO,
+  urlDescargaArchivo,
+  type VisibilidadArchivo,
+} from '@/lib/archivos'
+import { withAuth } from '@workos-inc/authkit-nextjs'
+import {
+  createGoogleDriveFolder,
+  createGoogleDriveResumableSession,
+  findGoogleDriveFolder,
+  fetchGoogleDriveFileMedia,
+  googleDriveRootFolderId,
+  trashGoogleDriveFile,
+  uploadGoogleDriveChunk,
+} from '@/server/google-drive'
+
+// F1 (DIAG 4.6): módulo único de archivos. Drive es el almacén; Convex guarda
+// metadatos y permisos. El navegador nunca habla con Drive: sube por trozos a
+// `/api/archivos/subidas/<uploadId>` y descarga desde `/api/archivos/<id>`.
+
+/** Error con estado HTTP y mensaje en español apto para mostrar al usuario. */
+export class ArchivoError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly extra: Record<string, unknown> = {},
+  ) {
+    super(message)
+    this.name = 'ArchivoError'
+  }
+}
+
+export type DestinoArchivo = {
+  visibilidad: VisibilidadArchivo
+  /** Carpeta de Drive destino ya resuelta. Tiene prioridad sobre `ruta`. */
+  carpetaDriveId?: string | null
+  /** Ruta bajo «Archivos de la aplicación» en la raíz (p. ej. `['R-2026-01', 'SGC', 'F-PSEA-19']`). Se crea si no existe. */
+  ruta?: readonly string[]
+  rondaId?: string | null
+  rondaParticipanteId?: string | null
+  entidadTipo?: string | null
+  entidadId?: string | null
+}
+
+export type IniciarSubidaArgs = {
+  nombre: string
+  mimeType: string
+  tamano: number
+  destino: DestinoArchivo
+  tiposPermitidos?: readonly string[]
+  tamanoMaximo?: number
+}
+
+export type ResultadoTrozo =
+  | { completo: false; recibidos: number }
+  | { completo: true; archivoId: string; url: string }
+
+function traducirErrorConvex(error: unknown): ArchivoError {
+  if (error instanceof ArchivoError) return error
+  const message = error instanceof Error ? error.message : ''
+  if (/Permisos|acceso/i.test(message)) return new ArchivoError(403, 'No tiene permiso para esta operación.')
+  if (/Autenticacion/i.test(message)) return new ArchivoError(401, 'Inicie sesión para continuar.')
+  if (/ya no está pendiente/i.test(message)) return new ArchivoError(409, 'La subida ya terminó o fue cancelada.')
+  if (/no encontrad|Validator|does not match|ArgumentValidationError/i.test(message)) {
+    return new ArchivoError(404, 'Archivo no encontrado.')
+  }
+  console.error('[archivos] error de Convex', error)
+  return new ArchivoError(500, 'No fue posible completar la operación con el archivo.')
+}
+
+async function convex<T>(fn: (token: string) => Promise<T>): Promise<T> {
+  // Sin `ensureSignedIn`: en un route handler debe responder 401, no redirigir.
+  const { accessToken: token } = await withAuth()
+  if (!token) throw new ArchivoError(401, 'Inicie sesión para continuar.')
+  try {
+    return await fn(token)
+  } catch (error) {
+    throw traducirErrorConvex(error)
+  }
+}
+
+export const CARPETA_ARCHIVOS_APP = 'Archivos de la aplicación'
+const carpetasCache = new Map<string, string>()
+
+function nombreCarpetaSeguro(nombre: string) {
+  return nombre.replace(/[\\/]/g, '-').trim().slice(0, 120) || 'sin-nombre'
+}
+
+/** Busca o crea `raíz / Archivos de la aplicación / ...ruta` y devuelve el id de la última carpeta. */
+export async function carpetaArchivos(ruta: readonly string[]): Promise<string> {
+  let padre = googleDriveRootFolderId()
+  const segmentos = [CARPETA_ARCHIVOS_APP, ...ruta.map(nombreCarpetaSeguro)]
+  let clave = padre
+  for (const nombre of segmentos) {
+    clave = `${clave}/${nombre}`
+    const cacheada = carpetasCache.get(clave)
+    if (cacheada) {
+      padre = cacheada
+      continue
+    }
+    const existente = await findGoogleDriveFolder({ name: nombre, parentId: padre })
+    const id = existente?.id ?? (await createGoogleDriveFolder({ name: nombre, parentId: padre })).id
+    carpetasCache.set(clave, id)
+    padre = id
+  }
+  return padre
+}
+
+/** Solo para tests. */
+export function limpiarCacheCarpetas() {
+  carpetasCache.clear()
+}
+
+async function resolverCarpeta(destino: DestinoArchivo) {
+  if (destino.carpetaDriveId?.trim()) return destino.carpetaDriveId.trim()
+  try {
+    return destino.ruta?.length ? await carpetaArchivos(destino.ruta) : googleDriveRootFolderId()
+  } catch (error) {
+    console.error('[archivos] no se resolvió la carpeta destino', error)
+    throw new ArchivoError(502, 'No fue posible preparar la carpeta del archivo. Intente de nuevo.')
+  }
+}
+
+function archivoId(id: string) {
+  return id as Id<'archivos'>
+}
+
+/** Valida y crea el registro `pendiente` y la sesión resumable. Devuelve el id de subida (nunca la URL de Drive). */
+export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId: string; tamanoTrozo: number }> {
+  const nombre = args.nombre.trim()
+  if (!nombre || nombre.length > 200) throw new ArchivoError(400, 'El nombre del archivo no es válido.')
+  const tipos = args.tiposPermitidos ?? TIPOS_PERMITIDOS_POR_DEFECTO
+  if (!tipos.includes(args.mimeType)) throw new ArchivoError(415, 'Este tipo de archivo no está permitido.')
+  const maximo = args.tamanoMaximo ?? TAMANO_MAXIMO_POR_DEFECTO
+  if (!Number.isInteger(args.tamano) || args.tamano <= 0) throw new ArchivoError(400, 'El archivo está vacío.')
+  if (args.tamano > maximo) throw new ArchivoError(413, 'El archivo supera el tamaño máximo permitido.')
+
+  const carpeta = await resolverCarpeta(args.destino)
+  const id = await convex((token) =>
+    fetchMutation(api.archivos.index.crearArchivoPendiente, {
+      nombre,
+      mimeType: args.mimeType,
+      tamano: args.tamano,
+      driveFolderId: carpeta,
+      visibilidad: args.destino.visibilidad,
+      rondaId: (args.destino.rondaId ?? null) as Id<'rondas'> | null,
+      rondaParticipanteId: (args.destino.rondaParticipanteId ?? null) as Id<'rondaParticipantes'> | null,
+      entidadTipo: args.destino.entidadTipo ?? null,
+      entidadId: args.destino.entidadId ?? null,
+    }, { token }),
+  )
+
+  let sesion: string
+  try {
+    sesion = await createGoogleDriveResumableSession({ name: nombre, mimeType: args.mimeType, size: args.tamano, parentId: carpeta })
+  } catch (error) {
+    console.error('[archivos] no se creó la sesión resumable', error)
+    await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { archivoId: id }, { token })).catch(() => undefined)
+    throw new ArchivoError(502, 'No fue posible preparar la subida. Intente de nuevo.')
+  }
+  await convex((token) => fetchMutation(api.archivos.index.registrarSesionSubida, { archivoId: id, driveSesionUrl: sesion }, { token }))
+  return { uploadId: id, tamanoTrozo: TAMANO_TROZO }
+}
+
+/** Reenvía un trozo a la sesión resumable. Si es el último, confirma el archivo. */
+export async function subirTrozo(uploadId: string, args: { inicio: number; cuerpo: Uint8Array }): Promise<ResultadoTrozo> {
+  const id = archivoId(uploadId)
+  const sesion = await convex((token) => fetchQuery(api.archivos.index.sesionSubida, { archivoId: id }, { token }))
+  if (!sesion) throw new ArchivoError(404, 'La subida no existe o ya terminó.')
+  const largo = args.cuerpo.byteLength
+  if (args.inicio !== sesion.bytesRecibidos) {
+    throw new ArchivoError(409, 'El trozo no corresponde al progreso de la subida.', { recibidos: sesion.bytesRecibidos })
+  }
+  if (largo === 0 || largo > TAMANO_TROZO) throw new ArchivoError(413, 'El trozo de la subida no tiene un tamaño válido.')
+  const fin = args.inicio + largo
+  if (fin > sesion.tamano) throw new ArchivoError(400, 'El trozo excede el tamaño declarado del archivo.')
+  if (fin < sesion.tamano && largo % MULTIPLO_TROZO_DRIVE !== 0) {
+    throw new ArchivoError(400, 'El trozo de la subida no tiene un tamaño válido.')
+  }
+
+  let resultado
+  try {
+    resultado = await uploadGoogleDriveChunk({ sessionUrl: sesion.driveSesionUrl, chunk: args.cuerpo, start: args.inicio, total: sesion.tamano })
+  } catch (error) {
+    console.error('[archivos] Drive rechazó el trozo', error)
+    throw new ArchivoError(502, 'No fue posible guardar el archivo. Intente de nuevo.')
+  }
+  if (!resultado.complete) {
+    const recibidos = resultado.received
+    await convex((token) => fetchMutation(api.archivos.index.avanzarSubida, { archivoId: id, bytesRecibidos: recibidos }, { token }))
+    return { completo: false, recibidos }
+  }
+  await confirmarSubida(uploadId, { driveFileId: resultado.fileId, tamano: resultado.size })
+  return { completo: true, archivoId: uploadId, url: urlDescarga(uploadId) }
+}
+
+/** Marca el archivo como `activo` con su id de Drive y tamaño final. */
+export async function confirmarSubida(uploadId: string, args: { driveFileId: string; tamano: number }) {
+  await convex((token) =>
+    fetchMutation(api.archivos.index.confirmarArchivo, { archivoId: archivoId(uploadId), driveFileId: args.driveFileId, tamano: args.tamano }, { token }),
+  )
+}
+
+/** URL propia de descarga (nunca un enlace de Drive). */
+export function urlDescarga(id: string) {
+  return urlDescargaArchivo(id)
+}
+
+/** Marca `retirado` y manda el binario a la papelera de Drive (no lo borra). */
+export async function retirar(id: string) {
+  const resultado = await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { archivoId: archivoId(id) }, { token }))
+  if (resultado.proveedor === 'drive' && resultado.driveFileId) {
+    try {
+      await trashGoogleDriveFile(resultado.driveFileId)
+    } catch (error) {
+      // El registro ya no es descargable desde la app; el binario queda en Drive.
+      console.error('[archivos] no se pudo mandar a la papelera', resultado.driveFileId, error)
+      throw new ArchivoError(502, 'El archivo se retiró de la aplicación, pero no se pudo mover a la papelera de Drive.')
+    }
+  }
+}
+
+/** Respuesta en streaming con el contenido, tras comprobar el permiso en Convex. */
+export async function abrirDescarga(id: string, options: { range?: string | null; inline?: boolean } = {}): Promise<Response> {
+  const acceso = await convex((token) => fetchQuery(api.archivos.index.accesoArchivo, { archivoId: archivoId(id) }, { token }))
+  if (!acceso) throw new ArchivoError(404, 'Archivo no encontrado.')
+
+  let upstream: Response
+  try {
+    if (acceso.proveedor === 'drive' && acceso.driveFileId) {
+      upstream = await fetchGoogleDriveFileMedia(acceso.driveFileId, { range: options.range })
+    } else if (acceso.storageUrl) {
+      upstream = await fetch(acceso.storageUrl, { headers: options.range ? { Range: options.range } : {} })
+    } else {
+      throw new ArchivoError(404, 'Archivo no encontrado.')
+    }
+  } catch (error) {
+    if (error instanceof ArchivoError) throw error
+    console.error('[archivos] error al leer el almacén', error)
+    throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+  }
+  if (upstream.status === 416) throw new ArchivoError(416, 'Rango de bytes no válido.')
+  if (!upstream.ok || !upstream.body) {
+    console.error('[archivos] el almacén respondió', upstream.status)
+    throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+  }
+
+  const headers = new Headers({
+    'Content-Type': acceso.mimeType,
+    'Content-Disposition': contentDisposition(acceso.nombre, options.inline ? 'inline' : 'attachment'),
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
+  })
+  for (const nombre of ['content-length', 'content-range']) {
+    const valor = upstream.headers.get(nombre)
+    if (valor) headers.set(nombre, valor)
+  }
+  return new Response(upstream.body, { status: upstream.status === 206 ? 206 : 200, headers })
+}
+
+/** Variante para server actions: nunca lanza; devuelve `{ error }` con mensaje en español. */
+export async function iniciarSubidaSegura(args: IniciarSubidaArgs): Promise<{ uploadId: string; tamanoTrozo: number } | { error: string }> {
+  try {
+    return await iniciarSubida(args)
+  } catch (error) {
+    const e = traducirErrorConvex(error)
+    return { error: e.message }
+  }
+}
+
+/**
+ * Subida desde el servidor (archivos generados o recibidos en una server action):
+ * misma validación y misma sesión resumable, troceada aquí. Devuelve el id del archivo activo.
+ */
+export async function subirArchivoServidor(args: Omit<IniciarSubidaArgs, 'tamano'> & { contenido: Uint8Array | ArrayBuffer | Blob }) {
+  const bytes =
+    args.contenido instanceof Uint8Array
+      ? args.contenido
+      : new Uint8Array(args.contenido instanceof Blob ? await args.contenido.arrayBuffer() : args.contenido)
+  const { uploadId } = await iniciarSubida({ ...args, tamano: bytes.byteLength })
+  let inicio = 0
+  for (;;) {
+    const cuerpo = bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, bytes.byteLength))
+    const r = await subirTrozo(uploadId, { inicio, cuerpo })
+    if (r.completo) return { archivoId: r.archivoId, url: r.url, nombre: args.nombre.trim(), mimeType: args.mimeType, tamano: bytes.byteLength }
+    inicio = r.recibidos
+  }
+}
+
+/** Lee el contenido completo de un archivo (con permiso del usuario actual). Para exportaciones del servidor. */
+export async function leerArchivo(id: string): Promise<Uint8Array> {
+  const respuesta = await abrirDescarga(id)
+  return new Uint8Array(await respuesta.arrayBuffer())
+}
+
+/** Lee bytes desde una URL de archivo de la app (`/api/archivos/<id>`) o desde una URL firmada heredada. */
+export async function leerContenidoDeUrl(url: string): Promise<Uint8Array> {
+  const propio = url.match(/^\/api\/archivos\/([^/?#]+)/)
+  if (propio) return leerArchivo(decodeURIComponent(propio[1]))
+  const respuesta = await fetch(url)
+  if (!respuesta.ok) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+  return new Uint8Array(await respuesta.arrayBuffer())
+}
+
+/**
+ * Respuesta de descarga a partir de la URL que devuelve un dominio: archivo propio
+ * (`/api/archivos/<id>`, con permiso de Convex) o URL firmada heredada de Convex Storage.
+ */
+export async function respuestaDesdeUrl(url: string, heredado: { nombre: string; mimeType: string }): Promise<Response> {
+  const propio = url.match(/^\/api\/archivos\/([^/?#]+)/)
+  if (propio) return abrirDescarga(decodeURIComponent(propio[1]))
+  const upstream = await fetch(url)
+  if (!upstream.ok || !upstream.body) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+  return new Response(upstream.body, {
+    headers: {
+      'Content-Type': heredado.mimeType,
+      'Content-Disposition': contentDisposition(heredado.nombre),
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+
+async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string }) {
+  const sesion = await createGoogleDriveResumableSession({ name: args.nombre, mimeType: args.mimeType, size: args.bytes.byteLength, parentId: args.carpeta })
+  let inicio = 0
+  for (;;) {
+    const chunk = args.bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, args.bytes.byteLength))
+    const r = await uploadGoogleDriveChunk({ sessionUrl: sesion, chunk, start: inicio, total: args.bytes.byteLength })
+    if (r.complete) return r
+    inicio = r.received
+  }
+}
+
+/**
+ * F3, fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
+ * (`proveedor: 'convex'`) y cambia su proveedor. `dryRun = true` por defecto: solo lista.
+ * Conserva el `storageId` (no borra nada en Convex Storage). Solo administración.
+ */
+export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite?: number } = {}) {
+  const { dryRun = true, limite = 20 } = opciones
+  const pendientes = await convex((token) => fetchQuery(api.archivos.index.heredadosPendientesDeCopia, { limite }, { token }))
+  if (dryRun) return { dryRun, pendientes: pendientes.map((p) => ({ archivoId: p.archivoId, nombre: p.nombre, mimeType: p.mimeType, tamano: p.tamano, rondaId: p.rondaId, entidadTipo: p.entidadTipo })), copiados: [], fallidos: [] }
+  const copiados: string[] = []
+  const fallidos: Array<{ archivoId: string; error: string }> = []
+  for (const archivo of pendientes) {
+    try {
+      if (!archivo.storageUrl) throw new Error('Sin URL de Convex Storage.')
+      const respuesta = await fetch(archivo.storageUrl)
+      if (!respuesta.ok) throw new Error(`Convex Storage respondió ${respuesta.status}.`)
+      const bytes = new Uint8Array(await respuesta.arrayBuffer())
+      if (bytes.byteLength !== archivo.tamano) throw new Error('El tamaño descargado no coincide.')
+      const carpeta = await carpetaArchivos(['Migrados', archivo.rondaId ?? 'Transversal', archivo.entidadTipo ?? 'otros'])
+      const subido = await subirBytesADrive({ nombre: archivo.nombre, mimeType: archivo.mimeType, bytes, carpeta })
+      await convex((token) =>
+        fetchMutation(api.archivos.index.marcarCopiadoADrive, { archivoId: archivo.archivoId, driveFileId: subido.fileId, driveFolderId: carpeta, tamano: subido.size }, { token }),
+      )
+      copiados.push(archivo.archivoId)
+    } catch (error) {
+      fallidos.push({ archivoId: archivo.archivoId, error: error instanceof Error ? error.message : 'Error desconocido.' })
+    }
+  }
+  return { dryRun, pendientes: [], copiados, fallidos }
+}

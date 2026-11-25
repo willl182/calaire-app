@@ -32,9 +32,14 @@ export async function eliminarInstrumentoRonda(itemId: string) {
   return fetchMutation(api.sgc.index.eliminarInstrumentoRonda, { itemId: itemId as Id<'sgcInstrumentosRondaItems'> }, { token })
 }
 
-export async function registrarFotoInstrumentoRonda(args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; storageId: string; fileName: string; contentType: string; size: number }) {
+export async function registrarFotoInstrumentoRonda(args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; storageId?: string; archivoId?: string; fileName: string; contentType: string; size: number }) {
   const token = await getConvexToken('operar SGC')
-  return fetchMutation(api.sgc.index.registrarFotoInstrumentoRonda, { ...args, itemId: args.itemId as Id<'sgcInstrumentosRondaItems'>, storageId: args.storageId as Id<'_storage'> }, { token })
+  return fetchMutation(api.sgc.index.registrarFotoInstrumentoRonda, {
+    ...args,
+    itemId: args.itemId as Id<'sgcInstrumentosRondaItems'>,
+    storageId: args.storageId ? (args.storageId as Id<'_storage'>) : undefined,
+    archivoId: args.archivoId ? (args.archivoId as Id<'archivos'>) : undefined,
+  }, { token })
 }
 
 export async function retirarFotoInstrumentoRonda(itemId: string, tipoFoto: 'general' | 'placa_serial') {
@@ -58,10 +63,19 @@ export async function devolverRelacionInstrumentos(relacionId: string, observaci
 }
 
 type ExportacionInstrumentosArchivo = {
-  storageId: string
+  storageId?: string
+  archivoId?: string
   fileName: string
   contentType: string
   size: number
+}
+
+function refExportacion(archivo: ExportacionInstrumentosArchivo) {
+  return {
+    ...archivo,
+    storageId: archivo.storageId ? (archivo.storageId as Id<'_storage'>) : undefined,
+    archivoId: archivo.archivoId ? (archivo.archivoId as Id<'archivos'>) : undefined,
+  }
 }
 
 export async function registrarExportacionesInstrumentos(args: {
@@ -74,8 +88,8 @@ export async function registrarExportacionesInstrumentos(args: {
   return fetchMutation(api.sgc.index.registrarExportacionesInstrumentos, {
     relacionId: args.relacionId as Id<'sgcInstrumentosRonda'>,
     revision: args.revision,
-    pdf: { ...args.pdf, storageId: args.pdf.storageId as Id<'_storage'> },
-    xlsx: { ...args.xlsx, storageId: args.xlsx.storageId as Id<'_storage'> },
+    pdf: refExportacion(args.pdf),
+    xlsx: refExportacion(args.xlsx),
   }, { token })
 }
 

@@ -12,6 +12,7 @@ import type * as _lib_sgc_catalog from "../_lib/sgc/catalog.js";
 import type * as _lib_sgc_checklist from "../_lib/sgc/checklist.js";
 import type * as _lib_sgc_expediente from "../_lib/sgc/expediente.js";
 import type * as access from "../access.js";
+import type * as archivos_index from "../archivos/index.js";
 import type * as agent_auth from "../agent/auth.js";
 import type * as agent_definitions from "../agent/definitions.js";
 import type * as agent_fichas from "../agent/fichas.js";
@@ -81,6 +82,7 @@ declare const fullApi: ApiFromModules<{
   "_lib/sgc/checklist": typeof _lib_sgc_checklist;
   "_lib/sgc/expediente": typeof _lib_sgc_expediente;
   access: typeof access;
+  "archivos/index": typeof archivos_index;
   "agent/auth": typeof agent_auth;
   "agent/definitions": typeof agent_definitions;
   "agent/fichas": typeof agent_fichas;

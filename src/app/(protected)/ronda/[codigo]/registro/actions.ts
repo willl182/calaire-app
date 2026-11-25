@@ -5,6 +5,7 @@ import { signOut } from '@workos-inc/authkit-nextjs'
 import { buildAbsoluteAppUrl } from '@/lib/app-url'
 import { requireAuth, isAdmin } from '@/server/auth'
 import { getRondaByCodigo, getRondaParticipantePT, isInvitado } from '@/server/rondas'
+import { iniciarSubidaSegura } from '@/server/files'
 import {
   getOrCreateFicha,
   getFichaByRondaParticipante,
@@ -13,7 +14,6 @@ import {
   replaceAnalizadores,
   replaceInstrumentos,
   submitFicha,
-  generateFichaUploadUrl,
   FICHA_SCALAR_ALLOWLIST,
   type FichaScalarField,
   type AcompananteInput,
@@ -27,30 +27,6 @@ const RONDA_NO_ACTIVA_ERROR = 'La ronda no está activa y no admite edición'
 function assertRondaActiva(estado: string) {
   if (estado !== 'activa') return { error: RONDA_NO_ACTIVA_ERROR }
   return null
-}
-
-async function uploadAcompanantePdf(file: File) {
-  if (file.type && file.type !== 'application/pdf') {
-    throw new Error('El archivo de seguridad social y ARL debe ser PDF.')
-  }
-  if (file.size > MAX_ACOMPANANTE_PDF_SIZE) {
-    throw new Error('El archivo de seguridad social y ARL no puede superar 10 MB.')
-  }
-
-  const uploadUrl = await generateFichaUploadUrl()
-  const response = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': file.type || 'application/pdf' },
-    body: file,
-  })
-  if (!response.ok) throw new Error('No fue posible subir el PDF de seguridad social y ARL.')
-  const uploaded = await response.json()
-  return {
-    storageId: uploaded.storageId as string,
-    fileName: file.name,
-    contentType: file.type || 'application/pdf',
-    size: file.size,
-  }
 }
 
 async function resolveRondaParticipante(codigoRonda: string) {
@@ -112,28 +88,31 @@ export async function guardarListasAction(
   return { ok: true }
 }
 
-export async function cargarPdfAcompananteAction(
+/**
+ * F2: prepara la subida por trozos del PDF de seguridad social y ARL. El archivo
+ * queda en Drive con visibilidad «participante» (solo el participante y el equipo).
+ */
+export async function iniciarSubidaArlAction(
   codigoRonda: string,
-  formData: FormData
-): Promise<{
-  ok?: boolean
-  error?: string
-  archivo?: { storageId: string; fileName: string; contentType: string; size: number }
-}> {
+  meta: { nombre: string; mimeType: string; tamano: number }
+): Promise<{ uploadId: string; tamanoTrozo: number } | { error: string }> {
   const result = await resolveRondaParticipante(codigoRonda)
-  if ('error' in result) return { error: result.error }
+  if ('error' in result) return { error: result.error ?? 'No autorizado' }
 
   const estadoError = assertRondaActiva(result.ronda.estado)
   if (estadoError) return estadoError
 
-  const file = formData.get('archivo')
-  if (!(file instanceof File) || file.size === 0) return { error: 'Seleccione un PDF.' }
-
-  try {
-    return { ok: true, archivo: await uploadAcompanantePdf(file) }
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : 'No fue posible subir el PDF.' }
-  }
+  return iniciarSubidaSegura({
+    ...meta,
+    tiposPermitidos: ['application/pdf'],
+    tamanoMaximo: MAX_ACOMPANANTE_PDF_SIZE,
+    destino: {
+      visibilidad: 'participante',
+      rondaId: result.ronda.id,
+      rondaParticipanteId: result.rp.id,
+      ruta: ['Rondas', result.ronda.codigo, 'Fichas', 'Seguridad social y ARL'],
+    },
+  })
 }
 
 export async function enviarFichaFinalAction(

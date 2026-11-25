@@ -1,6 +1,7 @@
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import { FORMATOS_ARCHIVO_SUBIBLES, formatoValidator, requireSgcManage, requireParticipanteOAdmin, writeAudit, SgcQueryConfig, SgcMutationConfig } from './shared'
+import { exigirUnaRef, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 
 const listEvidenciaSeriesArgs = { rondaId: v.id('rondas') }
 
@@ -30,7 +31,7 @@ export const getDownloadUrlConfig = {
     await requireSgcManage(ctx)
     const version = await ctx.db.get(evidenciaVersionId)
     if (!version) return null
-    return ctx.storage.getUrl(version.storageId)
+    return urlDeRef(ctx, version)
   },
 } satisfies SgcQueryConfig<typeof getDownloadUrlArgs>
 
@@ -82,7 +83,7 @@ export const createEvidenciaSeriesConfig = {
 
 const registrarEvidenciaVersionArgs = {
     serieId: v.id('sgcEvidenciaSeries'),
-    storageId: v.id('_storage'),
+    ...refArchivoArgs,
     fileName: v.string(),
     contentType: v.string(),
     size: v.number(),
@@ -101,6 +102,7 @@ export const registrarEvidenciaVersionConfig = {
     if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
     const allowed = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv', 'image/png', 'image/jpeg']
     if (!allowed.includes(args.contentType)) throw new Error('Tipo de archivo no permitido.')
+    exigirUnaRef(args)
 
     const anteriores = await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_serieId', (q) => q.eq('serieId', args.serieId)).collect()
     for (const anterior of anteriores.filter((v0) => v0.estado === 'vigente')) {
@@ -110,7 +112,8 @@ export const registrarEvidenciaVersionConfig = {
     const id = await ctx.db.insert('sgcEvidenciaVersiones', {
       serieId: args.serieId,
       rondaId: serie.rondaId,
-      storageId: args.storageId,
+      storageId: args.storageId ?? null,
+      archivoId: args.archivoId ?? null,
       version: anteriores.length + 1,
       estado: 'vigente',
       fileName: args.fileName,
@@ -123,6 +126,7 @@ export const registrarEvidenciaVersionConfig = {
       updatedAt: now,
       updatedBy: actor,
     })
+    if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcEvidenciaVersiones', entidadId: id, rondaId: serie.rondaId })
     await writeAudit(ctx, { rondaId: serie.rondaId, actor, evento: 'sgc.evidencia.version_registrada', targetTipo: 'sgcEvidenciaVersiones', targetId: id })
     return id
   },

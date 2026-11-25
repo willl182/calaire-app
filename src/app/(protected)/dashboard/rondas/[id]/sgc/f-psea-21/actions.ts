@@ -8,7 +8,6 @@ import {
   devolverRelacionInstrumentos,
   eliminarInstrumentoRonda,
   enviarRelacionInstrumentosAValidacion,
-  generateSgcUploadUrl,
   getPanelSgc,
   getRelacionInstrumentosRonda,
   registrarExportacionesInstrumentos,
@@ -17,6 +16,8 @@ import {
   validarRelacionInstrumentos,
 } from '@/server/sgc'
 import { crearInstrumentosPdf, crearInstrumentosXlsx } from '@/server/sgc/exports'
+import { rutaDeRonda } from '@/server/archivos-rutas'
+import { iniciarSubidaSegura, leerContenidoDeUrl, retirar, subirArchivoServidor } from '@/server/files'
 
 const path = (rondaId: string) => `/dashboard/rondas/${rondaId}/sgc/f-psea-21`
 
@@ -58,12 +59,18 @@ export async function eliminarInstrumentoAction(rondaId: string, itemId: string)
   revalidatePath(path(rondaId))
 }
 
-export async function solicitarUploadF21Action() {
+/** F2: prepara la subida por trozos de una foto de instrumento (JPEG o PNG, máx. 10 MB). */
+export async function iniciarSubidaF21Action(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
   await requireEditor()
-  return generateSgcUploadUrl()
+  return iniciarSubidaSegura({
+    ...meta,
+    tiposPermitidos: ['image/jpeg', 'image/png'],
+    tamanoMaximo: 10 * 1024 * 1024,
+    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-21', 'Fotos') },
+  })
 }
 
-export async function registrarFotoF21Action(rondaId: string, args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; storageId: string; fileName: string; contentType: string; size: number }) {
+export async function registrarFotoF21Action(rondaId: string, args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; archivoId: string; fileName: string; contentType: string; size: number }) {
   await requireEditor()
   await registrarFotoInstrumentoRonda(args)
   revalidatePath(path(rondaId))
@@ -71,7 +78,9 @@ export async function registrarFotoF21Action(rondaId: string, args: { itemId: st
 
 export async function retirarFotoF21Action(rondaId: string, itemId: string, tipoFoto: 'general' | 'placa_serial') {
   await requireEditor()
-  await retirarFotoInstrumentoRonda(itemId, tipoFoto)
+  const archivoRetirado = await retirarFotoInstrumentoRonda(itemId, tipoFoto)
+  // La foto en Drive va a la papelera (recuperable); las heredadas quedan en Convex Storage.
+  if (archivoRetirado) await retirar(archivoRetirado).catch((error) => console.error('[F-PSEA-21] no se retiró la foto', error))
   revalidatePath(path(rondaId))
 }
 
@@ -97,10 +106,11 @@ async function descargarFoto(url: string | null | undefined, contentType: string
   if (!url || !['image/jpeg', 'image/png'].includes(contentType ?? '')) {
     throw new Error('Cada instrumento debe tener fotos JPEG o PNG disponibles para exportar.')
   }
-  const response = await fetch(url)
-  if (!response.ok) throw new Error('No fue posible descargar una foto de instrumento.')
+  const bytes = await leerContenidoDeUrl(url).catch(() => {
+    throw new Error('No fue posible descargar una foto de instrumento.')
+  })
   return {
-    bytes: new Uint8Array(await response.arrayBuffer()),
+    bytes,
     contentType: contentType as 'image/jpeg' | 'image/png',
   }
 }
@@ -127,16 +137,17 @@ export async function generarExportacionesF21Action(rondaId: string) {
     pdf: { bytes: await crearInstrumentosPdf(data), contentType: 'application/pdf', fileName: `F-PSEA-21_${panel.ronda.codigo}_rev${relacion.revision}.pdf` },
     xlsx: { bytes: await crearInstrumentosXlsx(data.items), contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', fileName: `F-PSEA-21_${panel.ronda.codigo}_rev${relacion.revision}.xlsx` },
   }
-  const almacenados = {} as Record<keyof typeof outputs, { storageId: string; fileName: string; contentType: string; size: number }>
+  const almacenados = {} as Record<keyof typeof outputs, { archivoId: string; fileName: string; contentType: string; size: number }>
+  const ruta = await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-21')
   for (const tipo of ['pdf', 'xlsx'] as const) {
     const output = outputs[tipo]
-    const uploadUrl = await generateSgcUploadUrl()
-    const body = new ArrayBuffer(output.bytes.byteLength)
-    new Uint8Array(body).set(output.bytes)
-    const response = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': output.contentType }, body })
-    if (!response.ok) throw new Error(`No fue posible almacenar ${tipo.toUpperCase()}.`)
-    const { storageId } = await response.json() as { storageId: string }
-    almacenados[tipo] = { storageId, fileName: output.fileName, contentType: output.contentType, size: output.bytes.byteLength }
+    const { archivoId } = await subirArchivoServidor({
+      nombre: output.fileName,
+      mimeType: output.contentType,
+      contenido: output.bytes,
+      destino: { visibilidad: 'interna', rondaId, ruta },
+    })
+    almacenados[tipo] = { archivoId, fileName: output.fileName, contentType: output.contentType, size: output.bytes.byteLength }
   }
   await registrarExportacionesInstrumentos({
     relacionId: relacion._id,

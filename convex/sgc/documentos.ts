@@ -1,6 +1,7 @@
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import { canReadDocumentoSgc, DOCUMENTO_SGC_CONTENT_TYPES, requireSgcManage, requireSgcViewerAccess, writeGlobalAudit, normalizeCodigoDocumento, SgcQueryConfig, SgcMutationConfig } from './shared'
+import { urlDeRef, vincularArchivo } from '../archivos/vinculo'
 
 const listDocumentosSgcArgs = {
     proceso: v.optional(v.union(v.string(), v.null())),
@@ -105,8 +106,8 @@ export const getDocumentoSgcDownloadUrlConfig = {
     if (!documento || !canReadDocumentoSgc(documento, access)) return null
     const version = await ctx.db.get(versionId)
     if (!version || version.documentoId !== documentoId) return null
-    if (!version?.storageId) return null
-    return ctx.storage.getUrl(version.storageId)
+    if (!version?.storageId && !version?.archivoId) return null
+    return urlDeRef(ctx, version)
   },
 } satisfies SgcQueryConfig<typeof getDocumentoSgcDownloadUrlArgs>
 
@@ -173,6 +174,7 @@ const registrarDocumentoSgcVersionArgs = {
     fechaVigencia: v.union(v.string(), v.null()),
     resumenCambios: v.string(),
     storageId: v.union(v.id('_storage'), v.null()),
+    archivoId: v.optional(v.union(v.id('archivos'), v.null())),
     fileName: v.union(v.string(), v.null()),
     contentType: v.union(v.string(), v.null()),
     size: v.union(v.number(), v.null()),
@@ -187,7 +189,8 @@ export const registrarDocumentoSgcVersionConfig = {
     if (!documento) throw new Error('Documento SGC no encontrado.')
     const resumen = args.resumenCambios.trim()
     if (!resumen) throw new Error('Registrar una version exige resumen de cambios.')
-    if (args.storageId) {
+    if (args.storageId && args.archivoId) throw new Error('Indique exactamente un archivo (archivoId o storageId).')
+    if (args.storageId || args.archivoId) {
       if (!args.fileName || !args.contentType || !args.size) throw new Error('El archivo de version exige nombre, tipo y tamano.')
       if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
       if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) {
@@ -210,6 +213,7 @@ export const registrarDocumentoSgcVersionConfig = {
       cambioResumen: resumen,
       resumenCambios: resumen,
       storageId: args.storageId,
+      archivoId: args.archivoId ?? null,
       fileName: args.fileName,
       contentType: args.contentType,
       size: args.size,
@@ -220,6 +224,7 @@ export const registrarDocumentoSgcVersionConfig = {
       updatedAt: now,
       updatedBy: actor,
     })
+    if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'documentoSgcVersiones', entidadId: id })
     await ctx.db.patch(args.documentoId, { estado: 'vigente', updatedAt: now, updatedBy: actor })
     await writeGlobalAudit(ctx, { actor, evento: 'sgc.documento.version_registrada', detalle: documento.codigo, targetTipo: 'documentoSgcVersiones', targetId: id })
     return id

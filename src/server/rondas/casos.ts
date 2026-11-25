@@ -23,8 +23,13 @@ export async function generatePtCaseUploadUrl(casoId: string) {
   return fetchMutation(api.pt.cases.generateUploadUrl, { casoId: casoId as Id<'sgcCasos'> })
 }
 
-export async function addPtCaseDocument(input: { casoId: string; categoria: 'analisis_causa' | 'plan_accion' | 'implementacion' | 'verificacion_eficacia'; storageId: string; nombreArchivo: string; contentType: string }) {
-  return fetchMutation(api.pt.cases.addDocumentVersion, { ...input, casoId: input.casoId as Id<'sgcCasos'>, storageId: input.storageId as Id<'_storage'> })
+export async function addPtCaseDocument(input: { casoId: string; categoria: 'analisis_causa' | 'plan_accion' | 'implementacion' | 'verificacion_eficacia'; storageId?: string; archivoId?: string; nombreArchivo: string; contentType: string }) {
+  return fetchMutation(api.pt.cases.addDocumentVersion, {
+    ...input,
+    casoId: input.casoId as Id<'sgcCasos'>,
+    storageId: input.storageId ? (input.storageId as Id<'_storage'>) : undefined,
+    archivoId: input.archivoId ? (input.archivoId as Id<'archivos'>) : undefined,
+  })
 }
 
 export async function submitPtCase(casoId: string) {

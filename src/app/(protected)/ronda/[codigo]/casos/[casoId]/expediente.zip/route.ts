@@ -1,3 +1,4 @@
+import { leerContenidoDeUrl } from '@/server/files'
 import JSZip from 'jszip'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { getPtCaseArchive } from '@/server/rondas'
@@ -24,9 +25,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ cas
     zip.file('resumen-y-bitacora.pdf', await summaryPdf(data))
     for (const document of data.documents) for (const version of document.versions) {
       if (!version.url) continue
-      const response = await fetch(version.url)
-      if (!response.ok) throw new Error(`No se pudo recuperar ${version.nombreArchivo}`)
-      zip.file(`${document.categoria}/v${version.version}-${safeName(version.nombreArchivo)}`, await response.arrayBuffer())
+      const contenido = await leerContenidoDeUrl(version.url)
+      zip.file(`${document.categoria}/v${version.version}-${safeName(version.nombreArchivo)}`, contenido)
     }
     zip.file('referencias-verificacion.json', JSON.stringify(data.verifications, null, 2))
     const body = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' })

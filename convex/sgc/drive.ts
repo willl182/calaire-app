@@ -6,6 +6,7 @@ import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { normalizeCodigoDocumento, requireParticipanteOAdmin, requireSgcManage, requireSgcViewer, writeAudit } from './shared'
 import { esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
+import { urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
 
 const DRIVE_ROOT_CODIGO = 'DRIVE_ROOT'
 
@@ -39,11 +40,19 @@ const definitivoArchivoValidator = v.object({
   size: v.optional(v.union(v.number(), v.null())),
   tipo: v.optional(v.union(v.string(), v.null())),
 })
-const definitivoValidator = v.union(definitivoEnlaceValidator, definitivoArchivoValidator, v.null())
+const definitivoArchivoDriveValidator = v.object({
+  archivoId: v.id('archivos'),
+  fileName: v.optional(v.union(v.string(), v.null())),
+  contentType: v.optional(v.union(v.string(), v.null())),
+  size: v.optional(v.union(v.number(), v.null())),
+  tipo: v.optional(v.union(v.string(), v.null())),
+})
+const definitivoValidator = v.union(definitivoEnlaceValidator, definitivoArchivoDriveValidator, definitivoArchivoValidator, v.null())
 
 type DefinitivoDoc =
   | { driveFileId?: string | null; webUrl: string; tipo?: string | null }
   | { storageId: Id<'_storage'>; fileName?: string | null; contentType?: string | null; size?: number | null; tipo?: string | null }
+  | { archivoId: Id<'archivos'>; fileName?: string | null; contentType?: string | null; size?: number | null; tipo?: string | null }
   | null
   | undefined
 
@@ -54,7 +63,9 @@ function definitivoDriveFileId(definitivo: DefinitivoDoc) {
   return definitivo && 'driveFileId' in definitivo ? definitivo.driveFileId ?? undefined : undefined
 }
 function definitivoStorageId(definitivo: DefinitivoDoc) {
-  return definitivo && 'storageId' in definitivo ? String(definitivo.storageId) : undefined
+  if (definitivo && 'storageId' in definitivo) return String(definitivo.storageId)
+  if (definitivo && 'archivoId' in definitivo) return `archivo:${definitivo.archivoId}`
+  return undefined
 }
 
 const nullableStringArg = v.optional(v.union(v.string(), v.null()))
@@ -196,6 +207,7 @@ async function resolveDefinitivoParticipante(
   definitivo: DefinitivoDoc
 ): Promise<{ webUrl: string; tipo?: string | null } | null> {
   if (!definitivo) return null
+  if ('archivoId' in definitivo) return { webUrl: urlArchivoApp(definitivo.archivoId), tipo: definitivo.tipo ?? null }
   if ('storageId' in definitivo) {
     const url = await ctx.storage.getUrl(definitivo.storageId)
     if (!url) return null
@@ -566,7 +578,14 @@ export const upsertDriveRecursoConfig = {
       updatedBy: actor,
     }
 
+    const vincularDefinitivo = async (recursoId: Id<'sgcDriveRecursos'>) => {
+      if (definitivoChanged && definitivoNormalizado && 'archivoId' in definitivoNormalizado) {
+        await vincularArchivo(ctx, definitivoNormalizado.archivoId, { entidadTipo: 'sgcDriveRecursos', entidadId: recursoId, rondaId: args.rondaId })
+      }
+    }
+
     if (existing) {
+      await vincularDefinitivo(existing._id)
       await ctx.db.patch(existing._id, patch)
       const evento = definitivoChanged
         ? 'sgc.drive.definitivo_registrado'
@@ -592,6 +611,7 @@ export const upsertDriveRecursoConfig = {
       createdAt: now,
       createdBy: actor,
     })
+    await vincularDefinitivo(id)
     const evento = definitivoChanged
       ? 'sgc.drive.definitivo_registrado'
       : codigo === DRIVE_ROOT_CODIGO && webUrl

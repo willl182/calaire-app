@@ -2,7 +2,8 @@
 
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { addPtCaseDocument, addPtCaseMessage, createPtCase, generatePtCaseUploadUrl, submitPtCase } from '@/server/rondas'
+import { subirArchivoServidor } from '@/server/files'
+import { addPtCaseDocument, addPtCaseMessage, createPtCase, getRondaByCodigo, getRondaParticipantePT, submitPtCase } from '@/server/rondas'
 
 function text(data: FormData, key: string) { return String(data.get(key) ?? '').trim() }
 
@@ -24,11 +25,19 @@ export async function uploadCaseDocumentAction(codigo: string, casoId: string, d
   ])
   if (!allowedTypes.has(file.type)) throw new Error('Solo se admiten PDF, imágenes, CSV y hojas de cálculo.')
   if (!['analisis_causa', 'plan_accion', 'implementacion', 'verificacion_eficacia'].includes(categoria)) throw new Error('Categoría inválida.')
-  const uploadUrl = await generatePtCaseUploadUrl(casoId)
-  const uploaded = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file })
-  if (!uploaded.ok) throw new Error('No fue posible cargar el archivo.')
-  const { storageId } = await uploaded.json() as { storageId: string }
-  await addPtCaseDocument({ casoId, categoria: categoria as 'analisis_causa' | 'plan_accion' | 'implementacion' | 'verificacion_eficacia', storageId, nombreArchivo: file.name, contentType: file.type })
+  const ronda = await getRondaByCodigo(codigo)
+  const participante = ronda ? await getRondaParticipantePT(ronda.id) : null
+  if (!ronda || !participante) throw new Error('No tiene acceso a este caso.')
+  // F3: documento del caso en Drive, visible solo para el participante y el equipo.
+  const { archivoId } = await subirArchivoServidor({
+    nombre: file.name,
+    mimeType: file.type,
+    contenido: file,
+    tiposPermitidos: [...allowedTypes],
+    tamanoMaximo: 15 * 1024 * 1024,
+    destino: { visibilidad: 'participante', rondaId: ronda.id, rondaParticipanteId: participante.id, ruta: ['Rondas', ronda.codigo, 'Casos', casoId] },
+  })
+  await addPtCaseDocument({ casoId, categoria: categoria as 'analisis_causa' | 'plan_accion' | 'implementacion' | 'verificacion_eficacia', archivoId, nombreArchivo: file.name, contentType: file.type })
   revalidatePath(`/ronda/${codigo}/casos/${casoId}`)
 }
 

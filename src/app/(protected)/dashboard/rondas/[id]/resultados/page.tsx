@@ -298,7 +298,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
               <label className="block text-sm font-semibold text-warning-strong" htmlFor="pt-publicar-confirmacion">3. Publicar</label>
               <p className="my-2 text-xs text-warning-strong">No se puede editar, reemplazar ni despublicar después.</p>
               <input id="pt-publicar-confirmacion" required name="confirmacion" placeholder="Escriba PUBLICAR" className="w-full rounded-lg border border-warning-border bg-white px-3 py-2 text-sm" />
-              <SubmitButton disabled={evaluacion?.estado !== 'borrador_validado' || !evaluacion.informeStorageId} className="btn-primary mt-4" pendingLabel="Publicando…">Publicar resultados</SubmitButton>
+              <SubmitButton disabled={evaluacion?.estado !== 'borrador_validado' || (!evaluacion.informeStorageId && !evaluacion.informeArchivoId)} className="btn-primary mt-4" pendingLabel="Publicando…">Publicar resultados</SubmitButton>
             </form>
           </div> : <p className="text-sm text-success-strong">Publicada el {evaluacion.publicadaAt ? formatDate(new Date(evaluacion.publicadaAt).toISOString()) : '—'} por {evaluacion.publicadaBy ? nombresUsuarios[evaluacion.publicadaBy] ?? evaluacion.publicadaBy : '—'}.</p>}
         </section>

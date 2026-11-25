@@ -140,6 +140,7 @@ export default defineSchema({
     filasImportadas: v.optional(v.union(v.number(), v.null())),
     csvStorageId: v.optional(v.union(v.id('_storage'), v.null())),
     informeStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    informeArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     informeNombreArchivo: v.optional(v.union(v.string(), v.null())),
     publicadaAt: v.optional(v.union(v.number(), v.null())),
     publicadaBy: v.optional(v.union(v.string(), v.null())),
@@ -172,7 +173,7 @@ export default defineSchema({
 
   ptInformes: defineTable({
     rondaId: v.id('rondas'), rondaParticipanteId: v.union(v.id('rondaParticipantes'), v.null()),
-    storageId: v.id('_storage'), nombreArchivo: v.string(), publicado: v.boolean(), createdAt: v.number(), createdBy: v.string(),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())), archivoId: v.optional(v.union(v.id('archivos'), v.null())), nombreArchivo: v.string(), publicado: v.boolean(), createdAt: v.number(), createdBy: v.string(),
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_rondaParticipanteId', ['rondaParticipanteId']),
@@ -180,7 +181,7 @@ export default defineSchema({
   ptCertificados: defineTable({
     rondaId: v.id('rondas'), rondaParticipanteId: v.id('rondaParticipantes'),
     estado: v.union(v.literal('pendiente'), v.literal('generando'), v.literal('generado'), v.literal('fallido')),
-    storageId: v.optional(v.union(v.id('_storage'), v.null())), error: v.optional(v.union(v.string(), v.null())),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())), archivoId: v.optional(v.union(v.id('archivos'), v.null())), error: v.optional(v.union(v.string(), v.null())),
     intentos: v.number(), createdAt: v.number(), createdBy: v.string(), updatedAt: v.number(),
   })
     .index('by_rondaId', ['rondaId'])
@@ -256,6 +257,7 @@ export default defineSchema({
     telefono:           v.optional(v.union(v.string(), v.null())),
     rol:                v.string(),
     seguridadSocialArlStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    seguridadSocialArlArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     seguridadSocialArlFileName:  v.optional(v.union(v.string(), v.null())),
     seguridadSocialArlContentType: v.optional(v.union(v.string(), v.null())),
     seguridadSocialArlSize:      v.optional(v.union(v.number(), v.null())),
@@ -422,7 +424,8 @@ export default defineSchema({
   sgcEvidenciaVersiones: defineTable({
     serieId: v.id('sgcEvidenciaSeries'),
     rondaId: v.id('rondas'),
-    storageId: v.id('_storage'),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    archivoId: v.optional(v.union(v.id('archivos'), v.null())),
     version: v.number(),
     estado: v.union(v.literal('vigente'), v.literal('reemplazada'), v.literal('retirada')),
     fileName: v.string(),
@@ -484,6 +487,14 @@ export default defineSchema({
         }),
         // Archivo cargado directamente en la app (Convex storage); el participante lo
         // descarga con una URL firmada, sin necesitar permisos ni cuenta de Drive.
+        // F2: archivo cargado en la app y guardado en Drive (objeto `archivos`).
+        v.object({
+          archivoId: v.id('archivos'),
+          fileName: v.optional(v.union(v.string(), v.null())),
+          contentType: v.optional(v.union(v.string(), v.null())),
+          size: v.optional(v.union(v.number(), v.null())),
+          tipo: v.optional(v.union(v.string(), v.null())),
+        }),
         v.object({
           storageId: v.id('_storage'),
           fileName: v.optional(v.union(v.string(), v.null())),
@@ -530,6 +541,8 @@ export default defineSchema({
     docxStorageId: v.optional(v.union(v.id('_storage'), v.null())),
     docxFileName: v.optional(v.union(v.string(), v.null())),
     pdfStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    docxArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
+    pdfArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     pdfFileName: v.optional(v.union(v.string(), v.null())),
     publicaParticipante: v.boolean(),
     createdAt: v.number(),
@@ -562,6 +575,8 @@ export default defineSchema({
     validadoAt: v.optional(v.union(v.number(), v.null())),
     observacionDevolucion: v.optional(v.union(v.string(), v.null())),
     pdfStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    pdfArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
+    xlsxArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     pdfRevision: v.optional(v.union(v.number(), v.null())),
     xlsxStorageId: v.optional(v.union(v.id('_storage'), v.null())),
     xlsxRevision: v.optional(v.union(v.number(), v.null())),
@@ -587,6 +602,8 @@ export default defineSchema({
     serialIdentificacion: v.string(),
     observaciones: v.string(),
     fotoGeneralStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    fotoGeneralArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
+    fotoPlacaArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     fotoGeneralFileName: v.optional(v.union(v.string(), v.null())),
     fotoPlacaStorageId: v.optional(v.union(v.id('_storage'), v.null())),
     fotoPlacaFileName: v.optional(v.union(v.string(), v.null())),
@@ -796,7 +813,8 @@ export default defineSchema({
   casoDocumentoVersiones: defineTable({
     documentoId: v.id('casoDocumentos'),
     version: v.number(),
-    storageId: v.id('_storage'),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    archivoId: v.optional(v.union(v.id('archivos'), v.null())),
     nombreArchivo: v.string(),
     contentType: v.string(),
     estado: v.union(v.literal('borrador'), v.literal('enviada')),
@@ -862,6 +880,7 @@ export default defineSchema({
     cambioResumen: v.string(),
     resumenCambios: v.optional(v.union(v.string(), v.null())),
     storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    archivoId: v.optional(v.union(v.id('archivos'), v.null())),
     fileName: v.optional(v.union(v.string(), v.null())),
     contentType: v.optional(v.union(v.string(), v.null())),
     size: v.optional(v.union(v.number(), v.null())),
@@ -884,7 +903,8 @@ export default defineSchema({
   documentoSgcAnexos: defineTable({
     documentoId: v.id('documentosSgc'),
     versionId: v.optional(v.union(v.id('documentoSgcVersiones'), v.null())),
-    storageId: v.id('_storage'),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    archivoId: v.optional(v.union(v.id('archivos'), v.null())),
     fileName: v.string(),
     contentType: v.string(),
     size: v.number(),
@@ -943,6 +963,7 @@ export default defineSchema({
     rondaId: v.optional(v.union(v.id('rondas'), v.null())),
     entidadRef: v.optional(v.union(v.string(), v.null())),
     storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    archivoId: v.optional(v.union(v.id('archivos'), v.null())),
     fileName: v.optional(v.union(v.string(), v.null())),
     contentType: v.optional(v.union(v.string(), v.null())),
     size: v.optional(v.union(v.number(), v.null())),
@@ -984,4 +1005,36 @@ export default defineSchema({
     .index('by_origenCodigo', ['origenCodigo'])
     .index('by_documentoOrigenId', ['documentoOrigenId'])
     .index('by_estadoResolucion', ['estadoResolucion']),
+
+  // -------------------------------------------------------------------------
+  // archivos (F1, DIAG 4.6): objeto común de archivo. Drive es el almacén
+  // oficial; `convex` solo para archivos heredados con storageId.
+  // -------------------------------------------------------------------------
+  archivos: defineTable({
+    proveedor: v.union(v.literal('drive'), v.literal('convex')),
+    driveFileId: v.optional(v.union(v.string(), v.null())),
+    driveFolderId: v.optional(v.union(v.string(), v.null())),
+    storageId: v.optional(v.union(v.id('_storage'), v.null())),
+    nombre: v.string(),
+    mimeType: v.string(),
+    tamano: v.number(),
+    rondaId: v.optional(v.union(v.id('rondas'), v.null())),
+    entidadTipo: v.optional(v.union(v.string(), v.null())),
+    entidadId: v.optional(v.union(v.string(), v.null())),
+    visibilidad: v.union(v.literal('interna'), v.literal('participante'), v.literal('publica')),
+    rondaParticipanteId: v.optional(v.union(v.id('rondaParticipantes'), v.null())),
+    estado: v.union(v.literal('pendiente'), v.literal('activo'), v.literal('retirado')),
+    subidoPor: v.string(),
+    subidoAt: v.number(),
+    // Estado privado de la subida resumable: nunca se devuelve al navegador.
+    driveSesionUrl: v.optional(v.union(v.string(), v.null())),
+    bytesRecibidos: v.optional(v.number()),
+    confirmadoAt: v.optional(v.number()),
+    retiradoAt: v.optional(v.number()),
+    retiradoPor: v.optional(v.string()),
+  })
+    .index('by_rondaId', ['rondaId'])
+    .index('by_entidad', ['entidadTipo', 'entidadId'])
+    .index('by_rondaParticipanteId', ['rondaParticipanteId'])
+    .index('by_estado_and_subidoAt', ['estado', 'subidoAt']),
 })

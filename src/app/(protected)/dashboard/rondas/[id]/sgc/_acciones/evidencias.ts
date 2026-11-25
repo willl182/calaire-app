@@ -3,9 +3,10 @@
 // Acciones de evidencias y justificaciones.
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
+import { rutaDeRonda } from '@/server/archivos-rutas'
+import { subirArchivoServidor } from '@/server/files'
 import {
   getSgcDownloadUrl,
-  generateSgcUploadUrl,
   guardarJustificacionSgc,
   registrarEvidenciaVersion,
   retirarJustificacionSgc,
@@ -21,17 +22,17 @@ export async function subirEvidenciaAction(formData: FormData) {
     const serieId = parseText(formData, 'serie_id')
     const file = formData.get('archivo')
     if (!(file instanceof File) || file.size === 0) throw new Error('Seleccione un archivo.')
-    const uploadUrl = await generateSgcUploadUrl()
-    const response = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': file.type },
-      body: file,
+    // F2: el binario va a Drive (servicio común); Convex guarda metadatos y permisos.
+    const archivo = await subirArchivoServidor({
+      nombre: file.name,
+      mimeType: file.type,
+      contenido: file,
+      tamanoMaximo: 10 * 1024 * 1024,
+      destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'Evidencias') },
     })
-    if (!response.ok) throw new Error('No fue posible subir el archivo.')
-    const { storageId } = await response.json()
     await registrarEvidenciaVersion({
       serieId,
-      storageId,
+      archivoId: archivo.archivoId,
       fileName: file.name,
       contentType: file.type,
       size: file.size,

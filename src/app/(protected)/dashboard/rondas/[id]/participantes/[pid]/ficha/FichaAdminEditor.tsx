@@ -5,8 +5,8 @@ import { useConvex } from 'convex/react'
 import type { FichaCompleta, AcompananteInput, AnalizadorInput, InstrumentoInput } from '@/server/rondas/fichas'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
-import { adminCargarPdfAcompananteAction, adminGuardarCampoFichaAction, adminGuardarListasAction } from './actions'
-import { FileInput } from '@/components/ui/FileInput'
+import { adminGuardarCampoFichaAction, adminGuardarListasAction, adminIniciarSubidaArlAction } from './actions'
+import { SubidaArchivo } from '@/components/ui/SubidaArchivo'
 import { Icon } from '@/components/ui/Icon'
 
 const ANALITOS = ['CO', 'SO2', 'O3', 'NO', 'NO2'] as const
@@ -69,6 +69,7 @@ export default function FichaAdminEditor({ fichaId, ficha: fichaInicial, partici
       telefono: acompanante.telefono,
       rol: acompanante.rol,
       seguridad_social_arl_storage_id: acompanante.seguridad_social_arl_storage_id,
+      seguridad_social_arl_archivo_id: acompanante.seguridad_social_arl_archivo_id ?? null,
       seguridad_social_arl_file_name: acompanante.seguridad_social_arl_file_name,
       seguridad_social_arl_content_type: acompanante.seguridad_social_arl_content_type,
       seguridad_social_arl_size: acompanante.seguridad_social_arl_size,
@@ -118,25 +119,15 @@ export default function FichaAdminEditor({ fichaId, ficha: fichaInicial, partici
     else setListError(result.error ?? 'Error al guardar listas')
   }
 
-  const handleAcompanantePdfChange = async (idx: number, file: File | null) => {
-    if (!file) return
-    setListSaving(true)
-    setListError(null)
-    const formData = new FormData()
-    formData.append('archivo', file)
-    const result = await adminCargarPdfAcompananteAction(formData)
-    setListSaving(false)
-    if (!result.ok || !result.archivo) {
-      setListError(result.error ?? 'No fue posible subir el PDF')
-      return
-    }
+  const handleAcompanantePdfSubido = (idx: number, archivo: { archivoId: string; url: string; nombre: string; mimeType: string; tamano: number }) => {
     setAcompanantes((prev) => prev.map((a, i) => i === idx ? {
       ...a,
-      seguridad_social_arl_storage_id: result.archivo!.storageId,
-      seguridad_social_arl_file_name: result.archivo!.fileName,
-      seguridad_social_arl_content_type: result.archivo!.contentType,
-      seguridad_social_arl_size: result.archivo!.size,
-      seguridad_social_arl_url: null,
+      seguridad_social_arl_storage_id: null,
+      seguridad_social_arl_archivo_id: archivo.archivoId,
+      seguridad_social_arl_file_name: archivo.nombre,
+      seguridad_social_arl_content_type: archivo.mimeType,
+      seguridad_social_arl_size: archivo.tamano,
+      seguridad_social_arl_url: archivo.url,
     } : a))
     setListSaved(false)
   }
@@ -315,10 +306,13 @@ export default function FichaAdminEditor({ fichaId, ficha: fichaInicial, partici
               </label>
               <div className={`${labelClass} md:col-span-2`}>
                 <span>PDF seguridad social y ARL</span>
-                <FileInput
+                <SubidaArchivo
                   accept="application/pdf,.pdf"
-                  aria-label="PDF seguridad social y ARL"
-                  onChange={(e) => handleAcompanantePdfChange(idx, e.target.files?.[0] ?? null)}
+                  ariaLabel={`PDF de seguridad social y ARL del acompañante ${idx + 1}`}
+                  etiqueta="Elegir PDF"
+                  tamanoMaximo={10 * 1024 * 1024}
+                  iniciar={(meta) => adminIniciarSubidaArlAction(fichaInicial.ronda_participante_id, meta)}
+                  onSubido={(archivo) => handleAcompanantePdfSubido(idx, archivo)}
                 />
                 {item.seguridad_social_arl_file_name && (
                   <span className="text-xs text-[var(--foreground-muted)]">
@@ -345,6 +339,7 @@ export default function FichaAdminEditor({ fichaId, ficha: fichaInicial, partici
               telefono: '',
               rol: '',
               seguridad_social_arl_storage_id: null,
+              seguridad_social_arl_archivo_id: null,
               seguridad_social_arl_file_name: null,
               seguridad_social_arl_content_type: null,
               seguridad_social_arl_size: null,
