@@ -40,11 +40,11 @@ export function ParticipantTopNav({ hasRondas }: { hasRondas: boolean }) {
         </Link>
 
         <nav className="flex min-w-0 flex-1 items-stretch overflow-x-auto" aria-label="Navegación del participante">
-          <Link href="/mi-dashboard" className={linkClass(inicioActive)} aria-current={inicioActive ? 'page' : undefined}>
+          <Link href="/mi-dashboard" className={linkClass(inicioActive)} aria-current={inicioActive ? (pathname === '/mi-dashboard' ? 'page' : 'location') : undefined}>
             Inicio
           </Link>
           {hasRondas && (
-            <Link href="/calendario" className={linkClass(calendarioActive)} aria-current={calendarioActive ? 'page' : undefined}>
+            <Link href="/calendario" className={linkClass(calendarioActive)} aria-current={calendarioActive ? (pathname === '/calendario' ? 'page' : 'location') : undefined}>
               Calendario
             </Link>
           )}

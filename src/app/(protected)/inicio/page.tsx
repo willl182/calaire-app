@@ -4,7 +4,7 @@ import { signOut } from '@workos-inc/authkit-nextjs'
 
 import { LogoUnal } from '@/components/LogoUnal'
 import { buildAbsoluteAppUrl } from '@/lib/app-url'
-import { isStaff, requireAuth } from '@/server/auth'
+import { isAdmin, isStaff, requireAuth } from '@/server/auth'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import type { Metadata } from 'next'
 
@@ -35,20 +35,18 @@ export default async function InicioPage() {
               </div>
             </div>
 
-            <form
-              action={async () => {
+            {isAdmin(auth) && (
+              <form action={async () => {
                 'use server'
                 await signOut({ returnTo: buildAbsoluteAppUrl('/login') })
-              }}
-            >
-              <SubmitButton className="btn-outline">
-                Cerrar sesión
-              </SubmitButton>
-            </form>
+              }}>
+                <SubmitButton className="btn-outline" pendingLabel="Cerrando sesión…">Cerrar sesión</SubmitButton>
+              </form>
+            )}
           </div>
         </header>
 
-        <section className="grid gap-4 md:grid-cols-3">
+        <section className="grid gap-4 md:grid-cols-2">
           <Link href="/dashboard" className="card-accent min-h-40 px-6 py-5 hover:no-underline">
             <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--foreground-muted)]">Operación</div>
             <h2 className="mt-4 text-xl font-semibold text-[var(--foreground)]">Gestión de rondas</h2>
@@ -61,12 +59,13 @@ export default async function InicioPage() {
             <p className="mt-2 text-sm text-[var(--foreground-muted)]">Documentos maestros, matriz normativa y mapa documental del Sistema de Gestión.</p>
           </Link>
 
-          <a href={PT_APP_URL} target="_blank" rel="noopener noreferrer" className="card-accent min-h-40 px-6 py-5 hover:no-underline">
-            <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--foreground-muted)]">Externo</div>
-            <h2 className="mt-4 text-xl font-semibold text-[var(--foreground)]">pt_app ↗</h2>
-            <p className="mt-2 text-sm text-[var(--foreground-muted)]">Procesamiento estadístico, análisis PT y generación de resultados.</p>
-          </a>
         </section>
+        <div>
+          <a href={PT_APP_URL} target="_blank" rel="noopener noreferrer" className="btn-outline text-sm">
+            Cálculo PT (Shiny) <span aria-hidden="true">↗</span>
+            <span className="sr-only">(abre en nueva pestaña)</span>
+          </a>
+        </div>
       </div>
     </main>
   )

@@ -59,7 +59,7 @@
 
   /* Focus: contorno oscuro (6,4:1) + halo dorado de marca */
   --focus-outline: #7A5600;
-  --focus-ring: rgba(253, 185, 19, 0.45);
+  --focus-ring: color-mix(in srgb, var(--focus-outline) 25%, transparent);
 }
 
 /* ─── Tailwind theme bridge ───────────────────────────────────────────── */
@@ -472,6 +472,7 @@ details.collapsible > .collapsible-body {
 /* ─── .tab-nav ────────────────────────────────────────────────────────── */
 .tab-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 0;
   border-bottom: 2px solid var(--border-soft);
 }
@@ -861,7 +862,7 @@ table thead th {
     font-size: 14px;
   }
   /* Evita el desborde horizontal a 390 px: contenedores de página más estrechos,
-     títulos que se parten por palabra y tablas con scroll propio. */
+     títulos que admiten guiones y tablas con scroll propio. */
   main,
   .min-h-screen {
     min-width: 0;
@@ -872,7 +873,8 @@ table thead th {
   h1,
   h2,
   h3 {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    hyphens: auto;
   }
   .card,
   .header-bar {

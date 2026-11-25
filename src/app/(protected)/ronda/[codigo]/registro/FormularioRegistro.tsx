@@ -1,5 +1,6 @@
 'use client'
 
+import { Icon } from '@/components/ui/Icon'
 import { useState, useCallback } from 'react'
 import Link from 'next/link'
 import { LogoUnal } from '@/components/LogoUnal'
@@ -31,7 +32,7 @@ type SaveState = 'idle' | 'saving' | 'saved' | 'error'
 
 function FieldSaveIndicator({ state }: { state: SaveState }) {
   if (state === 'saving') return <span className="text-xs text-[var(--foreground-muted)]">Guardando…</span>
-  if (state === 'saved') return <span className="text-xs text-success-strong">✓ Guardado</span>
+  if (state === 'saved') return <span className="inline-flex items-center gap-1 text-xs text-success-strong"><Icon name="check" className="h-4 w-4" /> Guardado</span>
   if (state === 'error') return <span className="text-xs text-danger-strong">Error al guardar</span>
   return null
 }
@@ -193,7 +194,7 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
             </p>
             {enviado && (
               <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-success-soft px-3 py-1 text-xs font-semibold text-success-strong">
-                Ficha enviada ✓
+                Ficha enviada <Icon name="check" className="inline h-4 w-4" />
               </div>
             )}
           </div>
@@ -700,7 +701,7 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
               >
                 {listSaving ? 'Guardando…' : 'Guardar datos temporalmente'}
               </button>
-              {listSaved && <span className="text-sm text-success-strong">✓ Listas guardadas</span>}
+              {listSaved && <span className="inline-flex items-center gap-1 text-sm text-success-strong"><Icon name="check" className="h-4 w-4" /> Listas guardadas</span>}
               {listError && <span className="text-sm text-danger-strong">{listError}</span>}
             </div>
 

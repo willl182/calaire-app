@@ -74,7 +74,7 @@ export function RondaConfigForm({ round }: { round: Ronda }) {
                   min="1"
                   name={`niveles_${contaminante}`}
                   defaultValue={config?.niveles ?? 1}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] transition-colors"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors"
                 />
               </label>
 
@@ -83,7 +83,7 @@ export function RondaConfigForm({ round }: { round: Ronda }) {
                 <select
                   name={`replicas_${contaminante}`}
                   defaultValue={String(config?.replicas ?? 2)}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] transition-colors"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors"
                 >
                   <option value="2">2</option>
                   <option value="3">3</option>

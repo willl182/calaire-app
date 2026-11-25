@@ -48,7 +48,7 @@ function PTItemRow({ item, canEdit }: { item: RondaPTItem; canEdit: boolean }) {
               name="run_code"
               defaultValue={item.run_code}
               required
-              className="w-28 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--pt-primary)]"
+              className="w-28 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--focus-outline)]"
             />
           </form>
         </td>
@@ -59,7 +59,7 @@ function PTItemRow({ item, canEdit }: { item: RondaPTItem; canEdit: boolean }) {
             name="level_label"
             defaultValue={item.level_label}
             required
-            className="w-32 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--pt-primary)]"
+            className="w-32 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--focus-outline)]"
           />
         </td>
         <td className="py-3 text-right">

@@ -34,7 +34,7 @@ export function NuevaRondaForm({ contaminantes }: { contaminantes: string[] }) {
             autoFocus
             defaultValue={v.nombre}
             placeholder="Ronda CO abril 2026"
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] focus:ring-2 focus:ring-[var(--pt-primary-subtle)] transition-colors"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors"
           />
         </label>
 
@@ -46,7 +46,7 @@ export function NuevaRondaForm({ contaminantes }: { contaminantes: string[] }) {
             required
             defaultValue={v.codigo}
             placeholder="RDA-CO-2026-01"
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 uppercase text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] focus:ring-2 focus:ring-[var(--pt-primary-subtle)] transition-colors"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 uppercase text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors"
           />
         </label>
       </div>
@@ -60,7 +60,7 @@ export function NuevaRondaForm({ contaminantes }: { contaminantes: string[] }) {
             min="1"
             required
             defaultValue={v.participantes_planeados ?? '1'}
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] focus:ring-2 focus:ring-[var(--pt-primary-subtle)] transition-colors md:max-w-[14rem]"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors md:max-w-[14rem]"
           />
         </label>
         <label className="inline-flex items-center gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-2.5 text-sm text-[var(--foreground)] cursor-pointer hover:border-[var(--pt-primary)] transition-colors w-fit">
@@ -107,7 +107,7 @@ export function NuevaRondaForm({ contaminantes }: { contaminantes: string[] }) {
                   min="1"
                   name={`niveles_${contaminante}`}
                   defaultValue={v[`niveles_${contaminante}`] ?? 1}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] transition-colors"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors"
                 />
               </label>
 
@@ -116,7 +116,7 @@ export function NuevaRondaForm({ contaminantes }: { contaminantes: string[] }) {
                 <select
                   name={`replicas_${contaminante}`}
                   defaultValue={v[`replicas_${contaminante}`] ?? '2'}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] transition-colors"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors"
                 >
                   <option value="2">2</option>
                   <option value="3">3</option>

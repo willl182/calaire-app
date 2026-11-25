@@ -12,7 +12,7 @@ export default async function AdminCaseDetail({ params }: { params: Promise<{ id
   const candidates = await Promise.all(data.verifications.map(check => getPtVerificationCandidates(casoId, check.ptScoreOrigenId)))
   const originsById = new Map(data.origins.map(origin => [String(origin!._id), origin!]))
   const completed = data.verifications.filter(check => check.resultado === 'satisfactorio').length
-  return <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
+  return <main className="mx-auto max-w-7xl space-y-6 px-6 py-8">
     <a className="text-sm text-info-strong" href={`/dashboard/rondas/${id}/casos`}>← Casos</a><div><h1 className="text-3xl font-bold">{data.caso.codigo}</h1><p>{data.caso.titulo}</p></div>
     <section className="card p-5"><h2 className="font-semibold">Documentos recibidos</h2><div className="mt-3 space-y-3">{data.documents.map(document => <div className="rounded-lg border p-3" key={document._id}><strong>{document.categoria.replaceAll('_', ' ')}</strong>{document.versiones.map(version => <div className="text-sm" key={version._id}>v{version.version} · <a className="text-info-strong underline" href={`/dashboard/rondas/${id}/casos/${casoId}/documentos/${version._id}`}>{version.nombreArchivo}</a> · {version.estado}</div>)}</div>)}</div></section>
     <section className="card p-5"><h2 className="font-semibold">Mensajes</h2>{data.messages.map(message => <div className="mt-2 rounded bg-surface p-3 text-sm" key={message._id}><strong>{message.autorTipo}</strong><p>{message.texto}</p></div>)}</section>

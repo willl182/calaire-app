@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Suspense, useState } from 'react'
+import { Suspense, useEffect, useId, useRef, useState } from 'react'
 import { LogoUnal } from '@/components/LogoUnal'
 import { signOutAction } from './actions'
 import { SubmitButton } from '@/components/ui/SubmitButton'
@@ -39,7 +39,7 @@ function NavLink({
   isActive: boolean
 }) {
   const base =
-    'relative inline-flex items-center self-stretch px-1 py-0 text-sm font-medium whitespace-nowrap transition-colors duration-150 ' +
+    'relative inline-flex min-h-[44px] items-center self-stretch px-1 py-0 text-sm font-medium whitespace-nowrap transition-colors duration-150 ' +
     'after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:rounded-t-full after:transition-all after:duration-200'
 
   if (item.external) {
@@ -84,7 +84,7 @@ function AreaLink({
   isActive: boolean
 }) {
   const className =
-    'inline-flex h-9 items-center justify-center rounded-md px-3 text-sm font-semibold whitespace-nowrap transition-colors duration-150 ' +
+    'inline-flex min-h-[44px] items-center justify-center rounded-md px-3 text-sm font-semibold whitespace-nowrap transition-colors duration-150 ' +
     (isActive
       ? 'bg-[var(--pt-primary)] text-[var(--foreground)] shadow-sm'
       : 'text-[var(--foreground-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--foreground)]')
@@ -106,11 +106,51 @@ function AreaLink({
   )
 }
 
+function useNavDisclosure() {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>('a, button') ?? [])
+    controls.find((control) => getComputedStyle(control).display !== 'none')?.focus()
+
+    function onClick(event: MouseEvent) {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false)
+    }
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      trigger.current?.focus()
+    }
+
+    document.addEventListener('click', onClick)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('click', onClick)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  return { open, setOpen, id, root, trigger, panel }
+}
+
 function UserMenu({ userEmail }: { userEmail: string }) {
+  const { open, setOpen, id, root, trigger, panel } = useNavDisclosure()
+
   return (
-    <details className="group relative">
-      <summary
-        className="flex h-9 cursor-pointer list-none items-center gap-2 rounded-md px-2 text-sm font-medium text-[var(--foreground-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--foreground)] [&::-webkit-details-marker]:hidden"
+    <div ref={root} className="relative">
+      <button
+        ref={trigger}
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen((value) => !value)}
+        className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-2 rounded-md px-2 text-sm font-medium text-[var(--foreground-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--foreground)]"
         aria-label="Menú de usuario"
       >
         <span
@@ -121,15 +161,15 @@ function UserMenu({ userEmail }: { userEmail: string }) {
         </span>
         <span className="hidden max-w-[14rem] truncate 2xl:inline">{userEmail}</span>
         <span className="text-[10px] opacity-60" aria-hidden="true">▾</span>
-      </summary>
-      <div className="absolute right-0 z-50 mt-2 w-64 rounded-md border border-[var(--border-soft)] bg-[var(--surface-panel)] p-3 shadow-lg">
+      </button>
+      {open && <div ref={panel} id={id} className="absolute right-0 z-50 mt-2 w-64 rounded-md border border-[var(--border-soft)] bg-[var(--surface-panel)] p-3 shadow-lg">
         <p className="truncate text-sm font-medium text-[var(--foreground)]">{userEmail}</p>
         <p className="text-xs text-[var(--foreground-muted)]">Coordinador · Laboratorio CALAIRE</p>
         <a
           href={PT_APP_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="mt-3 flex items-center gap-1 text-xs text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:underline 2xl:hidden"
+          className="mt-1 flex min-h-[44px] items-center gap-1 text-xs text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:underline 2xl:hidden"
         >
           Cálculo PT (Shiny)
           <span className="text-[9px] opacity-60" aria-hidden="true">↗</span>
@@ -140,8 +180,8 @@ function UserMenu({ userEmail }: { userEmail: string }) {
             Cerrar sesión
           </SubmitButton>
         </form>
-      </div>
-    </details>
+      </div>}
+    </div>
   )
 }
 
@@ -205,7 +245,7 @@ function TopNavInner({ canViewSgcMaestro, userEmail }: { canViewSgcMaestro: bool
             href={PT_APP_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:underline 2xl:inline-flex"
+            className="hidden min-h-[44px] items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--foreground-muted)] hover:text-[var(--foreground)] hover:underline 2xl:inline-flex"
             title="Aplicativo externo de cálculo de ensayos de aptitud (pt_app, Shiny)"
           >
             Cálculo PT (Shiny)
@@ -252,12 +292,12 @@ export function MobileNav({
   isAreaActive: (item: NavItem) => boolean
   isActive: (item: NavItem) => boolean
 }) {
-  const [open, setOpen] = useState(false)
+  const { open, setOpen, id, root, trigger, panel } = useNavDisclosure()
   // Cierra el menú al navegar.
   const close = () => setOpen(false)
 
   const itemClass = (active: boolean) =>
-    'flex items-center gap-1 rounded-md px-3 py-2 text-sm font-medium ' +
+    'flex min-h-[44px] items-center gap-1 rounded-md px-3 py-2 text-sm font-medium ' +
     (active
       ? 'bg-[var(--pt-primary)] text-[var(--foreground)]'
       : 'text-[var(--foreground-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--foreground)]')
@@ -276,12 +316,13 @@ export function MobileNav({
     )
 
   return (
-    <div className="xl:hidden">
+    <div ref={root} className="xl:hidden">
       <button
+        ref={trigger}
         type="button"
-        className="inline-flex h-9 w-9 items-center justify-center rounded-md text-[var(--foreground)] hover:bg-[var(--surface-muted)]"
+        className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-md text-[var(--foreground)] hover:bg-[var(--surface-muted)]"
         aria-expanded={open}
-        aria-controls="mobile-nav-panel"
+        aria-controls={open ? id : undefined}
         aria-label={open ? 'Cerrar menú de navegación' : 'Abrir menú de navegación'}
         onClick={() => setOpen((v) => !v)}
       >
@@ -295,7 +336,8 @@ export function MobileNav({
       </button>
       {open && (
         <div
-          id="mobile-nav-panel"
+          ref={panel}
+          id={id}
           className="absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-[var(--border-soft)] bg-[var(--surface-panel)] px-4 py-3 shadow-lg"
         >
           <nav aria-label="Áreas principales (móvil)" className="flex flex-col gap-1">

@@ -163,7 +163,7 @@ function RondaParticipanteCard({ ronda, sgc }: { ronda: RondaParticipanteAsignad
                 {sgc.hitos.map((hito) => (
                   <div key={hito._id} className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm">
                     <div>
-                      <span className="font-medium">{etiquetaVisible(hito.nombre)}</span>
+                      <span className="font-medium">{hito.nombre}</span>
                       <span className="ml-2 text-[var(--foreground-muted)]">{hito.estado}</span>
                     </div>
                     <span className="text-xs text-[var(--foreground-muted)]">

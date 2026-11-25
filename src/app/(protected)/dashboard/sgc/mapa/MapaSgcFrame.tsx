@@ -78,29 +78,30 @@ export function MapaSgcFrame({ src, title }: MapaSgcFrameProps) {
       <section className="sgc-filters">
         <div className="flex flex-wrap items-center gap-2 text-xs">
         <input
-          className="h-8 min-w-48 flex-1 rounded-md border border-[var(--border)] bg-white px-2 text-xs outline-none focus:border-[var(--pt-primary)]"
+          className="min-h-[44px] min-w-48 flex-1 rounded-md border border-[var(--border)] bg-white px-2 text-xs focus:border-[var(--focus-outline)]"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
+          aria-label="Buscar código o relación"
           placeholder="Buscar código o relación"
           type="search"
         />
-        <select className="h-8 rounded-md border border-[var(--border)] bg-white px-2 text-xs" value={family} onChange={(event) => setFamily(event.target.value)}>
+        <select className="min-h-[44px] rounded-md border border-[var(--border)] bg-white px-2 text-xs" aria-label="Familia" value={family} onChange={(event) => setFamily(event.target.value)}>
           {families.map((item) => (
             <option key={item.value} value={item.value}>{item.label}</option>
           ))}
         </select>
-        <select className="h-8 rounded-md border border-[var(--border)] bg-white px-2 text-xs" value={state} onChange={(event) => setState(event.target.value)}>
+        <select className="min-h-[44px] rounded-md border border-[var(--border)] bg-white px-2 text-xs" aria-label="Estado" value={state} onChange={(event) => setState(event.target.value)}>
           {states.map((item) => (
             <option key={item} value={item}>{item === 'Todos' ? 'Estado: todos' : item}</option>
           ))}
         </select>
-        <select className="h-8 rounded-md border border-[var(--border)] bg-white px-2 text-xs" value={route} onChange={(event) => setRoute(event.target.value)}>
+        <select className="min-h-[44px] rounded-md border border-[var(--border)] bg-white px-2 text-xs" aria-label="Ruta" value={route} onChange={(event) => setRoute(event.target.value)}>
           {routes.map((item) => (
             <option key={item.value} value={item.value}>{item.label}</option>
           ))}
         </select>
         <button
-          className="h-8 rounded-md border border-[var(--border)] bg-white px-3 text-xs font-semibold hover:border-[var(--pt-primary)]"
+          className="min-h-[44px] rounded-md border border-[var(--border)] bg-white px-3 text-xs font-semibold hover:border-[var(--pt-primary)]"
           type="button"
           onClick={() => {
             setSearch('')

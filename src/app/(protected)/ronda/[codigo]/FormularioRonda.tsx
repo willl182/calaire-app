@@ -1,6 +1,5 @@
 'use client'
 
-import { LogoUnal } from '@/components/LogoUnal'
 import { DecimalInput } from '@/components/DecimalInput'
 import type { EnvioPT, Ronda, RondaPTItem, RondaPTSampleGroup } from '@/server/rondas'
 import { adminGuardarResultadosCsvAction } from '@/app/(protected)/dashboard/rondas/[id]/participantes/[pid]/datos/actions'
@@ -92,28 +91,6 @@ export default function FormularioRonda({
     <div className={adminTarget ? '' : 'min-h-screen bg-[var(--background)] px-6 py-8'}>
       {confirmDialog}
       <div className="mx-auto flex max-w-7xl flex-col gap-6">
-        {!adminTarget && <header className="header-bar px-8 py-6">
-          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div className="flex items-center gap-6">
-              <LogoUnal height={64} />
-              <div className="space-y-0.5">
-                <h1 className="text-xl font-bold text-[var(--foreground)]">
-                  CALAIRE-APP <span className="font-medium text-[var(--foreground-muted)]">Ensayos de Aptitud</span>
-                </h1>
-                <p className="text-base font-medium text-[var(--pt-primary-dark)]">
-                  Gases Contaminantes Criterio
-                </p>
-                <p className="text-sm text-[var(--foreground-muted)]">
-                  Laboratorio CALAIRE · Universidad Nacional de Colombia — Sede Medellín
-                </p>
-                <p className="text-sm text-[var(--foreground-muted)]">
-                  {participanteEmail} · Participante
-                </p>
-              </div>
-            </div>
-          </div>
-        </header>}
-
         {adminTarget && (
           <section className="rounded-lg border border-info-border bg-info-soft px-4 py-3 text-sm text-info-strong">
             <span className="font-semibold">Modo administrativo.</span> Guardando resultados en nombre de {participanteEmail}.
@@ -122,19 +99,20 @@ export default function FormularioRonda({
 
         {/* En modo admin, RondaPageHeader ya muestra nombre y estado de la ronda. */}
         {!adminTarget && (
-        <section className="card p-6">
-          <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-            <div className="space-y-1">
-              <h2 className="text-lg font-semibold text-[var(--foreground)]">
-                {ronda.nombre}
-              </h2>
-              <p className="text-sm font-medium text-[var(--pt-primary-dark)]">
-                Código de Ronda: {ronda.codigo}
-              </p>
+          <section className="card p-6">
+            <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+              <div className="space-y-1">
+                <h1 className="text-lg font-semibold text-[var(--foreground)]">
+                  {ronda.nombre}
+                </h1>
+                <p className="text-sm font-medium text-[var(--pt-primary-dark)]">
+                  Código de ronda: {ronda.codigo}
+                </p>
+                <p className="text-sm text-[var(--foreground-muted)]">{participanteEmail}</p>
+              </div>
+              <span className="self-start"><EstadoBadge estado={ronda.estado} /></span>
             </div>
-            <span className="self-start"><EstadoBadge estado={ronda.estado} /></span>
-          </div>
-        </section>
+          </section>
         )}
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -352,7 +330,7 @@ export default function FormularioRonda({
               <button
                 type="button"
                 onClick={() => handleKModeChange('individual')}
-                className={`rounded px-3 py-1 ${kMode === 'individual' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
+                className={`min-h-[44px] min-w-[44px] rounded px-3 py-1 ${kMode === 'individual' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
                 disabled={edicionBloqueada}
               >
                 Factor individual
@@ -360,7 +338,7 @@ export default function FormularioRonda({
               <button
                 type="button"
                 onClick={() => handleKModeChange('grupal')}
-                className={`rounded px-3 py-1 ${kMode === 'grupal' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
+                className={`min-h-[44px] min-w-[44px] rounded px-3 py-1 ${kMode === 'grupal' ? 'bg-[var(--pt-primary)] text-[var(--foreground)]' : 'text-[var(--foreground-muted)]'}`}
                 disabled={edicionBloqueada}
               >
                 Factor grupal

@@ -111,7 +111,7 @@ export function PTLevelsBulkForm({ rondaId, contaminantes }: Props) {
                   onChange={(event) => updateRow(row.id, 'runCode', event.target.value)}
                   required
                   aria-label={`Run fila ${index + 1}`}
-                  className="w-full rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--pt-primary)] focus:bg-[var(--surface)]"
+                  className="w-full rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--focus-outline)] focus:bg-[var(--surface)]"
                 />
               </div>
               <div className="px-2 py-2">
@@ -121,7 +121,7 @@ export function PTLevelsBulkForm({ rondaId, contaminantes }: Props) {
                   onChange={(event) => updateRow(row.id, 'levelLabel', event.target.value)}
                   required
                   aria-label={`Nivel fila ${index + 1}`}
-                  className="w-full rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--pt-primary)] focus:bg-[var(--surface)]"
+                  className="w-full rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--focus-outline)] focus:bg-[var(--surface)]"
                 />
               </div>
               <div className="px-2 py-2 text-right">

@@ -81,8 +81,9 @@ export function ArbolSgc({ fichasPorCodigo = {} }: ArbolSgcProps) {
           {totalCarpetas} carpetas · {totalItems} documentos PSEA del bloque general.
         </p>
         <input
-          className="mt-3 h-8 w-full rounded-md border border-[var(--border)] bg-white px-2 text-xs outline-none focus:border-[var(--pt-primary)]"
+          className="mt-3 min-h-[44px] w-full rounded-md border border-[var(--border)] bg-white px-2 text-xs focus:border-[var(--focus-outline)]"
           onChange={(event) => setTexto(event.target.value)}
+          aria-label="Filtrar carpeta o documento"
           placeholder="Filtrar carpeta o documento"
           type="search"
           value={texto}

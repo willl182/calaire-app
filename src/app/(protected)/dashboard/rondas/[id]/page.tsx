@@ -251,12 +251,12 @@ function DatosBasicosForm({ ronda }: { ronda: Ronda }) {
         <input type="hidden" name="ronda_id" value={ronda.id} />
         <label className="grid gap-1.5 text-sm">
           <span className="font-medium text-[var(--foreground)]">Nombre de la ronda</span>
-          <input className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] focus:ring-2 focus:ring-[var(--pt-primary-subtle)] transition-colors" name="nombre" defaultValue={ronda.nombre} required maxLength={160} />
+          <input className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors" name="nombre" defaultValue={ronda.nombre} required maxLength={160} />
         </label>
         <label className="grid gap-1.5 text-sm">
           <span className="font-medium text-[var(--foreground)]">Código</span>
           <input
-            className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--pt-primary)] focus:ring-2 focus:ring-[var(--pt-primary-subtle)] transition-colors uppercase"
+            className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-[var(--foreground)] outline-none focus:border-[var(--focus-outline)] transition-colors uppercase"
             name="codigo"
             defaultValue={ronda.codigo}
             required
@@ -304,7 +304,7 @@ function ReplicasForm({ ronda }: { ronda: Ronda }) {
                 <select
                   name={`replicas_${config.contaminante}`}
                   defaultValue={String(config.replicas)}
-                  className="mt-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none transition-colors focus:border-[var(--pt-primary)]"
+                  className="mt-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[var(--foreground)] outline-none transition-colors focus:border-[var(--focus-outline)]"
                 >
                   <option value="2">2 réplicas</option>
                   <option value="3">3 réplicas</option>
@@ -356,7 +356,7 @@ export default async function RondaEstadoPage({ params, searchParams }: PageProp
           <section className="card p-8 text-center">
             <h1 className="text-xl font-semibold text-[var(--foreground)]">Ronda no disponible</h1>
             <p className="mx-auto mt-2 max-w-2xl text-sm text-[var(--foreground-muted)]">
-              La ruta queda en espera de backend; no se marca como 404 hasta poder consultar Convex.
+              Vuelve a cargar la página en unos minutos para consultar la ronda.
             </p>
           </section>
         </div>
