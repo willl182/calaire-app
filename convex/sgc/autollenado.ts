@@ -270,8 +270,8 @@ export function calcularEstadoAutomatico(codigo: string, datos: DatosAutollenado
         cumplido: false,
         requiereRevision: false,
         motivo: c === 'F-PSEA-01' || c === 'F-PSEA-02'
-          ? 'Lo diligencia el coordinador; hay exportacion de ayuda desde los hitos.'
-          : 'Sin calculo automatico.',
+          ? 'Lo diligencia el coordinador; hay exportación de ayuda desde los hitos.'
+          : 'Sin cálculo automático.',
       }
   }
 }

@@ -74,10 +74,10 @@ export async function guardarJustificacionAction(formData: FormData) {
       parseText(formData, 'razon')
     )
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Justificacion SGC registrada.', formatoFocus)
+    redirectWith(rondaId, 'success', 'Justificación SGC registrada.', formatoFocus)
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la justificacion.', formatoFocus)
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la justificación.', formatoFocus)
   }
 }
 
@@ -88,10 +88,10 @@ export async function retirarJustificacionAction(formData: FormData) {
   try {
     await retirarJustificacionSgc(parseText(formData, 'justificacion_id'), parseText(formData, 'motivo'))
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Justificacion SGC retirada.', formatoFocus)
+    redirectWith(rondaId, 'success', 'Justificación SGC retirada.', formatoFocus)
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible retirar la justificacion.', formatoFocus)
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible retirar la justificación.', formatoFocus)
   }
 }
 

@@ -26,10 +26,10 @@ export async function crearPublicacionAction(formData: FormData) {
       visibleHasta: visibleHasta ? new Date(visibleHasta).getTime() : null,
     })
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Publicacion creada.')
+    redirectWith(rondaId, 'success', 'Publicación creada.')
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear la publicacion.')
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear la publicación.')
   }
 }
 
@@ -39,10 +39,10 @@ export async function eliminarPublicacionAction(formData: FormData) {
   try {
     await deletePublicacion(parseText(formData, 'publicacion_id'))
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Publicacion eliminada.')
+    redirectWith(rondaId, 'success', 'Publicación eliminada.')
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible eliminar la publicacion.')
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible eliminar la publicación.')
   }
 }
 
@@ -79,9 +79,9 @@ export async function crearNotificacionAction(formData: FormData) {
         : 'sgc',
     })
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Notificacion publicada.')
+    redirectWith(rondaId, 'success', 'Notificación publicada.')
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear la notificacion.')
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear la notificación.')
   }
 }

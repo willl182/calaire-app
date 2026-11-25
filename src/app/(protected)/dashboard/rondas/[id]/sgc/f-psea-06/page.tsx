@@ -28,7 +28,7 @@ export default async function PlanRondaPage({ params, searchParams }: PageProps)
   const error = first(query.error)
 
   return (
-    <main className="mx-auto grid max-w-6xl gap-6 px-6 py-8">
+    <main className="mx-auto grid max-w-7xl gap-6 px-6 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[var(--foreground-muted)]">F-PSEA-06 · {panel.ronda.codigo}</p>

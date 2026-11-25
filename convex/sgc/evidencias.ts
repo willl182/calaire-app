@@ -140,7 +140,7 @@ export const retirarEvidenciaVersionConfig = {
     const actor = await requireSgcManage(ctx)
     if (!motivo.trim()) throw new Error('Retirar evidencia exige motivo.')
     const version = await ctx.db.get(evidenciaVersionId)
-    if (!version) throw new Error('Version no encontrada.')
+    if (!version) throw new Error('Versión no encontrada.')
     await ctx.db.patch(evidenciaVersionId, { estado: 'retirada', motivoRetiro: motivo, updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: version.rondaId, actor, evento: 'sgc.evidencia.version_retirada', detalle: motivo, targetTipo: 'sgcEvidenciaVersiones', targetId: evidenciaVersionId })
   },
@@ -157,7 +157,7 @@ export const upsertJustificacionConfig = {
   args: upsertJustificacionArgs,
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
-    if (!args.razon.trim()) throw new Error('La justificacion exige una razon documentada.')
+    if (!args.razon.trim()) throw new Error('La justificación exige una razón documentada.')
     const now = Date.now()
     const anteriores = await ctx.db
       .query('sgcJustificaciones')
@@ -191,9 +191,9 @@ export const retirarJustificacionConfig = {
   args: retirarJustificacionArgs,
   handler: async (ctx, { justificacionId, motivo }) => {
     const actor = await requireSgcManage(ctx)
-    if (!motivo.trim()) throw new Error('Retirar una justificacion exige motivo.')
+    if (!motivo.trim()) throw new Error('Retirar una justificación exige motivo.')
     const justificacion = await ctx.db.get(justificacionId)
-    if (!justificacion) throw new Error('Justificacion no encontrada.')
+    if (!justificacion) throw new Error('Justificación no encontrada.')
     await ctx.db.patch(justificacionId, { estado: 'retirada', updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: justificacion.rondaId, actor, evento: 'sgc.justificacion.retirada', detalle: motivo, targetTipo: 'sgcJustificaciones', targetId: justificacionId })
   },

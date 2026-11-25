@@ -4,6 +4,8 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { getConvexToken } from '@/server/convex'
 
+export { seleccionarHitoActaInicio } from '../../../convex/_lib/sgc/hitoActaInicio'
+
 export async function getActaInicio(rondaId: string) {
   const token = await getConvexToken('operar SGC')
   return fetchQuery(api.sgc.index.getActaInicio, { rondaId: rondaId as Id<'rondas'> }, { token })

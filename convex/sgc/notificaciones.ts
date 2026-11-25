@@ -23,7 +23,7 @@ export const crearNotificacionConfig = {
       destinatarioEmail = participante.email
     }
     if (!args.titulo.trim() || !args.mensaje.trim() || !destinatarioEmail) {
-      throw new Error('La notificacion exige destinatario, titulo y mensaje.')
+      throw new Error('La notificación exige destinatario, título y mensaje.')
     }
     const now = Date.now()
     const id = await ctx.db.insert('sgcNotificaciones', {
@@ -67,9 +67,9 @@ export const marcarNotificacionLeidaConfig = {
   args: marcarNotificacionLeidaArgs,
   handler: async (ctx, { notificacionId }) => {
     const notificacion = await ctx.db.get(notificacionId)
-    if (!notificacion) throw new Error('Notificacion no encontrada.')
+    if (!notificacion) throw new Error('Notificación no encontrada.')
     const { participante } = await requireParticipante(ctx, notificacion.rondaId)
-    if (notificacion.rondaParticipanteId !== participante._id) throw new Error('No tiene acceso a esta notificacion.')
+    if (notificacion.rondaParticipanteId !== participante._id) throw new Error('No tiene acceso a esta notificación.')
     await ctx.db.patch(notificacionId, { leidaAt: Date.now(), updatedAt: Date.now(), updatedBy: participante.email })
   },
 } satisfies SgcMutationConfig<typeof marcarNotificacionLeidaArgs>

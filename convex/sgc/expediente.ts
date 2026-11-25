@@ -121,7 +121,7 @@ export const marcarAplicaDocumentoConfig = {
   handler: async (ctx, { rondaId, codigo, aplica }) => {
     const actor = await requireSgcManage(ctx)
     const politica = getSgcRondaDocumento(codigo)
-    if (!politica) throw new Error('El documento no esta en el catalogo del expediente.')
+    if (!politica) throw new Error('El documento no está en el catálogo del expediente.')
     if (politica.obligatoriedad !== 'si_aplica') throw new Error('Solo los documentos "si aplica" se pueden activar o desactivar.')
     const recurso = await findDocumentoExpediente(ctx, rondaId, codigo)
     if ((recurso.aplica ?? false) === aplica) return { cambiado: false }
@@ -150,7 +150,7 @@ export const aprobarDocumentoExpedienteConfig = {
     const actor = await requireSgcManage(ctx)
     const normalizado = normalizeCodigoDocumento(codigo)
     if (!(CODIGOS_CON_APROBACION as readonly string[]).includes(normalizado)) {
-      throw new Error('Este documento no requiere aprobacion explicita.')
+      throw new Error('Este documento no requiere aprobación explícita.')
     }
     const recurso = await findDocumentoExpediente(ctx, rondaId, normalizado)
     if (aprobado && normalizado === 'F-PSEA-05') {

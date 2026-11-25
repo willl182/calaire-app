@@ -342,7 +342,7 @@ export async function collectCoverage(ctx: QueryCtx | MutationCtx, rondaId: Id<'
   }
   const formatCompleteness = (entries: Array<[string, { esperadas: number; finales: number }]>) =>
     entries.length === 0
-      ? 'Sin configuracion PT'
+      ? 'Sin configuración PT'
       : entries
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([label, value]) => `${label}: ${value.finales}/${value.esperadas}`)
@@ -551,14 +551,14 @@ export function summarizeSnapshotPayload(tipoRegistro: string, payload: unknown)
     const checks = record.checks && typeof record.checks === 'object' ? Object.values(record.checks as Record<string, { cumple?: unknown }> ) : []
     const cumplidos = checks.filter((check) => check?.cumple === true).length
     const metricas = record.metricas && typeof record.metricas === 'object' ? Object.keys(record.metricas).length : 0
-    return `Revision ${estado}; ${cumplidos}/${checks.length} checks cumplen; ${metricas} metricas; finalizada por ${finalizadoBy ?? 'sin dato'}${finalizadoAt ? ` en ${new Date(finalizadoAt).toISOString()}` : ''}.`
+    return `Revisión ${estado}; ${cumplidos}/${checks.length} checks cumplen; ${metricas} métricas; finalizada por ${finalizadoBy ?? 'sin dato'}${finalizadoAt ? ` en ${new Date(finalizadoAt).toISOString()}` : ''}.`
   }
 
   if (tipoRegistro === 'revision_homogeneidad') {
     const checks = record.checks && typeof record.checks === 'object' ? Object.values(record.checks as Record<string, { cumple?: unknown }> ) : []
     const cumplidos = checks.filter((check) => check?.cumple === true).length
-    const conclusiones = typeof record.conclusiones === 'string' && record.conclusiones.trim() ? record.conclusiones.trim() : 'sin conclusion'
-    return `F-PSEA-08 ${estado}; ${cumplidos}/${checks.length} checks cumplen; conclusion: ${conclusiones}; finalizado por ${finalizadoBy ?? 'sin dato'}${finalizadoAt ? ` en ${new Date(finalizadoAt).toISOString()}` : ''}.`
+    const conclusiones = typeof record.conclusiones === 'string' && record.conclusiones.trim() ? record.conclusiones.trim() : 'sin conclusión'
+    return `F-PSEA-08 ${estado}; ${cumplidos}/${checks.length} checks cumplen; conclusión: ${conclusiones}; finalizado por ${finalizadoBy ?? 'sin dato'}${finalizadoAt ? ` en ${new Date(finalizadoAt).toISOString()}` : ''}.`
   }
 
   return `Registro ${tipoRegistro} en estado ${estado}.`

@@ -19,7 +19,7 @@ export const upsertResultadoPtAppConfig = {
     if (!serie || serie.rondaId !== args.rondaId) throw new Error('La serie de evidencia no pertenece a esta ronda.')
     if (args.evidenciaVersionId) {
       const version = await ctx.db.get(args.evidenciaVersionId)
-      if (!version || version.serieId !== args.evidenciaSerieId) throw new Error('La version no pertenece a la serie seleccionada.')
+      if (!version || version.serieId !== args.evidenciaSerieId) throw new Error('La versión no pertenece a la serie seleccionada.')
     }
     const now = Date.now()
     const existing = await ctx.db
@@ -84,8 +84,8 @@ export const crearCasoSgcConfig = {
     const actor = await requireSgcManage(ctx)
     const titulo = args.titulo.trim()
     const descripcion = args.descripcion.trim()
-    if (!titulo) throw new Error('El caso SGC exige titulo.')
-    if (!descripcion) throw new Error('El caso SGC exige descripcion.')
+    if (!titulo) throw new Error('El caso SGC exige título.')
+    if (!descripcion) throw new Error('El caso SGC exige descripción.')
     if (args.rondaParticipanteId) {
       const participante = await ctx.db.get(args.rondaParticipanteId)
       if (!participante || participante.rondaId !== args.rondaId) {

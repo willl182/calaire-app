@@ -114,7 +114,7 @@ describe('server actions: la redirección de éxito no termina como error', () =
     const fallos: string[] = []
     for (const archivo of archivosTs(RAIZ)) {
       const src = readFileSync(archivo, 'utf8')
-      if (!/^\s*['"]use server['"]/.test(src)) continue
+      if (!/(?:^|\{)\s*['"]use server['"]/.test(src)) continue
       for (const bloque of bloquesTryCatch(src)) {
         if (REDIRIGE.test(bloque.tryBody) && !relanzaPrimero(bloque)) fallos.push(`${relative(RAIZ, archivo)}:${bloque.linea}`)
       }

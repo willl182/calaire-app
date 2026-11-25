@@ -31,7 +31,7 @@ export const createComentarioRondaConfig = {
   args: createComentarioRondaArgs,
   handler: async (ctx, { rondaId, mensaje }) => {
     const trimmed = mensaje.trim()
-    if (!trimmed) throw new Error('El comentario no puede estar vacio.')
+    if (!trimmed) throw new Error('El comentario no puede estar vacío.')
     const { participante, actor, email, name } = await requireParticipante(ctx, rondaId)
     const now = Date.now()
     const id = await ctx.db.insert('sgcComentariosRonda', {
@@ -67,7 +67,7 @@ export const responderComentarioRondaConfig = {
     const comentario = await ctx.db.get(comentarioId)
     if (!comentario) throw new Error('Comentario no encontrado.')
     const trimmed = respuesta.trim()
-    if (!trimmed) throw new Error('La respuesta no puede estar vacia.')
+    if (!trimmed) throw new Error('La respuesta no puede estar vacía.')
     const now = Date.now()
     await ctx.db.patch(comentarioId, {
       respuestaAdmin: trimmed,

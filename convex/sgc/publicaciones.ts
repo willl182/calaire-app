@@ -53,7 +53,7 @@ export const deletePublicacionConfig = {
   handler: async (ctx, { publicacionId }) => {
     const actor = await requireSgcAdmin(ctx)
     const pub = await ctx.db.get(publicacionId)
-    if (!pub) throw new Error('Publicacion no encontrada.')
+    if (!pub) throw new Error('Publicación no encontrada.')
     await ctx.db.delete(publicacionId)
     await writeAudit(ctx, { rondaId: pub.rondaId, actor, evento: 'sgc.publicacion.eliminada', targetTipo: 'sgcPublicaciones', targetId: publicacionId })
   },

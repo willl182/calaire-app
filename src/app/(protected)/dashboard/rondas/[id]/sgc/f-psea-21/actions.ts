@@ -33,7 +33,7 @@ async function requireCoordinator() {
 
 function campos(formData: FormData) {
   const tipo = String(formData.get('tipo') ?? '') as 'analizador' | 'aire_cero' | 'calibrador_dinamico' | 'cilindro' | 'otro'
-  if (!['analizador', 'aire_cero', 'calibrador_dinamico', 'cilindro', 'otro'].includes(tipo)) throw new Error('Tipo de instrumento invalido.')
+  if (!['analizador', 'aire_cero', 'calibrador_dinamico', 'cilindro', 'otro'].includes(tipo)) throw new Error('Tipo de instrumento inválido.')
   return {
     tipo,
     codigoInterno: String(formData.get('codigo_interno') ?? ''),
@@ -119,7 +119,7 @@ export async function generarExportacionesF21Action(rondaId: string) {
   await requireEditor()
   const [relacion, panel] = await Promise.all([getRelacionInstrumentosRonda(rondaId), getPanelSgc(rondaId)])
   if (!relacion || !panel) throw new Error('Relación o ronda no disponible.')
-  if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
+  if (relacion.estado !== 'validado') throw new Error('Valide la relación antes de exportar.')
   const items = await Promise.all(relacion.items.map(async (item: typeof relacion.items[number]) => ({
     ...item,
     fotoGeneral: await descargarFoto(item.fotoGeneralUrl, item.fotoGeneralContentType),

@@ -67,10 +67,10 @@ export const finalizarRevisionDatosConfig = {
   handler: async (ctx, { rondaId }) => {
     const actor = await requireSgcManage(ctx)
     const revision = await getRevision(ctx, rondaId)
-    if (!revision) throw new Error('No existe revision de datos.')
+    if (!revision) throw new Error('No existe revisión de datos.')
     for (const [key, check] of Object.entries(revision.checks)) {
       if (!check.cumple && !check.observacion?.trim()) {
-        throw new Error(`El check ${key} no cumple y requiere observacion.`)
+        throw new Error(`El check ${key} no cumple y requiere observación.`)
       }
     }
     const now = Date.now()
@@ -145,11 +145,11 @@ export const finalizarRevisionHomogeneidadConfig = {
   handler: async (ctx, { rondaId }) => {
     const actor = await requireSgcManage(ctx)
     const revision = await getRevisionHomogeneidadDoc(ctx, rondaId)
-    if (!revision) throw new Error('No existe revision F-PSEA-08.')
-    if (!revision.conclusiones?.trim()) throw new Error('Finalizar F-PSEA-08 exige una conclusion documentada.')
+    if (!revision) throw new Error('No existe revisión F-PSEA-08.')
+    if (!revision.conclusiones?.trim()) throw new Error('Finalizar F-PSEA-08 exige una conclusión documentada.')
     for (const [key, check] of Object.entries(revision.checks)) {
       if (!check.cumple && !check.observacion?.trim()) {
-        throw new Error(`El check ${key} no cumple y requiere observacion.`)
+        throw new Error(`El check ${key} no cumple y requiere observación.`)
       }
     }
     const now = Date.now()

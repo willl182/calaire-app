@@ -314,7 +314,7 @@ export const upsertDocumentoMaestroConfig = {
     const codigo = normalizeCodigoDocumento(args.codigo)
     const nombre = args.nombre.trim()
     const proceso = args.proceso.trim()
-    if (!codigo || !nombre || !proceso) throw new Error('Codigo, nombre y proceso son obligatorios.')
+    if (!codigo || !nombre || !proceso) throw new Error('Código, nombre y proceso son obligatorios.')
     const existingByCodigo = await ctx.db.query('documentosSgc').withIndex('by_codigo', (q) => q.eq('codigo', codigo)).first()
     if (existingByCodigo && existingByCodigo._id !== args.documentoId) throw new Error('Ya existe un documento SGC con ese código.')
     const now = Date.now()
@@ -380,8 +380,8 @@ export const registrarVersionOficialConfig = {
     const anteriores = await ctx.db.query('documentoSgcVersiones').withIndex('by_documentoId', (q) => q.eq('documentoId', args.documentoId)).collect()
     const now = Date.now()
     const version = args.version ?? Math.max(0, ...anteriores.map((item) => item.version ?? 0)) + 1
-    if (!Number.isInteger(version) || version < 1) throw new Error('La version debe ser un entero positivo.')
-    if (anteriores.some((item) => item.version === version)) throw new Error('Ya existe una version con ese numero para este documento.')
+    if (!Number.isInteger(version) || version < 1) throw new Error('La versión debe ser un entero positivo.')
+    if (anteriores.some((item) => item.version === version)) throw new Error('Ya existe una versión con ese número para este documento.')
     if (args.estado === 'vigente') {
       for (const vigente of anteriores.filter((version) => version.estado === 'vigente')) {
         await ctx.db.patch(vigente._id, { estado: 'reemplazada', updatedAt: now, updatedBy: actor })
@@ -444,12 +444,12 @@ export const crearRegistroSgcConfig = {
     if (args.versionBaseId) {
       const versionBase = await ctx.db.get(args.versionBaseId)
       if (!versionBase || versionBase.documentoId !== args.documentoId) {
-        throw new Error('La version base no pertenece al documento SGC seleccionado.')
+        throw new Error('La versión base no pertenece al documento SGC seleccionado.')
       }
     }
     const codigo = normalizeCodigoDocumento(args.codigo)
     const nombre = args.nombre.trim()
-    if (!codigo || !nombre) throw new Error('Codigo y nombre son obligatorios.')
+    if (!codigo || !nombre) throw new Error('Código y nombre son obligatorios.')
     const now = Date.now()
     const id = await ctx.db.insert('registrosSgc', {
       documentoId: args.documentoId,

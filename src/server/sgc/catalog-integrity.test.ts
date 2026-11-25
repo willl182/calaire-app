@@ -51,6 +51,16 @@ describe('integridad del catalogo SGC', () => {
     }
   })
 
+  it('entrega etiquetas acentuadas y conserva los identificadores de Drive', () => {
+    const plan = SGC_RONDA_ETAPAS.find((etapa) => etapa.key === 'planificacion')
+    expect(plan?.carpeta).toBe('01_planificacion_ronda')
+    expect(getSgcRondaDocumento('F-PSEA-06')).toMatchObject({
+      nombre: 'Planificación de ronda EA',
+      archivoBase: 'F-PSEA-06 Planificacion de ronda EA',
+    })
+    expect(getSgcRondaDocumento('EVID-ENVIO')?.nombre).toBe('Evidencia de envío del informe final al participante')
+  })
+
   it('orden por etapa consecutivo y ordenLogico global unico', () => {
     for (const etapa of SGC_RONDA_ETAPAS) {
       expect(etapa.documentos.map((d) => d.orden), etapa.key).toEqual(etapa.documentos.map((_, i) => i + 1))

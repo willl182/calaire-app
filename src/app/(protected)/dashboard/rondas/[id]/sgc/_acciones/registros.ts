@@ -107,7 +107,7 @@ export async function guardarRevisionHomogeneidadAction(formData: FormData) {
     }
     await guardarRevisionHomogeneidad(rondaId, checks, {}, parseText(formData, 'homogeneidad_conclusiones') || null)
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Revision F-PSEA-11 guardada.')
+    redirectWith(rondaId, 'success', 'Revisión F-PSEA-11 guardada.')
   } catch (error) {
     unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible guardar F-PSEA-11.')

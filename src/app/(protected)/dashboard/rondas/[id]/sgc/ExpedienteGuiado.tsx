@@ -4,7 +4,6 @@ import { SGC_RONDA_ETAPAS } from '@/server/sgc/catalog'
 import { AccionPrincipal } from './AccionPrincipal'
 import { marcarAplicaDocumentoAction } from './actions'
 import { SubmitButton } from '@/components/ui/SubmitButton'
-import { etiquetaVisible } from '@/lib/sgc/etiquetas'
 
 export const RESPONSABLE_LABELS: Record<SgcAvanceItem['responsable'], string> = {
   coordinador: 'Tú',
@@ -68,7 +67,7 @@ function AplicaToggle({ item, rondaId }: { item: SgcAvanceItem; rondaId: string 
         role="switch"
         aria-checked={item.aplica}
         aria-label={`${item.codigo} ${item.aplica ? 'aplica' : 'no aplica'}: cambiar`}
-        className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-white px-2 py-1 text-xs font-semibold text-[var(--foreground)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--pt-primary)]">
+        className="inline-flex min-h-[44px] min-w-[44px] items-center gap-2 rounded-full border border-[var(--border)] bg-white px-2 py-1 text-xs font-semibold text-[var(--foreground)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-outline)]">
         <span aria-hidden="true" className={`relative inline-block h-4 w-7 rounded-full transition ${item.aplica ? 'bg-[var(--pt-primary)]' : 'bg-line'}`}>
           <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${item.aplica ? 'left-3.5' : 'left-0.5'}`} />
         </span>
@@ -116,7 +115,7 @@ function DocumentoFila({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className={`text-xs font-semibold ${apagado ? 'text-muted' : 'text-[var(--foreground-muted)]'}`}>{item.codigo}</span>
-            <span className={`text-sm font-medium ${apagado ? 'text-muted' : 'text-[var(--foreground)]'}`}>{etiquetaVisible(item.nombre)}</span>
+            <span className={`text-sm font-medium ${apagado ? 'text-muted' : 'text-[var(--foreground)]'}`}>{item.nombre}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <ResponsableBadge responsable={item.responsable} />
@@ -125,7 +124,7 @@ function DocumentoFila({
             </span>
             {item.nivel === 'bloqueante' && <span className="rounded-full bg-danger-soft px-2 py-0.5 text-[11px] font-semibold text-danger-strong">Bloquea el cierre</span>}
             {item.estado !== 'completo' && item.estado !== 'no_aplica' && (
-              <span className="text-xs text-[var(--foreground-muted)]">{etiquetaVisible(item.motivo)}</span>
+              <span className="text-xs text-[var(--foreground-muted)]">{item.motivo}</span>
             )}
           </div>
         </div>
@@ -145,7 +144,7 @@ function DocumentoFila({
           />
         )}
         {detalleHref && (
-          <Link className="text-xs font-semibold text-[var(--pt-primary)] underline-offset-2 hover:underline" href={detalleHref} aria-label={`Ver detalle y opciones de ${item.codigo}`}>
+          <Link className="inline-flex min-h-[44px] items-center text-xs font-semibold text-[var(--pt-primary-dark)] underline-offset-2 hover:underline" href={detalleHref} aria-label={`Ver detalle y opciones de ${item.codigo}`}>
             Más opciones
           </Link>
         )}
@@ -209,7 +208,7 @@ export function ExpedienteGuiado({ avance, recursos, rondaId, rondaCodigo, ronda
             <li key={etapa.key} id={`etapa-${etapa.key}`} className="scroll-mt-24 rounded-xl border border-[var(--border)] bg-[var(--surface-panel,white)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-semibold text-[var(--foreground)]">
-                  <span className="numeric text-[var(--foreground-muted)]">{etapa.numero}</span> · {etiquetaVisible(etapa.nombre)}
+                  <span className="numeric text-[var(--foreground-muted)]">{etapa.numero}</span> · {etapa.nombre}
                 </h3>
                 {total > 0 ? <div className="flex items-center gap-2 text-xs text-[var(--foreground-muted)]">
                   <span className="numeric font-semibold text-[var(--foreground)]">{completos}/{total}</span>
@@ -219,7 +218,7 @@ export function ExpedienteGuiado({ avance, recursos, rondaId, rondaCodigo, ronda
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={pct}
-                    aria-label={`Avance de la etapa ${etiquetaVisible(etapa.nombre)}: ${completos} de ${total}`}
+                    aria-label={`Avance de la etapa ${etapa.nombre}: ${completos} de ${total}`}
                   >
                     <div className="h-full bg-[var(--pt-primary)]" style={{ width: `${pct}%` }} />
                   </div>

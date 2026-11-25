@@ -25,7 +25,6 @@ import { getNombresUsuarios } from './textos'
 import { SiguientePasoBar } from './SiguientePasoBar'
 import { transicionSgcAction } from './actions'
 import { SubmitButton } from '@/components/ui/SubmitButton'
-import { etiquetaVisible } from '@/lib/sgc/etiquetas'
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = { title: 'Expediente SGC de la ronda' }
@@ -68,7 +67,7 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
             <form action={transicionSgcAction}>
               <input type="hidden" name="ronda_id" value={rondaId} />
               <input type="hidden" name="accion" value="documentacion_pendiente" />
-              <SubmitButton className="btn-primary"  disabled={!sinBloqueantesActuales} aria-describedby={motivo ? motivoId : undefined}>
+              <SubmitButton className="btn-primary" disabled={!sinBloqueantesActuales} aria-describedby={motivo ? motivoId : undefined}>
                 Pasar a documentación pendiente
               </SubmitButton>
             </form>
@@ -77,7 +76,7 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
             <form action={transicionSgcAction}>
               <input type="hidden" name="ronda_id" value={rondaId} />
               <input type="hidden" name="accion" value="cerrar" />
-              <SubmitButton className="btn-primary"  disabled={!sinBloqueantesActuales} aria-describedby={motivo ? motivoId : undefined}>
+              <SubmitButton className="btn-primary" disabled={!sinBloqueantesActuales} aria-describedby={motivo ? motivoId : undefined}>
                 Cerrar documentalmente
               </SubmitButton>
             </form>
@@ -105,7 +104,7 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
                 <span aria-hidden="true">●</span>
                 <div className="min-w-0">
                   <Link className="underline-offset-2 hover:underline" href={bloqueante.destino}>
-                    {bloqueante.codigo && `${bloqueante.codigo} · `}{etiquetaVisible(bloqueante.motivo)}
+                    {bloqueante.codigo && `${bloqueante.codigo} · `}{bloqueante.motivo}
                   </Link>
                   <p className="text-xs">Responsable: {RESPONSABLE_LABELS[bloqueante.responsable]}</p>
                 </div>
@@ -122,7 +121,7 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
             {avisos.map(({ clave, codigo, destino, motivo }) => (
               <li key={clave}>
                 <Link className="underline-offset-2 hover:underline" href={destino}>
-                  {codigo && `${codigo} · `}{etiquetaVisible(motivo)}
+                  {codigo && `${codigo} · `}{motivo}
                 </Link>
               </li>
             ))}
@@ -136,8 +135,8 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
           <ul className="mt-1 grid gap-0.5 text-xs text-warning-strong">
             {criticos.map((item) => (
               <li key={item.codigo}>
-                <Link className="underline-offset-2 hover:underline" href={item.destino}>{item.codigo} · {etiquetaVisible(item.nombre)}</Link>
-                <span className="text-warning-strong"> — {etiquetaVisible(item.motivo)}</span>
+                <Link className="underline-offset-2 hover:underline" href={item.destino}>{item.codigo} · {item.nombre}</Link>
+                <span className="text-warning-strong"> — {item.motivo}</span>
               </li>
             ))}
           </ul>

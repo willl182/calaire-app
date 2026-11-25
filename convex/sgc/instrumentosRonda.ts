@@ -76,7 +76,7 @@ function evaluar(items: Array<{
 
 async function invalidar(ctx: MutationCtx, relacionId: Id<'sgcInstrumentosRonda'>, actor: string) {
   const relacion = await ctx.db.get(relacionId)
-  if (!relacion) throw new Error('Relacion no encontrada.')
+  if (!relacion) throw new Error('Relación no encontrada.')
   const now = Date.now()
   await ctx.db.patch(relacionId, {
     estado: relacion.estado === 'validado' ? 'requiere_ajustes' : 'borrador',
@@ -202,7 +202,7 @@ export const registrarFotoInstrumentoRondaConfig = {
     const item = await ctx.db.get(args.itemId)
     if (!item) throw new Error('Instrumento no encontrado.')
     if (!['image/jpeg', 'image/png'].includes(args.contentType)) throw new Error('Foto debe ser JPEG o PNG.')
-    if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw new Error('Foto vacia o superior a 10 MB.')
+    if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw new Error('Foto vacía o superior a 10 MB.')
     exigirUnaRef(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored || stored.size !== args.size) throw new Error('Foto no disponible o metadata inconsistente.')
@@ -225,13 +225,13 @@ export const enviarRelacionInstrumentosAValidacionConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const relacion = await ctx.db.get(args.relacionId)
-    if (!relacion) throw new Error('Relacion no encontrada.')
+    if (!relacion) throw new Error('Relación no encontrada.')
     if (relacion.estado !== 'borrador' && relacion.estado !== 'requiere_ajustes') {
-      throw new Error('Solo una relacion en borrador o con ajustes pendientes puede enviarse a validacion.')
+      throw new Error('Solo una relación en borrador o con ajustes pendientes puede enviarse a validación.')
     }
     const resumen = evaluar(await getItems(ctx, relacion._id))
     if (!resumen.completo) throw new Error(resumen.errores.join(' '))
-    if (!args.tecnicoNombre.trim()) throw new Error('Nombre del tecnico es obligatorio.')
+    if (!args.tecnicoNombre.trim()) throw new Error('Nombre del técnico es obligatorio.')
     await ctx.db.patch(relacion._id, { estado: 'pendiente_validacion', tecnicoNombre: args.tecnicoNombre.trim(), enviadoAt: Date.now(), observacionDevolucion: null, updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: relacion.rondaId, actor, evento: 'sgc.f21.enviada_validacion', targetTipo: 'sgcInstrumentosRonda', targetId: relacion._id })
     return { estado: 'pendiente_validacion' as const }
@@ -245,8 +245,8 @@ export const validarRelacionInstrumentosConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcAdmin(ctx)
     const relacion = await ctx.db.get(args.relacionId)
-    if (!relacion) throw new Error('Relacion no encontrada.')
-    if (relacion.estado !== 'pendiente_validacion') throw new Error('Relacion no esta pendiente de validacion.')
+    if (!relacion) throw new Error('Relación no encontrada.')
+    if (relacion.estado !== 'pendiente_validacion') throw new Error('Relación no está pendiente de validación.')
     const resumen = evaluar(await getItems(ctx, relacion._id))
     if (!resumen.completo) throw new Error(resumen.errores.join(' '))
     if (!args.coordinadorNombre.trim()) throw new Error('Nombre del coordinador es obligatorio.')
@@ -263,9 +263,9 @@ export const devolverRelacionInstrumentosConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcAdmin(ctx)
     const relacion = await ctx.db.get(args.relacionId)
-    if (!relacion) throw new Error('Relacion no encontrada.')
-    if (relacion.estado !== 'pendiente_validacion') throw new Error('Relacion no esta pendiente de validacion.')
-    if (!args.observacion.trim()) throw new Error('Observacion es obligatoria.')
+    if (!relacion) throw new Error('Relación no encontrada.')
+    if (relacion.estado !== 'pendiente_validacion') throw new Error('Relación no está pendiente de validación.')
+    if (!args.observacion.trim()) throw new Error('Observación es obligatoria.')
     await ctx.db.patch(relacion._id, { estado: 'requiere_ajustes', observacionDevolucion: args.observacion.trim(), updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: relacion.rondaId, actor, evento: 'sgc.f21.devuelta', detalle: args.observacion.trim(), targetTipo: 'sgcInstrumentosRonda', targetId: relacion._id })
     return { estado: 'requiere_ajustes' as const }
@@ -333,31 +333,31 @@ export const registrarExportacionesInstrumentosConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const relacion = await ctx.db.get(args.relacionId)
-    if (!relacion) throw new Error('Relacion no encontrada.')
-    if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
-    if (relacion.revision !== args.revision) throw new Error('La revision exportada no coincide con la revision vigente.')
-    if (!args.pdf.fileName.trim() || !args.xlsx.fileName.trim()) throw new Error('Nombre de exportacion obligatorio.')
+    if (!relacion) throw new Error('Relación no encontrada.')
+    if (relacion.estado !== 'validado') throw new Error('Valide la relación antes de exportar.')
+    if (relacion.revision !== args.revision) throw new Error('La revisión exportada no coincide con la revisión vigente.')
+    if (!args.pdf.fileName.trim() || !args.xlsx.fileName.trim()) throw new Error('Nombre de exportación obligatorio.')
     exigirUnaRef(args.pdf)
     exigirUnaRef(args.xlsx)
     if ((args.pdf.archivoId ?? args.pdf.storageId) === (args.xlsx.archivoId ?? args.xlsx.storageId)) throw new Error('PDF y XLSX deben ser archivos diferentes.')
-    if (args.pdf.contentType !== 'application/pdf') throw new Error('Tipo de archivo PDF invalido.')
+    if (args.pdf.contentType !== 'application/pdf') throw new Error('Tipo de archivo PDF inválido.')
     if (args.xlsx.contentType !== 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
-      throw new Error('Tipo de archivo XLSX invalido.')
+      throw new Error('Tipo de archivo XLSX inválido.')
     }
-    if (args.pdf.size <= 0 || args.xlsx.size <= 0) throw new Error('Exportacion vacia.')
+    if (args.pdf.size <= 0 || args.xlsx.size <= 0) throw new Error('Exportación vacía.')
     const [storedPdf, storedXlsx, recurso] = await Promise.all([
       metadatosArchivo(ctx, args.pdf),
       metadatosArchivo(ctx, args.xlsx),
       getRecurso(ctx, relacion.rondaId),
     ])
     if (!storedPdf || storedPdf.size !== args.pdf.size) {
-      throw new Error('Exportacion PDF no disponible o metadata inconsistente.')
+      throw new Error('Exportación PDF no disponible o metadata inconsistente.')
     }
     if (storedPdf.contentType && storedPdf.contentType !== args.pdf.contentType) {
       throw new Error('El objeto almacenado no es un PDF.')
     }
     if (!storedXlsx || storedXlsx.size !== args.xlsx.size) {
-      throw new Error('Exportacion XLSX no disponible o metadata inconsistente.')
+      throw new Error('Exportación XLSX no disponible o metadata inconsistente.')
     }
     if (storedXlsx.contentType && storedXlsx.contentType !== args.xlsx.contentType) {
       throw new Error('El objeto almacenado no es un XLSX.')

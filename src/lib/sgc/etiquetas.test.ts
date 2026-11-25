@@ -17,5 +17,6 @@ describe('etiquetaVisible', () => {
     expect(etiquetaVisible('Análisis e informe')).toBe('Análisis e informe')
     expect(etiquetaVisible('SIN VERSION')).toBe('SIN VERSIÓN')
     expect(etiquetaVisible('Ion')).toBe('Ion')
+    expect(etiquetaVisible('El coordinador publica el informe')).toBe('El coordinador publica el informe')
   })
 })

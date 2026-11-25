@@ -375,7 +375,7 @@ describe('F-PSEA-21', () => {
         revision: 3,
         ...exportaciones,
       })
-    ).rejects.toThrow(/revision exportada/)
+    ).rejects.toThrow(/revisión exportada/)
     await expect(
       staff.mutation(api.sgc.index.registrarExportacionesInstrumentos, {
         relacionId,

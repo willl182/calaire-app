@@ -1,9 +1,4 @@
-/**
- * Tildes solo para mostrar. Los nombres del catálogo SGC (`documento.nombre`,
- * `etapa.carpeta`, motivos del expediente…) se guardan sin tildes porque forman
- * parte de nombres de archivo y carpetas en Drive: no se cambian en los datos,
- * solo en la etiqueta visible.
- */
+/** Etiquetas históricas del catálogo, registros guardados y nombres de carpetas de Drive. */
 const PALABRAS: Record<string, string> = {
   analisis: 'análisis',
   area: 'área',
@@ -22,6 +17,7 @@ const PALABRAS: Record<string, string> = {
   estadistica: 'estadística',
   estadistico: 'estadístico',
   estadisticos: 'estadísticos',
+  envio: 'envío',
   guia: 'guía',
   item: 'ítem',
   items: 'ítems',
@@ -35,8 +31,6 @@ const PALABRAS: Record<string, string> = {
   numero: 'número',
   pagina: 'página',
   periodo: 'período',
-  publica: 'pública',
-  publico: 'público',
   replica: 'réplica',
   replicas: 'réplicas',
   sintesis: 'síntesis',

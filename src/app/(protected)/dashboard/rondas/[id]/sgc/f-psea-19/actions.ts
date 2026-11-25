@@ -32,8 +32,8 @@ export async function registrarPdfFirmadoF19Action(rondaId: string, args: { acta
   if (args.contentType !== 'application/pdf') throw new Error('El acta firmada debe ser PDF.')
   const fileName = args.fileName.trim()
   if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
-  if (!Number.isFinite(args.size) || args.size <= 0 || args.size > MAX_PDF_F19) throw new Error('PDF vacio o superior a 25 MB.')
-  if (!args.archivoId.trim() || !args.actaId.trim()) throw new Error('Referencia de acta o archivo invalida.')
+  if (!Number.isFinite(args.size) || args.size <= 0 || args.size > MAX_PDF_F19) throw new Error('PDF vacío o superior a 25 MB.')
+  if (!args.archivoId.trim() || !args.actaId.trim()) throw new Error('Referencia de acta o archivo inválida.')
   // La validacion definitiva (contentType y tamano del objeto almacenado) ocurre en Convex.
   await registrarArchivoActaInicio({ ...args, fileName, contentType: 'application/pdf', tipo: 'pdf' })
   revalidatePath(path(rondaId))

@@ -1,3 +1,4 @@
+import { seleccionarHitoActaInicio } from '../_lib/sgc/hitoActaInicio'
 import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
@@ -65,7 +66,7 @@ export const inicializarActaInicioConfig = {
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('Ronda no encontrada.')
     const hitos = await ctx.db.query('sgcHitosRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect()
-    const hitoInicio = hitos.find((hito) => hito.codigo === 'INICIO_RONDA' || hito.formatoRelacionado === ACTA_CODIGO)
+    const hitoInicio = seleccionarHitoActaInicio(hitos)
     if (!hitoInicio?.fechaObjetivo) throw new Error('Configure el hito INICIO_RONDA con fecha objetivo antes de inicializar el acta.')
 
     const recurso = await getRecurso(ctx, rondaId)
@@ -74,7 +75,7 @@ export const inicializarActaInicioConfig = {
       rondaId,
       fecha: hitoInicio.fechaObjetivo,
       lugar: LUGAR_INSTITUCIONAL,
-      textoInicio: 'Se declara formalmente iniciada la ronda. El valor asignado se determina por el metodo de referencia descrito en esta acta, con los instrumentos relacionados.',
+      textoInicio: 'Se declara formalmente iniciada la ronda. El valor asignado se determina por el método de referencia descrito en esta acta, con los instrumentos relacionados.',
       estado: 'borrador',
       versionBaseId: recurso?.documentoSgcVersionId ?? null,
       docxStorageId: null,
@@ -215,7 +216,7 @@ export const registrarPdfFirmadoActaInicioConfig = {
     if (args.contentType !== 'application/pdf') throw new Error('El acta firmada debe ser PDF.')
     const fileName = args.fileName.trim()
     if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
-    if (args.size <= 0 || args.size > 25 * 1024 * 1024) throw new Error('PDF vacio o superior a 25 MB.')
+    if (args.size <= 0 || args.size > 25 * 1024 * 1024) throw new Error('PDF vacío o superior a 25 MB.')
     exigirUnaRef(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored || stored.size !== args.size) throw new Error('PDF no disponible o metadata inconsistente.')

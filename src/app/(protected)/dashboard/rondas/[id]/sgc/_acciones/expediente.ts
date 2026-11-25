@@ -64,7 +64,7 @@ export async function transicionSgcAction(formData: FormData) {
     if (accion === 'documentacion_pendiente') await pasarADocumentacionPendiente(rondaId)
     else if (accion === 'cerrar') await cerrarDocumentalmente(rondaId)
     else if (accion === 'reabrir') await reabrirRondaSgc(rondaId, parseText(formData, 'motivo'))
-    else throw new Error('Accion no soportada.')
+    else throw new Error('Acción no soportada.')
     revalidatePath(`/dashboard/rondas/${rondaId}`)
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Estado SGC actualizado.')

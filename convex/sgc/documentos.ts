@@ -132,7 +132,7 @@ export const upsertDocumentoSgcConfig = {
     const codigo = normalizeCodigoDocumento(args.codigo)
     const nombre = args.nombre.trim()
     const proceso = args.proceso.trim()
-    if (!codigo || !nombre || !proceso) throw new Error('Codigo, nombre y proceso son obligatorios.')
+    if (!codigo || !nombre || !proceso) throw new Error('Código, nombre y proceso son obligatorios.')
     const existingByCodigo = await ctx.db.query('documentosSgc').withIndex('by_codigo', (q) => q.eq('codigo', codigo)).first()
     if (existingByCodigo && existingByCodigo._id !== args.documentoId) {
       throw new Error('Ya existe un documento SGC con ese código.')
@@ -188,10 +188,10 @@ export const registrarDocumentoSgcVersionConfig = {
     const documento = await ctx.db.get(args.documentoId)
     if (!documento) throw new Error('Documento SGC no encontrado.')
     const resumen = args.resumenCambios.trim()
-    if (!resumen) throw new Error('Registrar una version exige resumen de cambios.')
+    if (!resumen) throw new Error('Registrar una versión exige resumen de cambios.')
     if (args.storageId && args.archivoId) throw new Error('Indique exactamente un archivo (archivoId o storageId).')
     if (args.storageId || args.archivoId) {
-      if (!args.fileName || !args.contentType || !args.size) throw new Error('El archivo de version exige nombre, tipo y tamano.')
+      if (!args.fileName || !args.contentType || !args.size) throw new Error('El archivo de versión exige nombre, tipo y tamaño.')
       if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
       if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) {
         throw new Error('Tipo de archivo no permitido para documento SGC.')
@@ -238,8 +238,8 @@ export const retirarDocumentoSgcVersionConfig = {
   handler: async (ctx, { versionId, motivo }) => {
     const actor = await requireSgcManage(ctx)
     const version = await ctx.db.get(versionId)
-    if (!version) throw new Error('Version de documento no encontrada.')
-    if (!motivo.trim()) throw new Error('Retirar una version exige motivo.')
+    if (!version) throw new Error('Versión de documento no encontrada.')
+    if (!motivo.trim()) throw new Error('Retirar una versión exige motivo.')
     await ctx.db.patch(versionId, { estado: 'retirada', motivoRetiro: motivo.trim(), updatedAt: Date.now(), updatedBy: actor })
     await writeGlobalAudit(ctx, { actor, evento: 'sgc.documento.version_retirada', detalle: motivo, targetTipo: 'documentoSgcVersiones', targetId: versionId })
   },

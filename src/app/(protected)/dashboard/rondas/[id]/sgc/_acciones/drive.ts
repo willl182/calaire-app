@@ -120,10 +120,10 @@ export async function guardarDriveDefinitivoAction(formData: FormData) {
       },
     })
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Version definitiva Drive registrada.')
+    redirectWith(rondaId, 'success', 'Versión definitiva Drive registrada.')
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la version definitiva.')
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la versión definitiva.')
   }
 }
 
