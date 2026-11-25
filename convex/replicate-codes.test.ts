@@ -243,6 +243,33 @@ test('las tres ediciones conservan la réplica heredada si el formulario devuelv
   })).rejects.toThrow(/entero mayor o igual a 1/)
 })
 
+test.each(['rondas', 'agent'] as const)('%s valida la réplica al cambiar solo el perfil', async (entry) => {
+  const t = convexTest(schema, modules)
+  const asAdmin = t.withIdentity(ADMIN)
+  const rondaId = await seedRonda(t)
+  const apiKey = await seedAgentKey(t)
+  const participanteId = await asAdmin.mutation(api.rondas.index.addParticipante, {
+    rondaId, workosUserId: 'ref', email: 'ref@x', participantProfile: 'member_special', replicateCode: 1,
+  })
+  const update = (participantProfile: 'member' | 'member_special', replicateCode: number) => {
+    const args = { participanteId, email: 'ref@x', participantCode: null, participantProfile, replicateCode }
+    return entry === 'rondas'
+      ? asAdmin.mutation(api.rondas.index.updateParticipanteAdmin, args)
+      : t.mutation(api.agent.index.updateParticipanteAdmin, { apiKey, ...args })
+  }
+
+  await expect(update('member', 1)).rejects.toThrow(/reservado a la referencia/)
+  expect(await t.run((ctx) => ctx.db.get(participanteId))).toMatchObject({ participantProfile: 'member_special', replicateCode: 1 })
+
+  await update('member', 2)
+  await expect(update('member_special', 2)).rejects.toThrow(/referencia siempre lleva/)
+  expect(await t.run((ctx) => ctx.db.get(participanteId))).toMatchObject({ participantProfile: 'member', replicateCode: 2 })
+
+  await asAdmin.mutation(api.rondas.index.addReferenceSlot, { rondaId, workosUserId: 'principal', email: 'principal@x' })
+  await update('member_special', 2)
+  expect(await t.run((ctx) => ctx.db.get(participanteId))).toMatchObject({ participantProfile: 'member_special', replicateCode: 2 })
+})
+
 test('la referencia adicional recibe y puede editar una réplica mayor o igual a 2', async () => {
   const t = convexTest(schema, modules)
   const asAdmin = t.withIdentity(ADMIN)

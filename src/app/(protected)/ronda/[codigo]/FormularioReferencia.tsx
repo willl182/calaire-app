@@ -74,6 +74,7 @@ export default function FormularioReferencia({
     progressPct,
     allComplete,
     clearing,
+    reopening,
     handleKModeChange,
     handleGlobalKChange,
     handlePreviewImport,
@@ -227,15 +228,15 @@ export default function FormularioReferencia({
                 {submittedAt ? ` Fecha de envío: ${new Date(submittedAt).toLocaleString('es-CO', { timeZone: 'America/Bogota' })}.` : ''}
               </span>
               {adminTarget && ronda.estado === 'activa' && (
-                <button type="button" onClick={() => void handleReopen()} className="btn-outline">
-                  Reabrir envío para corrección
+                <button type="button" onClick={() => void handleReopen()} disabled={reopening} className="btn-outline">
+                  {reopening ? 'Reabriendo…' : 'Reabrir envío para corrección'}
                 </button>
               )}
             </div>
           )}
 
           {formMessage && (
-            <div className="rounded-lg border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-strong">
+            <div role="alert" className="rounded-lg border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-strong">
               {formMessage}
             </div>
           )}
@@ -358,9 +359,9 @@ export default function FormularioReferencia({
           {importMessage && (
             <div
               className={`mt-4 rounded-lg border px-4 py-3 text-sm ${
-                importStatus === 'saved'
-                  ? 'border-success-border bg-success-soft text-success-strong'
-                  : 'border-danger-border bg-danger-soft text-danger-strong'
+                importStatus === 'error'
+                  ? 'border-danger-border bg-danger-soft text-danger-strong'
+                  : 'border-success-border bg-success-soft text-success-strong'
               }`}
             >
               {importMessage}

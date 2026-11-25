@@ -41,7 +41,7 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 export type GuardarCsvResult = { ok?: boolean; saved?: number; errors?: string[]; error?: string }
 
 type CellEdit = { version: number; data: CellData }
-type Operation = 'importing' | 'clearing' | 'submitting'
+type Operation = 'importing' | 'clearing' | 'submitting' | 'reopening'
 
 export function useFormularioPT({
   ronda,
@@ -90,6 +90,7 @@ export function useFormularioPT({
   const unconfirmedImportKeys = useRef(new Set<CellKey>())
   const mounted = useRef(false)
   const confirmingClear = useRef(false)
+  const confirmingReopen = useRef(false)
   const { confirm, dialog: confirmDialog } = useConfirm()
   const importFileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -117,6 +118,7 @@ export function useFormularioPT({
   const canSubmit = hasPTConfig && hasParticipantCodes && allComplete && allSaved && !soloLectura && operation === null
   const submitting = operation === 'submitting'
   const clearing = operation === 'clearing'
+  const reopening = operation === 'reopening'
   const edicionBloqueada = soloLectura || submitting || clearing
 
   const flushPendingSaves = useEffectEvent(() => {
@@ -142,7 +144,8 @@ export function useFormularioPT({
   useEffect(() => {
     if (!hasUnsavedWork) return
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (edits.current.size === 0 && runningSaves.current.size === 0 && activeOperation.current === null) return
+      if (edits.current.size === 0 && runningSaves.current.size === 0 &&
+        unconfirmedImportKeys.current.size === 0 && activeOperation.current === null) return
       event.preventDefault()
       event.returnValue = true
     }
@@ -460,24 +463,34 @@ export function useFormularioPT({
   }
 
   async function handleReopen() {
-    if (!adminTarget || ronda.estado !== 'activa') return
+    if (!adminTarget || ronda.estado !== 'activa' || !finalized.current || activeOperation.current || confirmingReopen.current) return
+    confirmingReopen.current = true
     const confirmed = await confirm({
       title: 'Reabrir informe',
       message: 'Se conservarán los valores, pero el informe volverá a borrador y podrá editarse hasta enviarlo nuevamente. ¿Continuar?',
       confirmLabel: 'Reabrir informe',
       tone: 'primary',
     })
-    if (!confirmed) return
+    confirmingReopen.current = false
+    if (!confirmed || !mounted.current) return
+
+    beginOperation('reopening')
     setFormMessage(null)
-    const result = await adminReabrirInformeFinalAction(ronda.id, adminTarget.rondaParticipanteId)
-    if (result.error) {
-      setFormMessage(result.error)
-      return
+    try {
+      const result = await adminReabrirInformeFinalAction(ronda.id, adminTarget.rondaParticipanteId)
+      if (result.error || !result.ok) {
+        setFormMessage(result.error ?? 'No fue posible reabrir el informe final PT.')
+        return
+      }
+
+      finalized.current = false
+      setSubmitDone(false)
+      setSubmittedAt(null)
+    } catch {
+      setFormMessage('No fue posible reabrir el informe final PT.')
+    } finally {
+      endOperation()
     }
-    finalized.current = false
-    setSubmitDone(false)
-    setSubmittedAt(null)
-    setFormMessage(null)
   }
 
   const itemsByContaminante = CONTAMINANTES.map((contaminante) => ({
@@ -516,6 +529,7 @@ export function useFormularioPT({
     edicionBloqueada,
     submitting,
     clearing,
+    reopening,
     hasPTConfig,
     hasParticipantCodes,
     totalCells,

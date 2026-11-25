@@ -1,15 +1,26 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { EnvioPT, RondaPTItem, RondaPTSampleGroup } from '@/server/rondas'
 import type { ReferenciaImportPreview } from '@/lib/rondas/referencia-csv'
-import { guardarEnvioAction, enviarInformeFinalAction } from './actions'
+import {
+  adminEnviarInformeFinalAction,
+  adminGuardarEnvioAction,
+  adminReabrirInformeFinalAction,
+} from '@/app/(protected)/dashboard/rondas/[id]/participantes/[pid]/datos/actions'
+import { guardarEnvioAction, enviarInformeFinalAction, limpiarEnviosReferenciaAction } from './actions'
 import { toCellKey } from './formulario-pt'
+import FormularioReferencia from './FormularioReferencia'
+import FormularioRonda from './FormularioRonda'
 import { TablasCapturaPT } from './TablasCapturaPT'
 import { useFormularioPT, type GuardarCsvResult } from './useFormularioPT'
 
-vi.mock('./actions', () => ({ guardarEnvioAction: vi.fn(), enviarInformeFinalAction: vi.fn() }))
+vi.mock('./actions', () => ({
+  guardarEnvioAction: vi.fn(),
+  enviarInformeFinalAction: vi.fn(),
+  limpiarEnviosReferenciaAction: vi.fn(),
+}))
 vi.mock('@/app/(protected)/dashboard/rondas/[id]/participantes/[pid]/datos/actions', () => ({
   adminEnviarInformeFinalAction: vi.fn(),
   adminGuardarEnvioAction: vi.fn(),
@@ -18,6 +29,9 @@ vi.mock('@/app/(protected)/dashboard/rondas/[id]/participantes/[pid]/datos/actio
 
 const guardar = vi.mocked(guardarEnvioAction)
 const enviar = vi.mocked(enviarInformeFinalAction)
+const adminGuardar = vi.mocked(adminGuardarEnvioAction)
+const adminEnviar = vi.mocked(adminEnviarInformeFinalAction)
+const adminReabrir = vi.mocked(adminReabrirInformeFinalAction)
 
 const date = '2026-11-25T12:00:00.000Z'
 const sampleGroups: RondaPTSampleGroup[] = [
@@ -37,6 +51,11 @@ const props: Parameters<typeof useFormularioPT>[0] = {
   ptItems, sampleGroups, enviosIniciales, envioFinalizado: false, enviadoAt: null,
   participantCode: 'LAB', replicateCode: 2,
 }
+const adminTarget = { rondaParticipanteId: 'participante', backHref: '/dashboard' }
+const forms = [
+  { name: 'FormularioRonda', Form: FormularioRonda },
+  { name: 'FormularioReferencia', Form: FormularioReferencia },
+]
 const keyA = toCellKey('a', 'group')
 const keyB = toCellKey('b', 'group')
 const keyC = toCellKey('c', 'group')
@@ -53,6 +72,10 @@ beforeEach(() => {
   vi.useFakeTimers()
   guardar.mockReset().mockResolvedValue({ ok: true })
   enviar.mockReset().mockResolvedValue({ ok: true })
+  adminGuardar.mockReset().mockResolvedValue({ ok: true })
+  adminEnviar.mockReset().mockResolvedValue({ ok: true, submittedAt: date })
+  adminReabrir.mockReset().mockResolvedValue({ ok: true })
+  vi.mocked(limpiarEnviosReferenciaAction).mockReset().mockResolvedValue({ deleted: 2 })
 })
 
 afterEach(() => {
@@ -161,6 +184,22 @@ test('desmontar despacha inmediatamente un guardado pendiente sin esperar el tem
   expect(guardar).toHaveBeenCalledOnce()
 })
 
+test('desmontar con un guardado en vuelo escribe la segunda edición al terminar el primero', async () => {
+  const first = deferred<{ ok: boolean }>()
+  guardar.mockReturnValueOnce(first.promise)
+  const { result, unmount } = renderHook(() => useFormularioPT(props))
+  act(() => result.current.updateCell(keyA, { d1: '5' }))
+  await act(() => vi.advanceTimersByTimeAsync(1200))
+  act(() => result.current.updateCell(keyA, { d1: '6' }))
+
+  unmount()
+  expect(guardar.mock.calls.map((call) => call[3])).toEqual([5])
+  await act(async () => first.resolve({ ok: true }))
+  expect(guardar.mock.calls.map((call) => call[3])).toEqual([5, 6])
+  await vi.advanceTimersByTimeAsync(1200)
+  expect(guardar).toHaveBeenCalledTimes(2)
+})
+
 test('ocultar la página guarda las ediciones; beforeunload avisa hasta que termina el guardado', async () => {
   const save = deferred<{ ok: boolean }>()
   guardar.mockReturnValueOnce(save.promise)
@@ -232,6 +271,48 @@ test('la tabla solo marca el campo inválido y su acceso rápido lo enfoca', () 
   expect(document.activeElement).toBe(deviation)
 })
 
+test('la columna OK da prioridad a guardando y al error de guardado sobre el visto bueno', async () => {
+  const save = deferred<{ error: string }>()
+  guardar.mockReturnValueOnce(save.promise)
+  render(<Tabla />)
+  const input = screen.getByRole('textbox', { name: 'CO nivel a dato 1' })
+  const statusCell = within(within(input.closest('tr')!).getAllByRole('cell').at(-1)!)
+  expect(statusCell.getByText('Guardada')).toBeTruthy()
+
+  fireEvent.change(input, { target: { value: '5' } })
+  await act(() => vi.advanceTimersByTimeAsync(1200))
+  expect(statusCell.getByText('Guardando…')).toBeTruthy()
+  expect(statusCell.queryByText('Guardada')).toBeNull()
+
+  await act(async () => save.resolve({ error: 'No se guardó' }))
+  expect(statusCell.getByText('Error de guardado')).toBeTruthy()
+  expect(statusCell.queryByText('Guardada')).toBeNull()
+})
+
+test.each(forms)('el acceso rápido de $name enfoca el k global si falta k en modo grupal', ({ Form }) => {
+  render(<Form {...props} participanteEmail="lab@x" />)
+  const rowK = screen.getByRole<HTMLInputElement>('textbox', { name: 'CO nivel a factor de cobertura k' })
+  const globalK = screen.getByRole('textbox', { name: 'Valor grupal del factor de cobertura k' })
+  fireEvent.change(rowK, { target: { value: '' } })
+  fireEvent.change(globalK, { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Factor grupal' }))
+
+  expect(rowK.disabled).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'CO nivel a' }))
+  expect(document.activeElement?.id).toBe('pt-global-k')
+  expect(document.activeElement).toBe(globalK)
+})
+
+test.each(forms)('$name anuncia un error de envío una sola vez', async ({ Form }) => {
+  enviar.mockResolvedValueOnce({ error: 'Error de envío' })
+  render(<Form {...props} participanteEmail="lab@x" />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Enviar informe final PT' })) })
+
+  expect(screen.getAllByText('Error de envío')).toHaveLength(1)
+  expect(screen.getByRole('alert').textContent).toBe('Error de envío')
+  expect(screen.getByRole('status').textContent).not.toContain('Error de envío')
+})
+
 test('el botón final muestra Enviando… y queda deshabilitado hasta recibir respuesta', async () => {
   const submit = deferred<{ error: string }>()
   enviar.mockReturnValueOnce(submit.promise)
@@ -279,17 +360,103 @@ test('limpiar datos pide confirmación y espera los guardados en curso antes de 
   expect((input as HTMLInputElement).value).toBe('')
 })
 
+test.each([
+  { result: { deleted: 2 }, message: 'Se eliminaron 2 registros cargados.', tone: 'text-success-strong' },
+  { result: { error: 'Error de limpieza' }, message: 'Error de limpieza', tone: 'text-danger-strong' },
+])('la limpieza muestra el tono correspondiente a «$message»', async ({ result, message, tone }) => {
+  vi.mocked(limpiarEnviosReferenciaAction).mockResolvedValueOnce(result)
+  render(<FormularioReferencia {...props} participanteEmail="ref@x" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Limpiar datos' }))
+  await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Limpiar datos' })) })
+
+  expect(screen.getByText(message, { selector: 'div' }).classList.contains(tone)).toBe(true)
+})
+
 test('si el CSV queda sin confirmación, exige guardar o reimportar la celda antes del envío final', async () => {
   const { result } = renderHook(() => useFormularioPT(props))
+  const beforeUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
   act(() => result.current.setImportPreview(previewB))
 
   await act(() => result.current.handleImportSave(() => Promise.reject(new Error('Conexión interrumpida')), () => 'Importado'))
   expect(result.current.saveStatus[keyA]).toBe('saved')
   expect(result.current.saveStatus[keyB]).toBe('error')
+  expect(beforeUnload()).toBe(false)
   await act(() => result.current.handleSubmit())
   expect(enviar).not.toHaveBeenCalled()
 
   await act(() => result.current.handleImportSave(async () => ({ ok: true }), () => 'Importado'))
   expect(result.current.saveStatus[keyB]).toBe('saved')
   expect(result.current.canSubmit).toBe(true)
+  expect(beforeUnload()).toBe(true)
+})
+
+test('adminTarget guarda, envía y reabre para el participante indicado', async () => {
+  const reopening = deferred<{ ok: boolean }>()
+  adminReabrir.mockReturnValueOnce(reopening.promise)
+  render(<FormularioRonda {...props} adminTarget={adminTarget} participanteEmail="lab@x" />)
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'CO nivel a dato 1' })
+  fireEvent.change(input, { target: { value: '5' } })
+  await act(() => vi.advanceTimersByTimeAsync(1200))
+  expect(adminGuardar).toHaveBeenCalledExactlyOnceWith('round', 'participante', 'a', 'group', 5, null, null, 1, 0, 1, 2, 2)
+  expect(guardar).not.toHaveBeenCalled()
+
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Enviar informe final PT' })) })
+  expect(adminEnviar).toHaveBeenCalledExactlyOnceWith('round', 'participante')
+  expect(enviar).not.toHaveBeenCalled()
+  expect(input.disabled).toBe(true)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reabrir envío para corrección' }))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reabrir informe' })) })
+  expect(adminReabrir).toHaveBeenCalledExactlyOnceWith('round', 'participante')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Reabriendo…' }).disabled).toBe(true)
+  expect(input.disabled).toBe(true)
+
+  await act(async () => reopening.resolve({ ok: true }))
+  expect(input.disabled).toBe(false)
+  expect(input.value).toBe('5')
+})
+
+test('reabrir ignora llamadas simultáneas y permite reintentar tras un rechazo de transporte', async () => {
+  const request = deferred<void>()
+  adminReabrir.mockImplementationOnce(async () => {
+    await request.promise
+    throw new Error('Sin conexión')
+  })
+  const { result } = renderHook(() => useFormularioPT({ ...props, adminTarget, envioFinalizado: true, enviadoAt: date }))
+  const { rerender } = render(result.current.confirmDialog)
+
+  const rejected = vi.fn()
+  const duplicateFinished = vi.fn()
+  let firstReopen!: Promise<void>
+  await act(async () => {
+    firstReopen = result.current.handleReopen().catch(rejected)
+    void result.current.handleReopen().then(duplicateFinished, rejected)
+  })
+  expect(duplicateFinished).toHaveBeenCalledOnce()
+  rerender(result.current.confirmDialog)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reabrir informe' })) })
+  act(() => { void result.current.handleReopen().catch(rejected) })
+  rerender(result.current.confirmDialog)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(adminReabrir).toHaveBeenCalledOnce()
+
+  await act(async () => {
+    request.resolve()
+    await firstReopen
+  })
+  expect(rejected).not.toHaveBeenCalled()
+  expect(result.current.formMessage).toBe('No fue posible reabrir el informe final PT.')
+  expect(result.current.submitDone).toBe(true)
+  expect(result.current.submittedAt).toBe(date)
+
+  let reopening!: Promise<void>
+  act(() => { reopening = result.current.handleReopen() })
+  rerender(result.current.confirmDialog)
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reabrir informe' }))
+    await reopening
+  })
+  expect(adminReabrir).toHaveBeenCalledTimes(2)
+  expect(result.current.submitDone).toBe(false)
+  expect(result.current.submittedAt).toBeNull()
 })

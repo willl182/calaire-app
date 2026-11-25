@@ -111,7 +111,7 @@ function ParticipantePTRow({ participante, canEdit }: { participante: RondaParti
                 name="participant_code"
                 defaultValue={participante.participant_code ?? ''}
                 placeholder="Auto"
-                className="w-28 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
+                className="min-h-[44px] w-28 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
               />
             </label>
             <label className="grid gap-1">
@@ -125,7 +125,7 @@ function ParticipantePTRow({ participante, canEdit }: { participante: RondaParti
                 defaultValue={participante.replicate_code ?? ''}
                 placeholder="Sin asignar"
                 aria-describedby="ayuda-codigos-pt"
-                className="w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
+                className="min-h-[44px] w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--foreground)]"
               />
             </label>
             <SubmitButton className="btn-primary text-xs px-3 py-1">

@@ -71,6 +71,7 @@ export default function FormularioRonda({
     invalidCells,
     progressPct,
     allComplete,
+    reopening,
     handleKModeChange,
     handleGlobalKChange,
     handlePreviewImport,
@@ -214,15 +215,15 @@ export default function FormularioRonda({
                 {submittedAt ? ` Fecha de envío: ${new Date(submittedAt).toLocaleString('es-CO', { timeZone: 'America/Bogota' })}.` : ''}
               </span>
               {adminTarget && ronda.estado === 'activa' && (
-                <button type="button" onClick={() => void handleReopen()} className="btn-outline">
-                  Reabrir envío para corrección
+                <button type="button" onClick={() => void handleReopen()} disabled={reopening} className="btn-outline">
+                  {reopening ? 'Reabriendo…' : 'Reabrir envío para corrección'}
                 </button>
               )}
             </div>
           )}
 
           {formMessage && (
-            <div className="rounded-lg border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-strong">
+            <div role="alert" className="rounded-lg border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-strong">
               {formMessage}
             </div>
           )}

@@ -123,7 +123,7 @@ export const updateParticipanteAdminDefinition = defineRondaMutation({
       if (duplicate) throw new Error('Ya existe otro cupo con ese código en la ronda.')
     }
 
-    if (replicateCode !== participante.replicateCode) {
+    if (replicateCode !== participante.replicateCode || participantProfile !== participante.participantProfile) {
       await assertReplicateCodeManual(ctx, participante.rondaId, participanteId, participantProfile, replicateCode)
     }
 

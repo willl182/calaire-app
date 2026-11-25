@@ -5,6 +5,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const serverDir = fileURLToPath(new URL("./src/server", import.meta.url));
+const libDir = fileURLToPath(new URL("./src/lib/", import.meta.url));
 
 const noServerValuesInClient = {
   meta: {
@@ -15,7 +16,7 @@ const noServerValuesInClient = {
     },
   },
   create(context) {
-    let client = false;
+    let checkServerImports = context.physicalFilename.startsWith(libDir);
     function check(source) {
       const specifier = source?.type === "TemplateLiteral" && source.expressions.length === 0
         ? source.quasis[0].value.cooked
@@ -33,9 +34,9 @@ const noServerValuesInClient = {
       Program(program) {
         for (const statement of program.body) {
           if (statement.type !== "ExpressionStatement" || typeof statement.directive !== "string") break;
-          if (statement.directive === "use client") client = true;
+          if (statement.directive === "use client") checkServerImports = true;
         }
-        if (!client) return;
+        if (!checkServerImports) return;
 
         for (const statement of program.body) {
           if (statement.importKind !== "type" && statement.exportKind !== "type") check(statement.source);
@@ -45,10 +46,10 @@ const noServerValuesInClient = {
         }
       },
       ImportExpression(node) {
-        if (client) check(node.source);
+        if (checkServerImports) check(node.source);
       },
       CallExpression(node) {
-        if (client && node.callee.type === "Identifier" && node.callee.name === "require") check(node.arguments[0]);
+        if (checkServerImports && node.callee.type === "Identifier" && node.callee.name === "require") check(node.arguments[0]);
       },
     };
   },

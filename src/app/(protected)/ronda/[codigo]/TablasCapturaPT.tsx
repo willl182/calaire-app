@@ -50,7 +50,6 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
     clearing,
     importStatus,
     importMessage,
-    formMessage,
     kMode,
     canSubmit,
     pendingCells,
@@ -71,7 +70,7 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
     <>
       <div role="status" className="sr-only" aria-atomic={false}>
         <span>{progressMessage}</span>
-        <span>{formMessage ?? importMessage}</span>
+        <span>{importMessage}</span>
       </div>
       {itemsByContaminante.map(({ contaminante, items }) => {
         const contaminanteComplete =
