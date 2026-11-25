@@ -74,7 +74,10 @@ async function uploadToDrive(filePath, contentType) {
   const bytes = await readFile(filePath)
   const nombre = basename(filePath)
   const carpetaId = await carpetaArchivosDrive(['SGC', 'Documentos'])
+  // F4: las funciones de `archivos` exigen el secreto compartido de servidor.
+  const servidor = process.env.ARCHIVOS_SERVER_SECRET
   const archivoId = runConvex('archivos/index:crearArchivoPendiente', {
+    servidor,
     nombre,
     mimeType: contentType,
     tamano: bytes.byteLength,
@@ -83,7 +86,7 @@ async function uploadToDrive(filePath, contentType) {
     entidadTipo: 'documentoSgcVersiones',
   })
   const subido = await subirArchivoDrive({ nombre, mimeType: contentType, bytes: new Uint8Array(bytes), carpetaId, appProperties: { calaireArchivoId: archivoId } })
-  runConvex('archivos/index:confirmarArchivo', { archivoId, driveFileId: subido.driveFileId, tamano: subido.tamano })
+  runConvex('archivos/index:confirmarArchivo', { servidor, archivoId, driveFileId: subido.driveFileId, tamano: subido.tamano })
   return { archivoId, bytes }
 }
 
@@ -92,6 +95,9 @@ async function main() {
   if (existsSync(envLocal) && !process.argv.includes('--prod')) process.loadEnvFile(envLocal)
   if (!dryRun && !driveConfigurado()) {
     throw new Error('Configure GOOGLE_DRIVE_ROOT_FOLDER_ID y las credenciales GOOGLE_DRIVE_* para subir a Google Drive.')
+  }
+  if (!dryRun && (process.env.ARCHIVOS_SERVER_SECRET?.trim().length ?? 0) < 32) {
+    throw new Error('Configure ARCHIVOS_SERVER_SECRET (el mismo valor que en Convex) para registrar los archivos.')
   }
   const seed = JSON.parse(await readFile(join(root, 'dev/import/documentos_sgc.seed.json'), 'utf8'))
   const maestro = runConvex('sgc/index:listSgcMaestro', {

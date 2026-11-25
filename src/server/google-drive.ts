@@ -2,6 +2,7 @@ import 'server-only'
 import { createSign } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
+import { esUrlSesionDrive } from '@/lib/archivos'
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3'
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -335,6 +336,7 @@ export async function createGoogleDriveResumableSession(args: { name: string; mi
     const body = await response.json().catch(() => null)
     throw new Error(driveErrorMessage(body, 'Google Drive no creó la sesión de subida.'))
   }
+  if (!esUrlSesionDrive(location)) throw new Error('Google Drive devolvió una URL de sesión inesperada.')
   return location
 }
 
@@ -344,6 +346,8 @@ export type GoogleDriveChunkResult =
 
 /** Envía `chunk` (bytes desde `start`, de un total de `total`) a una sesión resumable. */
 export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: Uint8Array; start: number; total: number }): Promise<GoogleDriveChunkResult> {
+  // F4 (#2): nunca se envía un trozo a un destino que no sea la API de subida de Drive.
+  if (!esUrlSesionDrive(args.sessionUrl)) throw new Error('La URL de sesión de subida no es de Google Drive.')
   const end = args.start + args.chunk.byteLength - 1
   const response = await fetch(args.sessionUrl, {
     method: 'PUT',

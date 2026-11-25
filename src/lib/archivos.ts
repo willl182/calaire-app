@@ -14,6 +14,35 @@ export const TIPOS_PERMITIDOS_POR_DEFECTO = [
   'image/jpeg',
 ] as const
 
+/**
+ * Lista blanca global (F4): todo tipo que algún flujo admite. Convex la aplica a
+ * cualquier registro nuevo; cada flujo restringe además con `tiposPermitidos`.
+ */
+export const TIPOS_ARCHIVO_ADMITIDOS = [
+  ...TIPOS_PERMITIDOS_POR_DEFECTO,
+  'image/webp',
+  'application/vnd.ms-excel',
+  'text/markdown',
+  'text/plain',
+] as const
+
+/** Tipos que se pueden mostrar en el navegador (`?ver=1`); el resto se descarga siempre. */
+export const TIPOS_EN_LINEA = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const
+
+export function esTipoArchivoAdmitido(mimeType: string) {
+  return (TIPOS_ARCHIVO_ADMITIDOS as readonly string[]).includes(mimeType)
+}
+
+/** Solo se aceptan URL de sesión resumable de la API de subida de Google Drive. */
+export function esUrlSesionDrive(url: string) {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'https:' && u.hostname === 'www.googleapis.com' && u.pathname.startsWith('/upload/drive/v3/') && !u.username && !u.password && !u.port
+  } catch {
+    return false
+  }
+}
+
 export type VisibilidadArchivo = 'interna' | 'participante' | 'publica'
 
 export function urlDescargaArchivo(archivoId: string) {

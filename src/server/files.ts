@@ -7,6 +7,7 @@ import {
   MULTIPLO_TROZO_DRIVE,
   TAMANO_MAXIMO_POR_DEFECTO,
   TAMANO_TROZO,
+  TIPOS_EN_LINEA,
   TIPOS_PERMITIDOS_POR_DEFECTO,
   urlDescargaArchivo,
   type VisibilidadArchivo,
@@ -78,6 +79,19 @@ function traducirErrorConvex(error: unknown): ArchivoError {
   return new ArchivoError(500, 'No fue posible completar la operación con el archivo.')
 }
 
+/**
+ * F4 (críticos #1–#3): secreto compartido con Convex. Sin él, ninguna función de
+ * `convex/archivos` responde, así que el navegador no puede llamarlas directamente.
+ */
+function servidor() {
+  const secreto = process.env.ARCHIVOS_SERVER_SECRET?.trim()
+  if (!secreto || secreto.length < 32) {
+    console.error('[archivos] falta ARCHIVOS_SERVER_SECRET (mínimo 32 caracteres) en el servidor de Next')
+    throw new ArchivoError(500, 'El servicio de archivos no está configurado.')
+  }
+  return secreto
+}
+
 async function tokenUsuario() {
   // Sin `ensureSignedIn`: en un route handler debe responder 401, no redirigir.
   const { accessToken: token } = await withAuth()
@@ -133,7 +147,7 @@ async function accesoConCache(id: string, token: string): Promise<{ acceso: Acce
   const clave = clavePermiso(token, id)
   const guardado = permisos.get(clave)
   if (guardado && guardado.expira > Date.now()) return { acceso: guardado.acceso, desdeCache: true }
-  const acceso = (await convex((t) => fetchQuery(api.archivos.index.accesoArchivo, { archivoId: archivoId(id) }, { token: t }), token)) as Acceso | null
+  const acceso = (await convex((t) => fetchQuery(api.archivos.index.accesoArchivo, { servidor: servidor(), archivoId: archivoId(id) }, { token: t }), token)) as Acceso | null
   if (acceso && !acceso.storageUrl) {
     // Las URL firmadas de Storage caducan: lo heredado no se cachea.
     if (permisos.size >= MAX_ENTRADAS) permisos.delete(permisos.keys().next().value!)
@@ -217,7 +231,7 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
 
   const carpeta = await resolverCarpeta(args.destino)
   const id = await convex((token) =>
-    fetchMutation(api.archivos.index.crearArchivoPendiente, {
+    fetchMutation(api.archivos.index.crearArchivoPendiente, { servidor: servidor(),
       nombre,
       mimeType: args.mimeType,
       tamano: args.tamano,
@@ -235,17 +249,17 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
     sesion = await createGoogleDriveResumableSession({ name: nombre, mimeType: args.mimeType, size: args.tamano, parentId: carpeta, appProperties: { calaireArchivoId: id } })
   } catch (error) {
     console.error('[archivos] no se creó la sesión resumable', error)
-    await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { archivoId: id }, { token })).catch(() => undefined)
+    await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: id }, { token })).catch(() => undefined)
     throw new ArchivoError(502, 'No fue posible preparar la subida. Intente de nuevo.')
   }
-  await convex((token) => fetchMutation(api.archivos.index.registrarSesionSubida, { archivoId: id, driveSesionUrl: sesion }, { token }))
+  await convex((token) => fetchMutation(api.archivos.index.registrarSesionSubida, { servidor: servidor(), archivoId: id, driveSesionUrl: sesion }, { token }))
   return { uploadId: id, tamanoTrozo: TAMANO_TROZO }
 }
 
 /** Reenvía un trozo a la sesión resumable. Si es el último, confirma el archivo. */
 export async function subirTrozo(uploadId: string, args: { inicio: number; cuerpo: Uint8Array }): Promise<ResultadoTrozo> {
   const id = archivoId(uploadId)
-  const sesion = await convex((token) => fetchQuery(api.archivos.index.sesionSubida, { archivoId: id }, { token }))
+  const sesion = await convex((token) => fetchQuery(api.archivos.index.sesionSubida, { servidor: servidor(), archivoId: id }, { token }))
   if (!sesion) throw new ArchivoError(404, 'La subida no existe o ya terminó.')
   const largo = args.cuerpo.byteLength
   if (args.inicio !== sesion.bytesRecibidos) {
@@ -267,7 +281,7 @@ export async function subirTrozo(uploadId: string, args: { inicio: number; cuerp
   }
   if (!resultado.complete) {
     const recibidos = resultado.received
-    await convex((token) => fetchMutation(api.archivos.index.avanzarSubida, { archivoId: id, bytesRecibidos: recibidos }, { token }))
+    await convex((token) => fetchMutation(api.archivos.index.avanzarSubida, { servidor: servidor(), archivoId: id, bytesRecibidos: recibidos }, { token }))
     return { completo: false, recibidos }
   }
   await confirmarSubida(uploadId, { driveFileId: resultado.fileId, tamano: resultado.size })
@@ -277,7 +291,7 @@ export async function subirTrozo(uploadId: string, args: { inicio: number; cuerp
 /** Marca el archivo como `activo` con su id de Drive y tamaño final. */
 export async function confirmarSubida(uploadId: string, args: { driveFileId: string; tamano: number }) {
   await convex((token) =>
-    fetchMutation(api.archivos.index.confirmarArchivo, { archivoId: archivoId(uploadId), driveFileId: args.driveFileId, tamano: args.tamano }, { token }),
+    fetchMutation(api.archivos.index.confirmarArchivo, { servidor: servidor(), archivoId: archivoId(uploadId), driveFileId: args.driveFileId, tamano: args.tamano }, { token }),
   )
 }
 
@@ -289,7 +303,7 @@ export function urlDescarga(id: string) {
 /** Marca `retirado` y manda el binario a la papelera de Drive (no lo borra). */
 export async function retirar(id: string) {
   olvidarPermisos(id)
-  const resultado = await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { archivoId: archivoId(id) }, { token }))
+  const resultado = await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: archivoId(id) }, { token }))
   if (resultado.proveedor === 'drive' && resultado.driveFileId) {
     try {
       await trashGoogleDriveFile(resultado.driveFileId)
@@ -344,12 +358,16 @@ export async function abrirDescarga(id: string, options: { range?: string | null
     throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
   }
 
+  // F4 (#1): solo PDF e imágenes se muestran en el navegador, siempre en un
+  // documento aislado (sin scripts ni recursos); todo lo demás se descarga.
+  const enLinea = Boolean(options.inline) && (TIPOS_EN_LINEA as readonly string[]).includes(acceso.mimeType)
   const headers = new Headers({
     'Content-Type': acceso.mimeType,
-    'Content-Disposition': contentDisposition(acceso.nombre, options.inline ? 'inline' : 'attachment'),
+    'Content-Disposition': contentDisposition(acceso.nombre, enLinea ? 'inline' : 'attachment'),
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
+    ...(enLinea ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
     'Server-Timing': `permiso;dur=${(tPermiso - t0).toFixed(0)};desc="${desdeCache ? 'cache' : 'convex'}", almacen;dur=${(tAlmacen - tPermiso).toFixed(0)};desc="${acceso.proveedor}"`,
   })
   for (const nombre of ['content-length', 'content-range']) {
@@ -442,7 +460,7 @@ async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes:
  */
 export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite?: number } = {}) {
   const { dryRun = true, limite = 20 } = opciones
-  const pendientes = await convex((token) => fetchQuery(api.archivos.index.heredadosPendientesDeCopia, { limite }, { token }))
+  const pendientes = await convex((token) => fetchQuery(api.archivos.index.heredadosPendientesDeCopia, { servidor: servidor(), limite }, { token }))
   if (dryRun) return { dryRun, pendientes: pendientes.map((p) => ({ archivoId: p.archivoId, nombre: p.nombre, mimeType: p.mimeType, tamano: p.tamano, rondaId: p.rondaId, entidadTipo: p.entidadTipo })), copiados: [], fallidos: [] }
   const copiados: string[] = []
   const fallidos: Array<{ archivoId: string; error: string }> = []
@@ -456,7 +474,7 @@ export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite
       const carpeta = await carpetaArchivos(['Migrados', archivo.rondaId ?? 'Transversal', archivo.entidadTipo ?? 'otros'])
       const subido = await subirBytesADrive({ nombre: archivo.nombre, mimeType: archivo.mimeType, bytes, carpeta, archivoId: archivo.archivoId })
       await convex((token) =>
-        fetchMutation(api.archivos.index.marcarCopiadoADrive, { archivoId: archivo.archivoId, driveFileId: subido.fileId, driveFolderId: carpeta, tamano: subido.size }, { token }),
+        fetchMutation(api.archivos.index.marcarCopiadoADrive, { servidor: servidor(), archivoId: archivo.archivoId, driveFileId: subido.fileId, driveFolderId: carpeta, tamano: subido.size }, { token }),
       )
       copiados.push(archivo.archivoId)
     } catch (error) {

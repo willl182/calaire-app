@@ -11,5 +11,7 @@ export default defineConfig({
     include: ["src/**/*.test.ts", "src/**/*.test.tsx", "convex/**/*.test.ts"],
     exclude: ["tests/e2e/**", "node_modules/**"],
     passWithNoTests: true,
+    // F4: secreto compartido Next↔Convex de `archivos` (solo para tests).
+    env: { ARCHIVOS_SERVER_SECRET: "secreto-de-pruebas-archivos-0123456789" },
   },
 });

@@ -208,6 +208,25 @@ describe('abrirDescarga', () => {
     await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 404 })
   })
 
+  test('F4 crítico #1: en línea solo PDF e imágenes, aislados con CSP sandbox', async () => {
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
+    const r = await files.abrirDescarga('arch1', { inline: true })
+    expect(r.headers.get('content-disposition')).toMatch(/^inline;/)
+    expect(r.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    files.limpiarCachesDescarga()
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'x.html', mimeType: 'text/csv', tamano: 9 }
+    const csv = await files.abrirDescarga('arch1', { inline: true })
+    expect(csv.headers.get('content-disposition')).toMatch(/^attachment;/)
+    expect(csv.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+
+  test('F4 crítico #1: sin ARCHIVOS_SERVER_SECRET en Next responde 500 sin tocar Convex ni Drive', async () => {
+    vi.stubEnv('ARCHIVOS_SERVER_SECRET', '')
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
+    await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 500 })
+    expect(llamadas).toHaveLength(0)
+  })
+
   test('heredado: proxy desde Convex Storage', async () => {
     acceso = { proveedor: 'convex', driveFileId: null, storageUrl: 'https://storage.test/abc', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8 }
     const r = await files.abrirDescarga('arch1', { inline: true })
@@ -219,6 +238,21 @@ describe('abrirDescarga', () => {
     acceso = { proveedor: 'drive', driveFileId: 'x', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 1 }
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url).includes('alt=media') ? new Response('fallo interno', { status: 500 }) : fetchDrive(url, init))))
     await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 502 })
+  })
+})
+
+describe('F4 crítico #2: URL de sesión resumable', () => {
+  test('nunca se envía un trozo fuera de la API de subida de Google Drive', async () => {
+    for (const sessionUrl of ['https://atacante.example/hook', 'http://169.254.169.254/x', 'https://www.googleapis.com.evil.test/upload/drive/v3/files']) {
+      await expect(drive.uploadGoogleDriveChunk({ sessionUrl, chunk: new Uint8Array(1), start: 0, total: 1 })).rejects.toThrow(/no es de Google Drive/)
+    }
+    expect(llamadas).toHaveLength(0)
+  })
+
+  test('una sesión guardada con URL ajena no se usa (subirTrozo responde 502 sin hacer fetch)', async () => {
+    db.set('arch9', { estado: 'pendiente', tamano: 1, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: 'https://atacante.example/hook' })
+    await expect(files.subirTrozo('arch9', { inicio: 0, cuerpo: new Uint8Array(1) })).rejects.toMatchObject({ status: 502 })
+    expect(llamadas.some((l) => l.url.includes('atacante'))).toBe(false)
   })
 })
 
@@ -259,6 +293,6 @@ describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
     const r = await files.copiarHeredadosADrive({ dryRun: false })
     expect(r.copiados).toEqual(['h1'])
     expect(r.fallidos).toEqual([{ archivoId: 'h2', error: 'El tamaño descargado no coincide.' }])
-    expect(copiasMarcadas).toEqual([{ archivoId: 'h1', driveFileId: 'drive-file-1', driveFolderId: 'carpeta-sgcEvidenciaVersiones', tamano: 8 }])
+    expect(copiasMarcadas).toEqual([{ servidor: process.env.ARCHIVOS_SERVER_SECRET, archivoId: 'h1', driveFileId: 'drive-file-1', driveFolderId: 'carpeta-sgcEvidenciaVersiones', tamano: 8 }])
   })
 })

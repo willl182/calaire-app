@@ -6,6 +6,8 @@ import { api } from './_generated/api'
 import type { Id } from './_generated/dataModel'
 import schema from './schema'
 
+const SERVIDOR = process.env.ARCHIVOS_SERVER_SECRET!
+
 // F2: archivos del SGC y de la ficha en Drive (objeto `archivos`) conviviendo con lo heredado.
 
 const modules = import.meta.glob('./**/*.ts')
@@ -43,11 +45,11 @@ type Cliente = Awaited<ReturnType<typeof preparar>>['staff']
 /** Simula la subida completa (lo que hace `src/server/files.ts` contra Drive). */
 async function subir(cliente: Cliente, datos: { nombre: string; mimeType: string; tamano: number; rondaId?: Id<'rondas'>; rondaParticipanteId?: Id<'rondaParticipantes'>; visibilidad?: 'interna' | 'participante' }) {
   const { nombre, mimeType, tamano, rondaId, rondaParticipanteId, visibilidad = 'interna' } = datos
-  const archivoId = await cliente.mutation(api.archivos.index.crearArchivoPendiente, {
+  const archivoId = await cliente.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR,
     nombre, mimeType, tamano, driveFolderId: 'carpeta', visibilidad, rondaId: rondaId ?? null, rondaParticipanteId: rondaParticipanteId ?? null,
   })
-  await cliente.mutation(api.archivos.index.registrarSesionSubida, { archivoId, driveSesionUrl: 'https://upload.test/s' })
-  await cliente.mutation(api.archivos.index.confirmarArchivo, { archivoId, driveFileId: `drive-${archivoId}`, tamano })
+  await cliente.mutation(api.archivos.index.registrarSesionSubida, { servidor: SERVIDOR, archivoId, driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=s' })
+  await cliente.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId, driveFileId: `drive_${archivoId}`.slice(0, 60), tamano })
   return archivoId
 }
 
@@ -64,18 +66,18 @@ describe('F-PSEA-19 en Drive', () => {
 
     expect(await s.query(api.sgc.index.getActaInicioDownloadUrl, { rondaId, tipo: 'pdf_firmado_interno' })).toBe(`/api/archivos/${archivoId}`)
     expect(await userA.query(api.sgc.index.getActaInicioDownloadUrl, { rondaId, tipo: 'pdf_firmado' })).toBeNull()
-    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId })).toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
 
     await a.mutation(api.sgc.index.cambiarPublicacionActaInicio, { actaId, publicaParticipante: true })
     expect(await userA.query(api.sgc.index.getActaInicioDownloadUrl, { rondaId, tipo: 'pdf_firmado' })).toBe(`/api/archivos/${archivoId}`)
-    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId })).toMatchObject({ proveedor: 'drive', nombre: 'acta.pdf' })
-    expect(await externo.query(api.archivos.index.accesoArchivo, { archivoId })).toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toMatchObject({ proveedor: 'drive', nombre: 'acta.pdf' })
+    expect(await externo.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
 
     const archivo = await t.run((ctx) => ctx.db.get(archivoId))
     expect(archivo).toMatchObject({ entidadTipo: 'sgcActasInicio', entidadId: actaId, rondaId })
 
     await a.mutation(api.sgc.index.cambiarPublicacionActaInicio, { actaId, publicaParticipante: false })
-    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId })).toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
   })
 
   test('no se puede usar el archivo de otro usuario ni moverlo a otro registro', async () => {
@@ -152,8 +154,8 @@ describe('ficha: PDF de seguridad social y ARL', () => {
     await userA.mutation(api.fichas.index.replaceAcompanantes, { fichaId: fichaA, items: [acompanante(arlA)] })
     const leida = await userA.query(api.fichas.index.getFichaByRondaParticipante, { rondaParticipanteId: rpA })
     expect(leida?.acompanantes[0].seguridadSocialArlUrl).toBe(`/api/archivos/${arlA}`)
-    expect(await userB.query(api.archivos.index.accesoArchivo, { archivoId: arlA })).toBeNull()
-    expect(await a.query(api.archivos.index.accesoArchivo, { archivoId: arlA })).not.toBeNull()
+    expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arlA })).toBeNull()
+    expect(await a.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arlA })).not.toBeNull()
     expect(await t.run((ctx) => ctx.db.get(arlA))).toMatchObject({ entidadTipo: 'fichasRegistro', entidadId: fichaA })
   })
 })
