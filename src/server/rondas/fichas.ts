@@ -44,6 +44,8 @@ export type Acompanante = {
   telefono: string | null
   rol: string
   seguridad_social_arl_storage_id: string | null
+  /** F2: PDF en Drive (objeto `archivos`). */
+  seguridad_social_arl_archivo_id?: string | null
   seguridad_social_arl_file_name: string | null
   seguridad_social_arl_content_type: string | null
   seguridad_social_arl_size: number | null
@@ -187,6 +189,7 @@ function mapAcompananteDoc(a: any): Acompanante {
     telefono: (a.telefono ?? null) as string | null,
     rol: a.rol as string,
     seguridad_social_arl_storage_id: (a.seguridadSocialArlStorageId ?? null) as string | null,
+    seguridad_social_arl_archivo_id: (a.seguridadSocialArlArchivoId ?? null) as string | null,
     seguridad_social_arl_file_name: (a.seguridadSocialArlFileName ?? null) as string | null,
     seguridad_social_arl_content_type: (a.seguridadSocialArlContentType ?? null) as string | null,
     seguridad_social_arl_size: (a.seguridadSocialArlSize ?? null) as number | null,
@@ -388,6 +391,7 @@ export async function replaceAcompanantes(
       telefono:           item.telefono,
       rol:                item.rol,
       seguridadSocialArlStorageId: item.seguridad_social_arl_storage_id as Id<'_storage'> | null,
+      seguridadSocialArlArchivoId: (item.seguridad_social_arl_archivo_id ?? null) as Id<'archivos'> | null,
       seguridadSocialArlFileName: item.seguridad_social_arl_file_name,
       seguridadSocialArlContentType: item.seguridad_social_arl_content_type,
       seguridadSocialArlSize: item.seguridad_social_arl_size,
@@ -409,6 +413,7 @@ export async function adminReplaceAcompanantes(
       telefono:           item.telefono,
       rol:                item.rol,
       seguridadSocialArlStorageId: item.seguridad_social_arl_storage_id as Id<'_storage'> | null,
+      seguridadSocialArlArchivoId: (item.seguridad_social_arl_archivo_id ?? null) as Id<'archivos'> | null,
       seguridadSocialArlFileName: item.seguridad_social_arl_file_name,
       seguridadSocialArlContentType: item.seguridad_social_arl_content_type,
       seguridadSocialArlSize: item.seguridad_social_arl_size,

@@ -1,3 +1,4 @@
+import { urlDeRef } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import { query, mutation, QueryCtx, MutationCtx } from '../_generated/server'
 import { Doc, Id } from '../_generated/dataModel'
@@ -94,9 +95,10 @@ export const getFichaByRondaParticipante = query({
     const acompanantesConUrl = await Promise.all(
       acompanantes.map(async (acompanante) => ({
         ...acompanante,
-        seguridadSocialArlUrl: acompanante.seguridadSocialArlStorageId
-          ? await ctx.storage.getUrl(acompanante.seguridadSocialArlStorageId)
-          : null,
+        seguridadSocialArlUrl: await urlDeRef(ctx, {
+          storageId: acompanante.seguridadSocialArlStorageId,
+          archivoId: acompanante.seguridadSocialArlArchivoId,
+        }),
       }))
     )
 
@@ -170,9 +172,10 @@ export const findFichaTemplateByLookup = query({
     const acompanantesConUrl = await Promise.all(
       acompanantes.map(async (acompanante) => ({
         ...acompanante,
-        seguridadSocialArlUrl: acompanante.seguridadSocialArlStorageId
-          ? await ctx.storage.getUrl(acompanante.seguridadSocialArlStorageId)
-          : null,
+        seguridadSocialArlUrl: await urlDeRef(ctx, {
+          storageId: acompanante.seguridadSocialArlStorageId,
+          archivoId: acompanante.seguridadSocialArlArchivoId,
+        }),
       }))
     )
 
@@ -391,6 +394,26 @@ export const adminUpsertFichaScalar = mutation({
   },
 })
 
+/**
+ * F2: el PDF de seguridad social/ARL en Drive debe ser un archivo activo del mismo
+ * participante de la ronda (evita adjuntar archivos ajenos por id). Lo asocia a la ficha.
+ */
+async function validarArchivosArl(
+  ctx: MutationCtx,
+  ficha: Doc<'fichasRegistro'>,
+  items: Array<{ seguridadSocialArlArchivoId?: Id<'archivos'> | null }>,
+) {
+  for (const item of items) {
+    if (!item.seguridadSocialArlArchivoId) continue
+    const archivo = await ctx.db.get(item.seguridadSocialArlArchivoId)
+    if (!archivo || archivo.estado !== 'activo' || archivo.rondaParticipanteId !== ficha.rondaParticipanteId) {
+      throw new Error('El PDF de seguridad social y ARL no está disponible.')
+    }
+    if (archivo.entidadId && archivo.entidadId !== ficha._id) throw new Error('El PDF de seguridad social y ARL pertenece a otra ficha.')
+    if (!archivo.entidadId) await ctx.db.patch(archivo._id, { entidadTipo: 'fichasRegistro', entidadId: ficha._id })
+  }
+}
+
 export const replaceAcompanantes = mutation({
   args: {
     fichaId: v.id('fichasRegistro'),
@@ -402,6 +425,7 @@ export const replaceAcompanantes = mutation({
       telefono:           v.optional(v.union(v.string(), v.null())),
       rol:                v.string(),
       seguridadSocialArlStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+      seguridadSocialArlArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
       seguridadSocialArlFileName:  v.optional(v.union(v.string(), v.null())),
       seguridadSocialArlContentType: v.optional(v.union(v.string(), v.null())),
       seguridadSocialArlSize:      v.optional(v.union(v.number(), v.null())),
@@ -419,6 +443,7 @@ export const replaceAcompanantes = mutation({
       .query('fichasAcompanantes')
       .withIndex('by_ficha', (q) => q.eq('fichaId', fichaId))
       .collect()
+    await validarArchivosArl(ctx, ficha, items)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
     await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })
@@ -436,6 +461,7 @@ export const adminReplaceAcompanantes = mutation({
       telefono:           v.optional(v.union(v.string(), v.null())),
       rol:                v.string(),
       seguridadSocialArlStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+      seguridadSocialArlArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
       seguridadSocialArlFileName:  v.optional(v.union(v.string(), v.null())),
       seguridadSocialArlContentType: v.optional(v.union(v.string(), v.null())),
       seguridadSocialArlSize:      v.optional(v.union(v.number(), v.null())),
@@ -453,6 +479,7 @@ export const adminReplaceAcompanantes = mutation({
       .query('fichasAcompanantes')
       .withIndex('by_ficha', (q) => q.eq('fichaId', fichaId))
       .collect()
+    await validarArchivosArl(ctx, ficha, items)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
     await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })
