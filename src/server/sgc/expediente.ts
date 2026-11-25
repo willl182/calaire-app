@@ -1,11 +1,11 @@
 // Expediente guiado: sincronización, avance, siguiente paso (convex/sgc/expediente).
+import type { FunctionReturnType } from 'convex/server'
 import { fetchMutation, fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { getConvexToken } from '@/server/convex'
 import type {
   EstadoDriveRonda,
-  SgcAvanceExpediente,
   SincronizacionExpediente,
 } from '../../../convex/_lib/sgc/expediente'
 
@@ -25,9 +25,12 @@ export async function actualizarExpedienteSgc(rondaId: string) {
   }, { token })
 }
 
+export { tieneEvaluacionNativa } from '../../../convex/_lib/sgc/expediente'
 export type { SgcAvanceExpediente, SgcAvanceItem, SgcNivelPendiente } from '../../../convex/_lib/sgc/expediente'
 
-export async function getAvanceExpedienteSgc(rondaId: string): Promise<SgcAvanceExpediente> {
+export type SgcAvanceConCierre = FunctionReturnType<typeof api.sgc.index.getAvanceExpediente>
+
+export async function getAvanceExpedienteSgc(rondaId: string): Promise<SgcAvanceConCierre> {
   const token = await getConvexToken('operar SGC')
   return fetchQuery(api.sgc.index.getAvanceExpediente, {
     rondaId: rondaId as Id<'rondas'>

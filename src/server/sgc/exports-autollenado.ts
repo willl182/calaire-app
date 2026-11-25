@@ -1,7 +1,6 @@
-import { fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
-import { getConvexToken } from '@/server/convex'
+import { authedQuery } from '@/server/convex'
 import type { EquiposExport, EstadoAutomatico, HitosExport } from '../../../convex/sgc/autollenado'
 
 export type { EquiposExport, EstadoAutomatico, HitosExport } from '../../../convex/sgc/autollenado'
@@ -12,7 +11,8 @@ export type { EquiposExport, EstadoAutomatico, HitosExport } from '../../../conv
  */
 
 const csvCell = (value: unknown) => {
-  const text = String(value ?? '')
+  const raw = String(value ?? '')
+  const text = /^[=+@\-\t\r]/.test(raw) ? `'${raw}` : raw
   return /[;"\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
@@ -24,7 +24,7 @@ export function buildCsv(headers: string[], rows: unknown[][]) {
 export function buildHitosCsv(data: HitosExport, formato: 'F-PSEA-01' | 'F-PSEA-02') {
   const rows = formato === 'F-PSEA-01' ? data.calendario : data.cronograma
   return buildCsv(
-    ['Ronda', 'Fase', 'Codigo', 'Hito', 'Fecha objetivo', 'Fecha real', 'Estado', 'Responsable', 'Formato relacionado', 'Notas'],
+    ['Ronda', 'Fase', 'Código', 'Hito', 'Fecha objetivo', 'Fecha real', 'Estado', 'Responsable', 'Formato relacionado', 'Notas'],
     rows.map((h) => [data.rondaCodigo, h.fase, h.codigo, h.nombre, h.fechaObjetivo, h.fechaReal, h.estado, h.responsable, h.formatoRelacionado, h.notas])
   )
 }
@@ -32,25 +32,22 @@ export function buildHitosCsv(data: HitosExport, formato: 'F-PSEA-01' | 'F-PSEA-
 /** F-PSEA-04: equipos e instrumentos exportados de las fichas F-PSEA-03 enviadas. */
 export function buildEquiposCsv(data: EquiposExport) {
   return buildCsv(
-    ['Ronda', 'Codigo participante', 'Laboratorio', 'Tipo', 'Analito / equipo', 'Fabricante / modelo', 'Numero de serie', 'Metodo EPA', 'Ultima calibracion', 'Incertidumbre declarada', 'Unidad de salida', 'Cantidad'],
+    ['Ronda', 'Código participante', 'Laboratorio', 'Tipo', 'Analito / equipo', 'Fabricante / modelo', 'Número de serie', 'Método EPA', 'Última calibración', 'Incertidumbre declarada', 'Unidad de salida', 'Cantidad'],
     data.equipos.map((e) => [data.rondaCodigo, e.participantCode, e.laboratorio, e.tipo, e.descripcion, e.fabricanteModelo, e.numeroSerie, e.metodoEpa, e.fechaUltimaCalibracion, e.incertidumbreDeclarada, e.unidadSalida, e.cantidad])
   )
 }
 
 export async function getHitosExportSgc(rondaId: string): Promise<HitosExport | null> {
-  const token = await getConvexToken('operar SGC')
-  return fetchQuery(api.sgc.index.getHitosExport, { rondaId: rondaId as Id<'rondas'> }, { token })
+  return authedQuery(api.sgc.index.getHitosExport, { rondaId: rondaId as Id<'rondas'> })
 }
 
 export async function getEquiposExportSgc(rondaId: string): Promise<EquiposExport | null> {
-  const token = await getConvexToken('operar SGC')
-  return fetchQuery(api.sgc.index.getEquiposExport, { rondaId: rondaId as Id<'rondas'> }, { token })
+  return authedQuery(api.sgc.index.getEquiposExport, { rondaId: rondaId as Id<'rondas'> })
 }
 
 /** `estadoAutomatico(rondaId, codigo)`: F-03/F-04 cumplido automatico; F-05 "datos listos". */
 export async function estadoAutomaticoSgc(rondaId: string, codigo: string): Promise<EstadoAutomatico> {
-  const token = await getConvexToken('operar SGC')
-  return fetchQuery(api.sgc.index.getEstadoAutomatico, { rondaId: rondaId as Id<'rondas'>, codigo }, { token })
+  return authedQuery(api.sgc.index.getEstadoAutomatico, { rondaId: rondaId as Id<'rondas'>, codigo })
 }
 
 /** Exportacion lista para descargar (para una ruta/accion de C1). */

@@ -69,9 +69,31 @@ describe('sincronizacion del expediente (B1.3)', () => {
     const activado = await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
     expect(activado.total).toBe(inicial.total + 1)
 
+    await expect(admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'F-PSEA-05', aprobado: true }))
+      .rejects.toThrow(/Faltan datos: contaminantes, participantes, fecha de INICIO_RONDA/)
+    const hitoId = await t.run(async (ctx) => {
+      await ctx.db.insert('rondaContaminantes', { rondaId, contaminante: 'CO', niveles: 1, replicas: 2 })
+      await ctx.db.insert('rondaParticipantes', {
+        rondaId, workosUserId: 'pendiente:lab', email: 'lab@test', invitadoAt: 1, participantProfile: 'member',
+      })
+      return ctx.db.insert('sgcHitosRonda', {
+        rondaId, codigo: 'INICIO_RONDA', nombre: 'Inicio', fase: 'Inicio', fechaObjetivo: '2026-12-01',
+        estado: 'pendiente', responsable: 'Calaire', visibleParticipante: true, bloqueaCierre: false,
+        createdAt: 1, createdBy: 'seed', updatedAt: 1, updatedBy: 'seed',
+      })
+    })
     await admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'F-PSEA-05', aprobado: true })
     const revisado = await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
     expect(revisado.items.find((i) => i.codigo === 'F-PSEA-05')?.estado).toBe('completo')
+    await t.run((ctx) => ctx.db.patch(hitoId, { fechaObjetivo: null }))
+    const sinFecha = await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
+    expect(sinFecha.items.find((i) => i.codigo === 'F-PSEA-05')).toMatchObject({
+      estado: 'pendiente', subestado: 'faltan_datos', motivo: 'Faltan datos: fecha de INICIO_RONDA.',
+    })
+    expect(sinFecha.cierre.paraAprobar).toEqual(expect.arrayContaining([
+      expect.objectContaining({ codigo: 'F-PSEA-05', motivo: 'Faltan datos: fecha de INICIO_RONDA.' }),
+    ]))
+
 
     await expect(
       admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'EVID-CIERRE', aprobado: true })
@@ -120,6 +142,8 @@ describe('sincronizacion del expediente (B1.3)', () => {
     const documento = await admin.query(api.sgc.index.getSiguientePasoExpediente, { rondaId })
     expect(documento?.siguiente).toMatchObject({ tipo: 'documento', documento: { codigo: 'F-PSEA-06' } })
     expect(documento?.pasosPrevios.every((p) => p.completo)).toBe(true)
+    expect(documento?.pasosPrevios.at(-1)).toMatchObject({ nombre: 'Cupos registrados', motivo: 'Total de cupos registrados: 1.' })
+    expect((await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })).siguientePaso).toEqual(documento)
   })
 
   test('sin rol SGC no consulta la sincronizacion', async () => {

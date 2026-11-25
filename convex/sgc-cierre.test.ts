@@ -1,10 +1,11 @@
 // @vitest-environment edge-runtime
 
 import { convexTest } from 'convex-test'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { api } from './_generated/api'
 import type { Id } from './_generated/dataModel'
 import schema from './schema'
+import { tieneEvaluacionNativa } from './_lib/sgc/expediente'
 
 // Precondición única del cierre (decisión 17): ninguna entrada que escribe `cerrada` puede
 // cerrar sin la aprobación vigente de EVID-CIERRE. Se prueba cada entrada con la aprobación
@@ -24,57 +25,79 @@ async function sha256(value: string) {
 const nuevaPrueba = () => convexTest(schema, modules)
 type T = ReturnType<typeof nuevaPrueba>
 
-/**
- * Ronda en documentación pendiente con todo el checklist cumplido: un cupo reclamado con
- * ficha enviada, plan y revisión finalizados con snapshot, evidencias F-08/09/10 vigentes,
- * F-12 justificado y todos los documentos del expediente diligenciados con enlace.
- */
+/** Prepara los hechos nativos y diligencia los recursos manuales mediante el API público. */
 async function sembrarRondaLista(t: T, estado: 'activa' | 'documentacion_pendiente' = 'documentacion_pendiente') {
   const admin = t.withIdentity(adminIdentity)
   const now = Date.now()
-  const rondaId = await t.run(async (ctx) => {
-    const id = await ctx.db.insert('rondas', { codigo: `R-CIERRE-${now}`, nombre: 'Ronda cierre', estado, createdAt: now })
-    const participante = await ctx.db.insert('rondaParticipantes', {
-      rondaId: id,
-      workosUserId: 'user_01PARTICIPANTE0001',
-      email: 'lab@calaire.test',
-      invitadoAt: now,
-      claimedAt: now,
-      participantProfile: 'member',
-      participantCode: 'P01',
-      replicateCode: 2,
-    })
-    await ctx.db.insert('fichasRegistro', {
+  const rondaId = await admin.mutation(api.rondas.index.createRonda, { codigo: 'R-CIERRE', nombre: 'Ronda cierre', estado })
+  await admin.mutation(api.rondas.index.addContaminante, { rondaId, contaminante: 'CO', niveles: 1, replicas: 2 })
+  const participante = await admin.mutation(api.rondas.index.addParticipante, {
+    rondaId, workosUserId: 'user_01PARTICIPANTE0001', email: 'lab@calaire.test', participantProfile: 'member', participantCode: 'P01',
+  })
+  await admin.mutation(api.rondas.index.addParticipante, {
+    rondaId, workosUserId: 'pendiente:sin-reclamar', email: 'pendiente@calaire.test', participantProfile: 'member', participantCode: 'P02',
+  })
+  await t.run(async (ctx) => {
+    // Datos de una ficha enviada y de los flujos de archivos, sin almacenamiento ni Drive reales.
+    const fichaId = await ctx.db.insert('fichasRegistro', {
       rondaParticipanteId: participante,
-      estacionamiento: false,
-      decDatosCorrectos: true,
-      decAceptaCondiciones: true,
-      decCompromisos: true,
-      decFirmaAutorizada: true,
-      estado: 'enviado',
-      createdAt: now,
-      updatedAt: now,
+      estacionamiento: false, decDatosCorrectos: true, decAceptaCondiciones: true,
+      decCompromisos: true, decFirmaAutorizada: true, estado: 'enviado', createdAt: now, updatedAt: now,
     })
-    const base = { createdAt: now, createdBy: 'admin', updatedAt: now, updatedBy: 'admin' }
-    const plan = await ctx.db.insert('sgcPlanRonda', { rondaId: id, estado: 'finalizado', bloques: {}, camposEstructurados: {}, ...base })
-    await ctx.db.insert('sgcRegistroSnapshots', { rondaId: id, tipoRegistro: 'plan_ronda', registroId: String(plan), version: 1, payload: {}, createdAt: now, createdBy: 'admin' })
-    const revision = await ctx.db.insert('sgcRevisionDatos', { rondaId: id, estado: 'finalizado', checks: {}, metricas: {}, finalizadoAt: now, finalizadoBy: 'admin', ...base })
-    await ctx.db.insert('sgcRegistroSnapshots', { rondaId: id, tipoRegistro: 'revision_datos', registroId: String(revision), version: 1, payload: {}, createdAt: now, createdBy: 'admin' })
-    for (const formato of ['F-PSEA-08', 'F-PSEA-09', 'F-PSEA-10']) {
-      const serieId = await ctx.db.insert('sgcEvidenciaSeries', { rondaId: id, formato, nombre: formato, requerida: true, publicaParticipante: false, ...base })
-      await ctx.db.insert('sgcEvidenciaVersiones', { serieId, rondaId: id, version: 1, estado: 'vigente', fileName: `${formato}.pdf`, contentType: 'application/pdf', size: 10, ...base })
-    }
-    await ctx.db.insert('sgcJustificaciones', { rondaId: id, formato: 'F-PSEA-12', alcance: 'ronda', razon: 'Sin ítems PT en la prueba.', estado: 'vigente', ...base })
-    return id
+    await ctx.db.insert('fichasInstrumentos', {
+      fichaId, sortOrder: 0, equipo: 'Calibrador', marcaModelo: 'Modelo', numeroSerie: 'S1', cantidad: 1,
+    })
+    const archivoId = await ctx.db.insert('archivos', {
+      proveedor: 'drive', driveFileId: 'drive-informe', nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 10,
+      rondaId, visibilidad: 'participante', estado: 'activo', subidoPor: adminIdentity.subject, subidoAt: now,
+    })
+    const base = { rondaId, createdAt: now, createdBy: 'admin', updatedAt: now, updatedBy: 'admin' }
+    await ctx.db.insert('sgcActasInicio', {
+      ...base, fecha: '2026-12-01', lugar: 'Calaire', textoInicio: '', estado: 'pdf_firmado_cargado',
+      pdfArchivoId: archivoId, publicaParticipante: false,
+    })
+    await ctx.db.insert('sgcInstrumentosRonda', { ...base, estado: 'validado', revision: 1 })
+    await ctx.db.insert('ptEvaluaciones', {
+      rondaId, estado: estado === 'activa' ? 'borrador_validado' : 'publicada',
+      informeArchivoId: archivoId, updatedAt: now, updatedBy: 'admin',
+    })
   })
   await admin.mutation(api.sgc.index.actualizarExpediente, { rondaId })
-  await t.run(async (ctx) => {
-    const recursos = await ctx.db.query('sgcDriveRecursos').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect()
-    for (const recurso of recursos) {
-      if (recurso.tipo === 'carpeta') continue
-      await ctx.db.patch(recurso._id, { estado: 'diligenciado', webUrl: `https://drive.google.com/${recurso.codigo}` })
-    }
+  await admin.mutation(api.sgc.index.createHitoRonda, {
+    rondaId, codigo: 'INICIO_RONDA', nombre: 'Inicio', fase: 'ejecucion', fechaObjetivo: '2026-12-01',
+    fechaReal: '2026-12-01', estado: 'completado', responsable: 'Calaire', visibleParticipante: true,
+    bloqueaCierre: true, formatoRelacionado: 'F-PSEA-19', notas: null,
   })
+  await admin.mutation(api.sgc.index.createOrUpdatePlanRonda, { rondaId, bloques: {}, camposEstructurados: {} })
+  await admin.mutation(api.sgc.index.finalizarPlanRonda, { rondaId })
+  await admin.mutation(api.sgc.index.createOrUpdateRevisionDatos, { rondaId, checks: {}, metricas: {} })
+  await admin.mutation(api.sgc.index.finalizarRevisionDatos, { rondaId })
+  for (const formato of ['F-PSEA-08', 'F-PSEA-09', 'F-PSEA-10'] as const) {
+    const serieId = await admin.mutation(api.sgc.index.createEvidenciaSeries, {
+      rondaId, formato, nombre: formato, requerida: true, publicaParticipante: false, seccion: null,
+    })
+    const archivoId = await t.run((ctx) => ctx.db.insert('archivos', {
+      proveedor: 'drive', driveFileId: `drive-${formato}`, nombre: `${formato}.pdf`, mimeType: 'application/pdf', tamano: 10,
+      rondaId, visibilidad: 'interna', estado: 'activo', subidoPor: adminIdentity.subject, subidoAt: now,
+    }))
+    await admin.mutation(api.sgc.index.registrarEvidenciaVersion, {
+      serieId, archivoId, fileName: `${formato}.pdf`, contentType: 'application/pdf', size: 10, hash: null,
+    })
+  }
+  await admin.mutation(api.sgc.index.upsertJustificacion, {
+    rondaId, formato: 'F-PSEA-12', alcance: 'ronda', razon: 'Sin ítems PT en la prueba.',
+  })
+  const { recursos } = await admin.query(api.sgc.index.getDriveTree, { rondaId })
+  for (const recurso of recursos) {
+    if (recurso.tipo === 'carpeta' || tieneEvaluacionNativa(recurso.codigo) || recurso.politica.obligatoriedad !== 'obligatorio') continue
+    await admin.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, recursoId: recurso._id, parentId: recurso.parentId, codigo: recurso.codigo, nombre: recurso.nombre,
+      tipo: recurso.tipo, fase: recurso.fase ?? null, formatoRelacionado: recurso.formatoRelacionado ?? null,
+      webUrl: `https://docs.google.com/document/d/${recurso.codigo}/edit`, templateUrl: null, notas: null,
+    })
+    await admin.mutation(api.sgc.index.actualizarEstadoDriveRecurso, { recursoId: recurso._id, estado: 'diligenciado', notas: null })
+  }
+  await admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'F-PSEA-05', aprobado: true })
   return { rondaId, admin }
 }
 
@@ -134,6 +157,70 @@ describe('cierre: aprobación vigente de EVID-CIERRE en todas las entradas', () 
       expect(await estadoRonda(t, rondaId)).toBe('cerrada')
     })
   }
+
+  test('de activa a cerrada con un cupo sin reclamar y documentos nativos sin enlace', async () => {
+    vi.useFakeTimers()
+    try {
+      const t = nuevaPrueba()
+      const { rondaId, admin } = await sembrarRondaLista(t, 'activa')
+      const consulta = () => admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
+      const antes = await consulta()
+      expect(antes.cierre.paraDocumentacionPendiente).toEqual([])
+      expect(antes.cierre.paraAprobar.map((item) => item.codigo)).toEqual(['EVID-ENVIO'])
+      const { recursos } = await admin.query(api.sgc.index.getDriveTree, { rondaId })
+      const nativos = ['F-PSEA-03', 'F-PSEA-04', 'F-PSEA-05', 'F-PSEA-06', 'F-PSEA-13',
+        'F-PSEA-19', 'F-PSEA-21', 'EVID-COM', 'EVID-ENVIO', 'EVID-CIERRE']
+      for (const codigo of nativos) {
+        const recurso = recursos.find((r) => r.codigo === codigo)!
+        expect(recurso.webUrl).toBeFalsy()
+        expect(recurso.estado).not.toBe('diligenciado')
+      }
+      await admin.mutation(api.sgc.index.transitionRondaToDocumentacionPendiente, { rondaId })
+      expect(await estadoRonda(t, rondaId)).toBe('documentacion_pendiente')
+      await admin.mutation(api.pt.scores.publicarResultados, { rondaId })
+      await t.finishAllScheduledFunctions(vi.runAllTimers)
+
+      const sinAprobacion = await consulta()
+      expect(sinAprobacion.cierre.paraAprobar).toEqual([])
+      expect(sinAprobacion.cierre.paraCerrar.map((item) => item.codigo)).toEqual(['EVID-CIERRE'])
+      await admin.mutation(api.sgc.index.aprobarDocumentoExpediente, { rondaId, codigo: 'EVID-CIERRE', aprobado: true })
+      const aprobado = await consulta()
+      expect(aprobado.cierre.paraCerrar).toEqual([])
+      expect(aprobado.porcentaje).toBe(100)
+      await admin.mutation(api.sgc.index.transitionRondaToCerrada, { rondaId })
+      expect(await estadoRonda(t, rondaId)).toBe('cerrada')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('el cierre indica destinos accionables y deduplica los pendientes documentales', async () => {
+    const t = nuevaPrueba()
+    const { rondaId, admin } = await sembrarRondaLista(t)
+    await t.run(async (ctx) => {
+      const rows = await Promise.all([
+        ctx.db.query('sgcPlanRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first(),
+        ctx.db.query('sgcRevisionDatos').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first(),
+        ctx.db.query('sgcHitosRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first(),
+        ctx.db.query('fichasRegistro').first(),
+      ])
+      const [plan, revision, hito, ficha] = rows
+      await ctx.db.patch(plan!._id, { estado: 'borrador' })
+      await ctx.db.patch(revision!._id, { estado: 'borrador' })
+      await ctx.db.patch(hito!._id, { estado: 'pendiente' })
+      await ctx.db.patch(ficha!._id, { estado: 'borrador' })
+    })
+    const { cierre } = await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })
+    const base = `/dashboard/rondas/${rondaId}`
+    expect(cierre.paraAprobar).toEqual(expect.arrayContaining([
+      expect.objectContaining({ codigo: 'F-PSEA-06', responsable: 'coordinador', destino: `${base}/sgc/f-psea-06` }),
+      expect.objectContaining({ codigo: 'F-PSEA-05A', destino: `${base}/participantes` }),
+      expect.objectContaining({ codigo: 'F-PSEA-13', destino: `${base}/sgc/f-psea-13` }),
+      expect.objectContaining({ clave: 'hitos', destino: `${base}/sgc#hitos` }),
+    ]))
+    expect(cierre.paraAprobar.filter((item) => item.codigo === 'F-PSEA-06')).toHaveLength(1)
+    expect(cierre.paraAprobar.filter((item) => item.codigo === 'F-PSEA-13')).toHaveLength(1)
+  })
 
   test('aprobar EVID-CIERRE no depende de su propia aprobación (sin dependencia circular)', async () => {
     const t = nuevaPrueba()

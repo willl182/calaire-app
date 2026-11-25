@@ -16,7 +16,8 @@ export function redirectWith(rondaId: string, key: 'success' | 'error', message:
 
 /** Subpágina de retorno permitida (p. ej. el registro F-PSEA-06 a pantalla completa). */
 export function parseVolver(formData: FormData) {
-  return parseText(formData, 'volver') === 'f-psea-06' ? 'f-psea-06' : undefined
+  const volver = parseText(formData, 'volver')
+  return volver === 'f-psea-06' || volver === 'f-psea-13' ? volver : undefined
 }
 
 export function parseText(formData: FormData, key: string) {

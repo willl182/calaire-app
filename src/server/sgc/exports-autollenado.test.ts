@@ -1,16 +1,30 @@
 import { describe, expect, test, vi } from 'vitest'
 
-vi.mock('@/server/convex', () => ({ getConvexToken: vi.fn() }))
+vi.mock('@/server/convex', () => ({ authedQuery: vi.fn() }))
 vi.mock('convex/nextjs', () => ({ fetchQuery: vi.fn() }))
 vi.mock('@/convex/_generated/api', () => ({ api: {} }))
 
 import { calcularEstadoAutomatico, construirEquiposExport, construirHitosExport } from '../../../convex/sgc/autollenado'
-import { buildEquiposCsv, buildHitosCsv } from './exports-autollenado'
+import { buildCsv, buildEquiposCsv, buildHitosCsv } from './exports-autollenado'
 
 const ronda = { codigo: 'R-1', nombre: 'Ronda 1' }
 const datos = { participantes: 2, participantesReclamados: 2, fichasEnviadasReclamados: 2, equiposExportados: 3, contaminantes: 1, hitoInicioConFecha: true }
 
 describe('autollenado B2', () => {
+  test('neutraliza fórmulas y conserva el escape CSV', () => {
+    const csv = buildCsv(['Laboratorio', 'Fabricante', 'Serie'], [
+      ['=1+1', '+SUM(1)', '-1+2'],
+      ['@SUM(1)', '\t=1', '\r=1'],
+      ['=SUM("a;b")', 'Equipo-1', '0012'],
+    ])
+    expect(csv).toBe(
+      '\uFEFFLaboratorio;Fabricante;Serie\r\n' +
+      "'=1+1;'+SUM(1);'-1+2\r\n" +
+      "'@SUM(1);'\t=1;\"'\r=1\"\r\n" +
+      "\"'=SUM(\"\"a;b\"\")\";Equipo-1;0012\r\n"
+    )
+  })
+
   test('hitos: calendario solo con fecha, sin cancelados; CSV con BOM y escape', () => {
     const data = construirHitosExport(ronda, [
       { codigo: 'B', nombre: 'Cierre; final', fase: 'cierre', fechaObjetivo: '2026-12-10', estado: 'pendiente', responsable: 'coord' },

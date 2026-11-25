@@ -14,14 +14,14 @@ export type DriveCierreRecursoInput = {
   definitivo?: { webUrl?: string | null; storageId?: string | null; archivoId?: string | null } | null
   critico?: boolean | null
   bloqueaCierre?: boolean | null
-  modo?: string | null
-  nativoCompleto?: boolean | null
 }
 
 export type DriveCierreEtapaInput = {
   documentos: readonly {
     codigo: string
     nombre: string
+    evaluacionNativa?: boolean
+    noAplicaSinJustificacion?: boolean
     critico?: boolean | null
     bloqueaCierre?: boolean | null
   }[]
@@ -72,6 +72,7 @@ export function evaluateDriveCierreCalidad(
 
   for (const etapa of etapas) {
     for (const documento of etapa.documentos) {
+      if (documento.evaluacionNativa) continue
       const codigo = normalizeCodigoDocumento(documento.codigo)
       const recurso = byCodigo.get(codigo)
       const label = `${codigo} ${documento.nombre}`
@@ -83,7 +84,6 @@ export function evaluateDriveCierreCalidad(
       const tieneEditable = Boolean(recurso.webUrl?.trim())
       const tieneJustificacion = Boolean(recurso.notas?.trim())
       const tieneDefinitivo = Boolean(recurso.definitivo?.webUrl?.trim() || recurso.definitivo?.storageId || recurso.definitivo?.archivoId)
-      const esNativo = recurso.modo === 'nativo' || recurso.modo === 'nativo_calculado'
 
       if (recurso.estado === 'retirado') {
         reportarPendiente(`${label}: recurso retirado`, recurso)
@@ -91,23 +91,23 @@ export function evaluateDriveCierreCalidad(
       }
 
       if (recurso.estado === 'no_aplica') {
-        if (!tieneJustificacion) reportarPendiente(`${label}: no aplica sin justificacion`, recurso)
+        if (!tieneJustificacion && !documento.noAplicaSinJustificacion) reportarPendiente(`${label}: no aplica sin justificacion`, recurso)
         continue
       }
 
       if (recurso.estado === 'reemplazado') {
-        if ((!esNativo && !tieneEditable) || !tieneJustificacion) {
+        if (!tieneEditable || !tieneJustificacion) {
           reportarPendiente(`${label}: reemplazado sin enlace vigente o motivo`, recurso)
         }
         continue
       }
 
-      if (!esNativo && !tieneEditable) {
+      if (!tieneEditable) {
         reportarPendiente(`${label}: falta enlace editable`, recurso)
         continue
       }
 
-      const completo = esNativo ? recurso.nativoCompleto === true : recurso.estado === 'diligenciado'
+      const completo = recurso.estado === 'diligenciado'
       if (recurso.critico === true && !completo) {
         reportarPendiente(`${label}: formato critico no diligenciado`, recurso)
         continue

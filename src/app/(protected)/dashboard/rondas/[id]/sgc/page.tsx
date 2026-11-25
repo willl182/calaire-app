@@ -8,18 +8,17 @@ import {
   getDriveTreeSgc,
   getPanelSgc,
   getSincronizacionExpedienteSgc,
-  getSiguientePasoExpedienteSgc,
   inicializarPanelSgc,
-  type SgcAvanceExpediente,
+  type SgcAvanceConCierre,
   type SgcAvanceItem,
   type SgcPanel,
 } from '@/server/sgc'
-import { getDriveGoogleAutomationStatus, getEstadoDriveRondaSgc } from '@/server/sgc/drive-google'
+import { getDriveGoogleAutomationStatus, getEstadoDriveRondaSgc, recursosConPlantillaDrive } from '@/server/sgc/drive-google'
 import { RondaContextNav } from '../RondaContextNav'
 import { RondaPageHeader } from '../RondaPageHeader'
 import { AvisoSincronizacion } from './AvisoSincronizacion'
 import { DriveDocumentalSgc } from './DriveDocumentalSgc'
-import { ExpedienteGuiado } from './ExpedienteGuiado'
+import { ExpedienteGuiado, RESPONSABLE_LABELS } from './ExpedienteGuiado'
 import { HitosRonda } from './HitosRonda'
 import { nombrarUsuarios } from './notas'
 import { getNombresUsuarios } from './textos'
@@ -40,27 +39,17 @@ function getParam(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value
 }
 
-const CODIGO_RE = /(F-PSEA-\d+[A-Z]?|EVID-[A-Z]+|I-PSEA-\d+)/
-
-function enlacePendiente(rondaId: string, texto: string, items: SgcAvanceItem[]) {
-  const codigo = CODIGO_RE.exec(texto)?.[1]
-  const item = codigo ? items.find((i) => i.codigo === codigo) : undefined
-  if (item) return item.destino
-  return codigo ? `/dashboard/rondas/${rondaId}/sgc#doc-${codigo}` : `/dashboard/rondas/${rondaId}/sgc#expediente`
-}
-
-function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avance: SgcAvanceExpediente; rondaId: string }) {
-  const drive = panel.driveCierre
+function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avance: SgcAvanceConCierre; rondaId: string }) {
   const puedePasarADocumentacion = panel.ronda.estado === 'activa'
   const puedeCerrar = panel.ronda.estado === 'documentacion_pendiente'
   const puedeReabrir = panel.ronda.estado === 'cerrada'
-  const bloqueantesDocumentacion = [...panel.checklistBloqueantesDocumentacionPendiente, ...drive.bloqueantes]
-  const bloqueantesCierre = [...panel.checklistBloqueantesCierre, ...drive.bloqueantes]
-  const bloqueantesActuales = Array.from(new Set(puedePasarADocumentacion ? bloqueantesDocumentacion : bloqueantesCierre))
+  const bloqueantesActuales = puedePasarADocumentacion
+    ? avance.cierre.paraDocumentacionPendiente
+    : puedeCerrar ? avance.cierre.paraCerrar : avance.cierre.paraAprobar
   const criticos = avance.criticos
   const sinBloqueantesActuales = bloqueantesActuales.length === 0
   const motivoId = 'cierre-motivo'
-  const motivo = sinBloqueantesActuales
+  const motivo = sinBloqueantesActuales || !(puedePasarADocumentacion || puedeCerrar)
     ? null
     : `No se puede avanzar: hay ${bloqueantesActuales.length} bloqueante${bloqueantesActuales.length === 1 ? '' : 's'} sin resolver.`
 
@@ -109,9 +98,14 @@ function CierreDocumentalBar({ panel, avance, rondaId }: { panel: SgcPanel; avan
           <h3 className="text-sm font-semibold text-danger-strong">Bloqueantes: impiden el cierre</h3>
           <ul className="mt-2 grid gap-1 text-sm text-danger-strong">
             {bloqueantesActuales.map((bloqueante) => (
-              <li key={bloqueante} className="flex items-start gap-2">
+              <li key={bloqueante.clave} className="flex items-start gap-2">
                 <span aria-hidden="true">●</span>
-                <Link className="underline-offset-2 hover:underline" href={enlacePendiente(rondaId, bloqueante, avance.items)}>{etiquetaVisible(bloqueante)}</Link>
+                <div className="min-w-0">
+                  <Link className="underline-offset-2 hover:underline" href={bloqueante.destino}>
+                    {bloqueante.codigo && `${bloqueante.codigo} · `}{etiquetaVisible(bloqueante.motivo)}
+                  </Link>
+                  <p className="text-xs">Responsable: {RESPONSABLE_LABELS[bloqueante.responsable]}</p>
+                </div>
               </li>
             ))}
           </ul>
@@ -146,25 +140,25 @@ export default async function SgcRondaPage({ params, searchParams }: PageProps) 
   if (!ronda) notFound()
 
   await inicializarPanelSgc(id)
-  const [panel, drive, sync, avanceCrudo, siguientePaso, estadoDrive, nombresUsuarios] = await Promise.all([
+  const [panel, drive, sync, avanceCrudo, estadoDrive, nombresUsuarios] = await Promise.all([
     getPanelSgc(id),
     getDriveTreeSgc(id),
     getSincronizacionExpedienteSgc(id),
     getAvanceExpedienteSgc(id),
-    getSiguientePasoExpedienteSgc(id),
     getEstadoDriveRondaSgc(id),
     getNombresUsuarios(),
   ])
   if (!panel) notFound()
   // Los motivos pueden traer el id de WorkOS (p. ej. "Revisado por user_…"): se muestra el nombre.
   const conNombre = (item: SgcAvanceItem) => ({ ...item, motivo: nombrarUsuarios(item.motivo, nombresUsuarios) })
-  const avance: SgcAvanceExpediente = {
+  const avance: SgcAvanceConCierre = {
     ...avanceCrudo,
     items: avanceCrudo.items.map(conNombre),
     bloqueantes: avanceCrudo.bloqueantes.map(conNombre),
     criticos: avanceCrudo.criticos.map(conNombre),
     advertencias: avanceCrudo.advertencias.map(conNombre),
   }
+  const { siguientePaso } = avance
   const driveGoogleStatus = getDriveGoogleAutomationStatus()
 
   const success = getParam(query.success)
@@ -216,7 +210,7 @@ export default async function SgcRondaPage({ params, searchParams }: PageProps) 
           rondaCodigo={ronda.codigo}
           rondaNombre={ronda.nombre}
           driveGoogleReady={driveGoogleStatus.ready}
-          carpetaRondaCreada={estadoDrive.carpetaRondaCreada}
+          recursosConPlantilla={driveGoogleStatus.ready ? recursosConPlantillaDrive(drive.recursos) : new Set()}
         />
 
         <HitosRonda hitos={panel.hitos} rondaId={id} />

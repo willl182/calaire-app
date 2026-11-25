@@ -79,9 +79,10 @@ export function PlanRondaForm({ panel, rondaId, completa = false }: { panel: Sgc
         <div className={`${completa ? '' : 'max-h-[420px] overflow-y-auto pr-2'} space-y-4 rounded-lg border border-[var(--border)] bg-surface/50 p-4`}>
           {SGC_PLAN_BLOQUES.map(({ key, label }) => (
             <div key={key} className="space-y-1.5">
-              <label className="text-xs font-semibold uppercase tracking-wide text-[var(--foreground-muted)]">{label}</label>
+              <label htmlFor={`bloque_${key}`} className="text-xs font-semibold uppercase tracking-wide text-[var(--foreground-muted)]">{label}</label>
               <textarea
                 className="input min-h-24 w-full bg-white"
+                id={`bloque_${key}`}
                 name={`bloque_${key}`}
                 placeholder={`Ingrese el contenido para el bloque ${key.toUpperCase()}...`}
                 defaultValue={planBloques[key] ?? ''}
@@ -101,7 +102,7 @@ export function PlanRondaForm({ panel, rondaId, completa = false }: { panel: Sgc
   )
 }
 
-function InformeFinalForm({ panel, rondaId }: { panel: SgcPanel; rondaId: string }) {
+export function InformeFinalForm({ panel, rondaId, completa = false }: { panel: SgcPanel; rondaId: string; completa?: boolean }) {
   const informeChecks = panel.revision?.checks ?? {}
   const informeCheckKeys = Object.keys(INFORME_CHECK_LABELS)
   return (
@@ -115,6 +116,7 @@ function InformeFinalForm({ panel, rondaId }: { panel: SgcPanel; rondaId: string
       </div>
       <form action={guardarRevisionDatosAction} className="mt-3 space-y-3">
         <input type="hidden" name="ronda_id" value={rondaId} />
+        {completa && <input type="hidden" name="volver" value="f-psea-13" />}
         <input type="hidden" name="check_keys" value={informeCheckKeys.join(',')} />
         {informeCheckKeys.map((key) => {
           const check = informeChecks[key]
@@ -132,7 +134,8 @@ function InformeFinalForm({ panel, rondaId }: { panel: SgcPanel; rondaId: string
       </form>
       <form action={finalizarRevisionDatosAction} className="mt-3">
         <input type="hidden" name="ronda_id" value={rondaId} />
-        <SubmitButton className="btn-outline">Finalizar F-PSEA-13 y crear snapshot</SubmitButton>
+        {completa && <input type="hidden" name="volver" value="f-psea-13" />}
+        <SubmitButton className="btn-outline">Finalizar registro</SubmitButton>
       </form>
     </SectionShell>
   )
@@ -176,7 +179,7 @@ function HomogeneidadForm({ panel, rondaId }: { panel: SgcPanel; rondaId: string
       </form>
       <form action={finalizarRevisionHomogeneidadAction} className="mt-3">
         <input type="hidden" name="ronda_id" value={rondaId} />
-        <SubmitButton className="btn-outline">Finalizar F-PSEA-11 y crear snapshot</SubmitButton>
+        <SubmitButton className="btn-outline">Finalizar registro</SubmitButton>
       </form>
     </SectionShell>
   )

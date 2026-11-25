@@ -1,8 +1,8 @@
 import { v, type ObjectType, type PropertyValidators } from 'convex/values'
 import { type MutationCtx, type QueryCtx } from '../_generated/server'
 import type { Id } from '../_generated/dataModel'
-import { getSgcFormato, getSgcRondaDocumento, SGC_RONDA_ETAPAS, type SgcFormatoCodigo } from '../_lib/sgc/catalog'
-import { enriquecerRecursoConCatalogo } from '../_lib/sgc/expediente'
+import { getSgcRondaDocumento, SGC_RONDA_ETAPAS } from '../_lib/sgc/catalog'
+import { destinoDocumento, enriquecerRecursoConCatalogo, tieneEvaluacionNativa, type PendienteCierre } from '../_lib/sgc/expediente'
 import { evaluateDriveCierreCalidad, normalizeCodigoDocumento } from '../../src/server/sgc/cierre'
 
 export { evaluateDriveCierreCalidad, normalizeCodigoDocumento }
@@ -355,6 +355,9 @@ export async function collectCoverage(ctx: QueryCtx | MutationCtx, rondaId: Id<'
     participantesEsperados: participantes.length,
     participantesReclamados,
     fichasEnviadas: latestFichas.filter((ficha) => ficha?.estado === 'enviado').length,
+    fichasEnviadasReclamados: latestFichas.filter(
+      (ficha, index) => ficha?.estado === 'enviado' && isParticipanteReclamado(participantes[index].workosUserId)
+    ).length,
     codigosDuplicados: Array.from(duplicateSet),
     codigosProvisionales: participantes
       .map((p) => safeString(p.participantCode))
@@ -421,17 +424,26 @@ export function hasJustificacion(
   return Boolean(coverage.justificacionesVigentes[formato]?.razon.trim())
 }
 
-export function collectChecklistFaltantes(coverage: Awaited<ReturnType<typeof collectCoverage>>) {
-  const faltantes: string[] = []
+type Coverage = Awaited<ReturnType<typeof collectCoverage>>
+
+export function collectChecklistPendientes(coverage: Coverage, rondaId: string) {
+  const pendientes: Array<PendienteCierre & { paraDocumentacionPendiente: boolean }> = []
+  const agregar = (clave: string, codigo: string | null, motivo: string, paraDocumentacionPendiente = false) => {
+    pendientes.push({
+      clave,
+      codigo,
+      motivo,
+      responsable: (codigo && getSgcRondaDocumento(codigo)?.responsable) || 'coordinador',
+      destino: codigo ? destinoDocumento(rondaId, codigo) : `/dashboard/rondas/${rondaId}/sgc#hitos`,
+      paraDocumentacionPendiente,
+    })
+  }
+
   const planOk = coverage.planFinalizado && coverage.snapshotsPlan > 0
   const revisionOk = coverage.revisionFinalizada && coverage.snapshotsRevision > 0
-  const f05Ok =
-    (coverage.participantesEsperados > 0 &&
-      coverage.participantesReclamados >= coverage.participantesEsperados) ||
-    hasJustificacion(coverage, 'F-PSEA-05')
+  const f05Ok = coverage.participantesReclamados > 0 || hasJustificacion(coverage, 'F-PSEA-05')
   const f05aOk =
-    (coverage.participantesEsperados > 0 &&
-      coverage.fichasEnviadas >= coverage.participantesEsperados) ||
+    (coverage.participantesReclamados > 0 && coverage.fichasEnviadasReclamados >= coverage.participantesReclamados) ||
     hasJustificacion(coverage, 'F-PSEA-05A')
   const f07Ok =
     coverage.participantesEsperados > 0 &&
@@ -442,36 +454,28 @@ export function collectChecklistFaltantes(coverage: Awaited<ReturnType<typeof co
     coverage.enviosFinales >= coverage.enviosEsperados ||
     hasJustificacion(coverage, 'F-PSEA-12')
 
-  if (!planOk) faltantes.push('F-PSEA-03/F-PSEA-06 plan finalizado con snapshot')
-  if (!f05Ok) faltantes.push('F-PSEA-05 participantes reclamados o justificados')
-  if (!f05aOk) faltantes.push('F-PSEA-05A fichas enviadas o justificadas')
-  if (!f07Ok) faltantes.push('F-PSEA-07 codigos unicos y no provisionales')
+  if (!planOk) agregar('plan_finalizado', 'F-PSEA-06', 'Finalice el plan de ronda y genere su copia de control.', true)
+  if (!f05Ok) agregar('cupos_reclamados', 'F-PSEA-05', 'Debe haber al menos un cupo reclamado o una justificación F-PSEA-05.', true)
+  if (!f05aOk) agregar('fichas_enviadas', 'F-PSEA-05A', 'Complete las fichas de los cupos reclamados o registre una justificación F-PSEA-05A.', true)
+  if (!f07Ok) agregar('codigos_definitivos', 'F-PSEA-07', 'Verifique que los códigos sean únicos y definitivos.', true)
   for (const formato of FORMATOS_ARCHIVO) {
-    if (coverage.evidenciasVigentes[formato]) continue
-    // F-PSEA-14 es "si aplica" y, aun abierto, no bloquea el cierre (decision 16, 2026-11-24).
-    if (formato === 'F-PSEA-14') continue
-    faltantes.push(`${formato} evidencia vigente`)
+    if (formato === 'F-PSEA-14' || coverage.evidenciasVigentes[formato]) continue
+    agregar(`evidencia_${formato}`, formato, 'Cargue una evidencia vigente.')
   }
-  // F-PSEA-11 (etapa 05 H/E) es "si aplica" laxa: puede quedar no aplica sin justificacion
-  // (decision 13). Ya no bloquea el cierre; el avance del expediente lo refleja (B1.4).
-  if (!f12Ok) faltantes.push('F-PSEA-12 envios finales completos o justificados')
-  if (!revisionOk) faltantes.push('F-PSEA-13 finalizado con snapshot')
-  if (coverage.hitosBloqueantesPendientes > 0) faltantes.push('hitos bloqueantes pendientes')
-  return faltantes
+  if (!f12Ok) agregar('envios_finales', 'F-PSEA-12', 'Complete los envíos finales o registre una justificación F-PSEA-12.', true)
+  if (!revisionOk) agregar('revision_finalizada', 'F-PSEA-13', 'Finalice la revisión del informe y genere su copia de control.')
+  if (coverage.hitosBloqueantesPendientes > 0) agregar('hitos', null, 'Resuelva los hitos bloqueantes pendientes.')
+  return pendientes
 }
 
-export const FALTANTES_DOCUMENTACION_PENDIENTE = [
-  'F-PSEA-03/F-PSEA-06 plan finalizado con snapshot',
-  'F-PSEA-05 participantes reclamados o justificados',
-  'F-PSEA-05A fichas enviadas o justificadas',
-  'F-PSEA-07 codigos unicos y no provisionales',
-  'F-PSEA-12 envios finales completos o justificados',
-] as const
+export function collectChecklistFaltantes(coverage: Coverage) {
+  return collectChecklistPendientes(coverage, '').map(({ codigo, motivo }) => codigo ? `${codigo}: ${motivo}` : motivo)
+}
 
-export function collectChecklistFaltantesDocumentacionPendiente(coverage: Awaited<ReturnType<typeof collectCoverage>>) {
-  return collectChecklistFaltantes(coverage).filter((faltante) =>
-    (FALTANTES_DOCUMENTACION_PENDIENTE as readonly string[]).includes(faltante)
-  )
+export function collectChecklistFaltantesDocumentacionPendiente(coverage: Coverage) {
+  return collectChecklistPendientes(coverage, '')
+    .filter((pendiente) => pendiente.paraDocumentacionPendiente)
+    .map(({ codigo, motivo }) => `${codigo}: ${motivo}`)
 }
 
 export async function collectDriveCierreCalidad(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>) {
@@ -480,16 +484,6 @@ export async function collectDriveCierreCalidad(ctx: QueryCtx | MutationCtx, ron
     .filter((recurso) => recurso.tipo !== 'carpeta')
     // critico/bloqueaCierre vigentes desde el catalogo, no desde la copia guardada.
     .map(enriquecerRecursoConCatalogo)
-    .map((recurso) => {
-      const formato = recurso.formatoRelacionado ? getSgcFormato(recurso.formatoRelacionado as SgcFormatoCodigo) : null
-      return {
-        ...recurso,
-        modo: formato?.modo ?? null,
-        nativoCompleto: formato?.modo === 'nativo' || formato?.modo === 'nativo_calculado'
-          ? recurso.estado === 'diligenciado'
-          : null,
-      }
-    })
   // B1.4: los "si aplica" no activados (aplica !== true) no entran al checklist de cierre.
   const aplicaPorCodigo = new Map(
     recursos.map((recurso) => [normalizeCodigoDocumento(recurso.codigo), recurso.aplica === true])
@@ -502,14 +496,16 @@ export async function collectDriveCierreCalidad(ctx: QueryCtx | MutationCtx, ron
           aplicaPorCodigo.get(normalizeCodigoDocumento(documento.codigo)) === true
       )
       .map((documento) => {
-      const politica = getSgcRondaDocumento(documento.codigo)
-      return {
-        codigo: documento.codigo,
-        nombre: documento.nombre,
-        critico: politica?.critico ?? null,
-        bloqueaCierre: politica?.bloqueaCierre ?? null,
-      }
-    }),
+        const politica = getSgcRondaDocumento(documento.codigo)
+        return {
+          codigo: documento.codigo,
+          nombre: documento.nombre,
+          critico: politica?.critico ?? null,
+          bloqueaCierre: politica?.bloqueaCierre ?? null,
+          evaluacionNativa: tieneEvaluacionNativa(documento.codigo),
+          noAplicaSinJustificacion: documento.obligatoriedad === 'si_aplica',
+        }
+      }),
   }))
   return evaluateDriveCierreCalidad(documentos, etapas)
 }

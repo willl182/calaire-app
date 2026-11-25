@@ -10,10 +10,10 @@ export function notaVisible(nota?: string | null) {
   return texto
 }
 
-const ID_WORKOS_RE = /user_[A-Za-z0-9]{10,}/g
+const ID_WORKOS_RE = /(?:https?:\/\/api\.workos\.com\/[^\s|]+\|)?(user_[A-Za-z0-9]{10,})/g
 
 /** Reemplaza ids de WorkOS dentro de un texto por el nombre del usuario (o "un usuario"). */
 export function nombrarUsuarios(texto: string | null | undefined, nombres: Record<string, string>) {
   if (!texto) return texto ?? ''
-  return texto.replace(ID_WORKOS_RE, (id) => nombres[id] ?? 'un usuario')
+  return texto.replace(ID_WORKOS_RE, (_referencia, id: string) => nombres[id] ?? 'un usuario')
 }

@@ -197,13 +197,17 @@ test('formato critico no bloqueante genera pendiente critico', () => {
   ])
 })
 
-test('registro nativo completo no exige enlace editable', () => {
-  const recursos = recursosCompletos().map((r) =>
-    r.codigo === 'F-PSEA-12'
-      ? { ...r, webUrl: null, modo: 'nativo', nativoCompleto: true, bloqueaCierre: false }
-      : r
-  )
-  const result = evaluateDriveCierreCalidad(recursos, ETAPAS)
+test('Drive deja los registros nativos al avance, incluso sin enlace o recurso', () => {
+  const etapas: DriveCierreEtapaInput[] = [{
+    documentos: [
+      { codigo: 'F-PSEA-04', nombre: 'Equipos', evaluacionNativa: true, critico: true },
+      { codigo: 'F-PSEA-13', nombre: 'Informe final', evaluacionNativa: true, critico: true },
+    ],
+  }]
+  const result = evaluateDriveCierreCalidad([
+    recurso({ codigo: 'F-PSEA-04', estado: 'pendiente', webUrl: null, critico: true }),
+  ], etapas)
   assert.deepEqual(result.bloqueantes, [])
   assert.deepEqual(result.pendientesCriticos, [])
+  assert.deepEqual(result.advertencias, [])
 })

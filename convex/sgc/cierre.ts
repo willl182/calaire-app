@@ -1,11 +1,14 @@
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import {
-  collectChecklistFaltantes,
-  collectChecklistFaltantesDocumentacionPendiente,
-  collectCoverage,
-  collectDriveCierreCalidad,
-} from './shared'
+  calcularAvanceExpediente,
+  combinarPendientesCierre,
+  type EstadosNativosExpediente,
+  type PendienteCierre,
+} from '../_lib/sgc/expediente'
+import { informePublicadoDisponible } from '../_lib/archivoRef'
+import { collectAutomaticos } from './autollenado'
+import { collectChecklistPendientes, collectCoverage } from './shared'
 
 // Precondición única de las transiciones documentales de la ronda (activa → documentación
 // pendiente → cerrada). Todas las entradas que escriben esos estados la usan: el panel SGC,
@@ -18,57 +21,97 @@ import {
 type Ctx = QueryCtx | MutationCtx
 
 export const MOTIVO_SIN_APROBACION_CIERRE =
-  'EVID-CIERRE: falta la aprobación del cierre por el coordinador (decisión 17).'
+  'falta la aprobación del cierre por el coordinador (decisión 17).'
 
 export type EvaluacionTransicionesDocumentales = {
   /** Lo que impide pasar de activa a documentación pendiente. */
-  paraDocumentacionPendiente: string[]
+  paraDocumentacionPendiente: PendienteCierre[]
   /** Lo que impide aprobar EVID-CIERRE (todo el checklist, sin EVID-CIERRE). */
-  paraAprobar: string[]
+  paraAprobar: PendienteCierre[]
   /** `paraAprobar` más la aprobación vigente de EVID-CIERRE. */
-  paraCerrar: string[]
+  paraCerrar: PendienteCierre[]
   aprobacionCierre: { aprobado: boolean; aprobadoAt: number | null; aprobadoPor: string | null }
-  driveAdvertencias: number
-  drivePendientesCriticos: number
+  advertencias: number
+  pendientesCriticos: number
 }
 
-async function recursoEvidCierre(ctx: Ctx, rondaId: Id<'rondas'>) {
-  return ctx.db
-    .query('sgcDriveRecursos')
-    .withIndex('by_rondaId_and_codigo', (q) => q.eq('rondaId', rondaId).eq('codigo', 'EVID-CIERRE'))
-    .first()
-}
-
-export async function evaluarTransicionesDocumentales(
-  ctx: Ctx,
-  rondaId: Id<'rondas'>
-): Promise<EvaluacionTransicionesDocumentales> {
-  const [coverage, driveCierre, evidCierre] = await Promise.all([
+export async function collectAvanceDocumental(ctx: Ctx, rondaId: Id<'rondas'>) {
+  const [recursos, coverage, acta, relaciones, evaluacion, automaticos] = await Promise.all([
+    ctx.db.query('sgcDriveRecursos').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect(),
     collectCoverage(ctx, rondaId),
-    collectDriveCierreCalidad(ctx, rondaId),
-    recursoEvidCierre(ctx, rondaId),
+    ctx.db.query('sgcActasInicio').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first(),
+    ctx.db.query('sgcInstrumentosRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect(),
+    ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first(),
+    collectAutomaticos(ctx, rondaId),
   ])
-  // EVID-CIERRE se arma con el checklist y se aprueba aparte: no puede bloquearse a sí mismo.
-  const driveSinCierre = driveCierre.bloqueantes.filter((mensaje) => !mensaje.startsWith('EVID-CIERRE'))
-  const sinParticipantes = coverage.participantesEsperados === 0 ? ['Debe identificar participantes esperados.'] : []
-  const paraAprobar = [...collectChecklistFaltantes(coverage), ...driveSinCierre]
+  const relacion = relaciones.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  const nativos: EstadosNativosExpediente = {
+    planFinalizado: coverage.planFinalizado,
+    revisionFinalizada: coverage.revisionFinalizada,
+    participantesReclamados: coverage.participantesReclamados,
+    actaInicioEstado: acta?.estado ?? null,
+    relacionInstrumentosEstado: relacion?.estado ?? null,
+    informePublicado: informePublicadoDisponible(evaluacion),
+    automaticos,
+  }
+  const checklist = collectChecklistPendientes(coverage, String(rondaId))
+  const avance = calcularAvanceExpediente(String(rondaId), recursos, nativos, checklist)
+  return { avance, checklist, recursos, participantesEsperados: coverage.participantesEsperados }
+}
+
+function evaluarTransiciones(
+  rondaId: Id<'rondas'>,
+  { avance, checklist, recursos, participantesEsperados }: Awaited<ReturnType<typeof collectAvanceDocumental>>
+): EvaluacionTransicionesDocumentales {
+  const evidCierre = recursos.find((recurso) => recurso.tipo !== 'carpeta' && recurso.codigo === 'EVID-CIERRE')
   const aprobado = Boolean(evidCierre?.aprobadoAt)
+  const paraAprobar = combinarPendientesCierre(avance.bloqueantes, checklist)
+  const paraDocumentacionPendiente = combinarPendientesCierre(
+    // El portal permite publicar el informe solo después de entrar en documentación pendiente.
+    avance.bloqueantes.filter(({ codigo }) => codigo !== 'EVID-ENVIO'),
+    checklist.filter((pendiente) => pendiente.paraDocumentacionPendiente)
+  )
+  const base = `/dashboard/rondas/${rondaId}`
+  if (participantesEsperados === 0) {
+    paraDocumentacionPendiente.unshift({
+      clave: 'cupos_registrados',
+      codigo: null,
+      motivo: 'Debe identificar participantes esperados.',
+      responsable: 'coordinador',
+      destino: `${base}/participantes`,
+    })
+  }
   return {
-    paraDocumentacionPendiente: [
-      ...sinParticipantes,
-      ...collectChecklistFaltantesDocumentacionPendiente(coverage),
-      ...driveSinCierre,
-    ],
+    paraDocumentacionPendiente,
     paraAprobar,
-    paraCerrar: aprobado ? paraAprobar : [...paraAprobar, MOTIVO_SIN_APROBACION_CIERRE],
+    paraCerrar: aprobado ? paraAprobar : [...paraAprobar, {
+      clave: 'aprobacion_cierre',
+      codigo: 'EVID-CIERRE',
+      motivo: MOTIVO_SIN_APROBACION_CIERRE,
+      responsable: 'coordinador',
+      destino: `${base}/sgc#doc-EVID-CIERRE`,
+    }],
     aprobacionCierre: {
       aprobado,
       aprobadoAt: evidCierre?.aprobadoAt ?? null,
       aprobadoPor: evidCierre?.aprobadoPor ?? null,
     },
-    driveAdvertencias: driveCierre.advertencias.length,
-    drivePendientesCriticos: driveCierre.pendientesCriticos.length,
+    advertencias: avance.advertencias.length,
+    pendientesCriticos: avance.criticos.length,
   }
+}
+
+export async function evaluarTransicionesDocumentales(ctx: Ctx, rondaId: Id<'rondas'>) {
+  return evaluarTransiciones(rondaId, await collectAvanceDocumental(ctx, rondaId))
+}
+
+export async function collectAvanceConCierre(ctx: Ctx, rondaId: Id<'rondas'>) {
+  const documental = await collectAvanceDocumental(ctx, rondaId)
+  return { ...documental.avance, cierre: evaluarTransiciones(rondaId, documental) }
+}
+
+export function describirPendientesCierre(pendientes: readonly PendienteCierre[]) {
+  return pendientes.map(({ codigo, motivo }) => codigo ? `${codigo}: ${motivo}` : motivo).join(' ')
 }
 
 /**
@@ -85,13 +128,13 @@ export async function assertTransicionDocumental(
   if (siguiente === 'documentacion_pendiente' && ronda.estado === 'activa') {
     const evaluacion = await evaluarTransicionesDocumentales(ctx, ronda._id)
     if (evaluacion.paraDocumentacionPendiente.length > 0) {
-      throw new Error(`No se puede pasar a documentación pendiente. Faltan: ${evaluacion.paraDocumentacionPendiente.join(', ')}.`)
+      throw new Error(`No se puede pasar a documentación pendiente. Faltan: ${describirPendientesCierre(evaluacion.paraDocumentacionPendiente)}`)
     }
     return evaluacion
   }
   if (siguiente === 'cerrada') {
     const evaluacion = await evaluarTransicionesDocumentales(ctx, ronda._id)
-    if (evaluacion.paraCerrar.length > 0) throw new Error(`No se puede cerrar. Faltan: ${evaluacion.paraCerrar.join(', ')}.`)
+    if (evaluacion.paraCerrar.length > 0) throw new Error(`No se puede cerrar. Faltan: ${describirPendientesCierre(evaluacion.paraCerrar)}`)
     return evaluacion
   }
   return null

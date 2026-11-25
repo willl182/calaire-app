@@ -1,3 +1,4 @@
+import type { DriveCierreCalidad } from './cierre'
 // Panel SGC de la ronda, transiciones documentales y carga a storage (convex/sgc/panel).
 import { fetchMutation, fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
@@ -170,13 +171,7 @@ export type SgcPanel = {
   bloqueantes: string[]
   checklistBloqueantesCierre: string[]
   checklistBloqueantesDocumentacionPendiente: string[]
-  driveCierre: {
-    totalDocumentos: number
-    recursosDocumentales: number
-    bloqueantes: string[]
-    pendientesCriticos: string[]
-    advertencias: string[]
-  }
+  driveCierre: DriveCierreCalidad
 }
 
 export async function getPanelSgc(rondaId: string): Promise<SgcPanel | null> {

@@ -47,7 +47,7 @@ type Props = {
   rondaCodigo: string
   rondaNombre: string
   driveGoogleReady: boolean
-  carpetaRondaCreada: boolean
+  recursosConPlantilla: ReadonlySet<string>
 }
 
 function ResponsableBadge({ responsable }: { responsable: SgcAvanceItem['responsable'] }) {
@@ -65,7 +65,6 @@ function AplicaToggle({ item, rondaId }: { item: SgcAvanceItem; rondaId: string 
       <input type="hidden" name="codigo" value={item.codigo} />
       <input type="hidden" name="aplica" value={item.aplica ? 'false' : 'true'} />
       <SubmitButton
-        
         role="switch"
         aria-checked={item.aplica}
         aria-label={`${item.codigo} ${item.aplica ? 'aplica' : 'no aplica'}: cambiar`}
@@ -88,7 +87,7 @@ function DocumentoFila({
   rondaCodigo,
   rondaNombre,
   driveGoogleReady,
-  carpetaRondaCreada,
+  tienePlantillaDrive,
 }: {
   item: SgcAvanceItem
   numero: number | null
@@ -98,7 +97,7 @@ function DocumentoFila({
   rondaCodigo: string
   rondaNombre: string
   driveGoogleReady: boolean
-  carpetaRondaCreada: boolean
+  tienePlantillaDrive: boolean
 }) {
   const siAplica = item.obligatoriedad === 'si_aplica'
   const apagado = siAplica && !item.aplica
@@ -142,7 +141,7 @@ function DocumentoFila({
             rondaNombre={rondaNombre}
             detalleHref={detalleHref}
             driveGoogleReady={driveGoogleReady}
-            carpetaRondaCreada={carpetaRondaCreada}
+            tienePlantillaDrive={tienePlantillaDrive}
           />
         )}
         {detalleHref && (
@@ -156,7 +155,7 @@ function DocumentoFila({
 }
 
 /** Vista principal del expediente: etapas en orden de proceso, documentos numerados por flujo. */
-export function ExpedienteGuiado({ avance, recursos, rondaId, rondaCodigo, rondaNombre, driveGoogleReady, carpetaRondaCreada }: Props) {
+export function ExpedienteGuiado({ avance, recursos, rondaId, rondaCodigo, rondaNombre, driveGoogleReady, recursosConPlantilla }: Props) {
   const recursoPorId = new Map(recursos.map((r) => [r._id, r]))
   const recursoPorCodigo = new Map(recursos.filter((r) => r.tipo !== 'carpeta').map((r) => [r.codigo.toUpperCase(), r]))
   const etapas = SGC_RONDA_ETAPAS.map((etapa) => {
@@ -186,7 +185,7 @@ export function ExpedienteGuiado({ avance, recursos, rondaId, rondaCodigo, ronda
       rondaCodigo={rondaCodigo}
       rondaNombre={rondaNombre}
       driveGoogleReady={driveGoogleReady}
-      carpetaRondaCreada={carpetaRondaCreada}
+      tienePlantillaDrive={recurso ? recursosConPlantilla.has(recurso._id) : false}
     />
     )
   }
@@ -205,14 +204,14 @@ export function ExpedienteGuiado({ avance, recursos, rondaId, rondaCodigo, ronda
       </div>
       <ol className="grid gap-4 p-5">
         {etapas.map(({ etapa, obligatorios, siAplica, completos, total }) => {
-          const pct = total === 0 ? 100 : Math.round((completos / total) * 100)
+          const pct = total > 0 ? Math.round((completos / total) * 100) : 0
           return (
             <li key={etapa.key} id={`etapa-${etapa.key}`} className="scroll-mt-24 rounded-xl border border-[var(--border)] bg-[var(--surface-panel,white)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-semibold text-[var(--foreground)]">
                   <span className="numeric text-[var(--foreground-muted)]">{etapa.numero}</span> · {etiquetaVisible(etapa.nombre)}
                 </h3>
-                <div className="flex items-center gap-2 text-xs text-[var(--foreground-muted)]">
+                {total > 0 ? <div className="flex items-center gap-2 text-xs text-[var(--foreground-muted)]">
                   <span className="numeric font-semibold text-[var(--foreground)]">{completos}/{total}</span>
                   <div
                     className="h-1.5 w-24 overflow-hidden rounded-full bg-surface-muted"
@@ -224,7 +223,7 @@ export function ExpedienteGuiado({ avance, recursos, rondaId, rondaCodigo, ronda
                   >
                     <div className="h-full bg-[var(--pt-primary)]" style={{ width: `${pct}%` }} />
                   </div>
-                </div>
+                </div> : <span className="text-xs text-muted">Sin documentos aplicables</span>}
               </div>
               {obligatorios.length > 0 && (
                 <ul className="mt-3 grid gap-2">

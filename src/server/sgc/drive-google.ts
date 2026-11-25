@@ -78,6 +78,18 @@ function resolveTemplateId(recurso: SgcDriveRecurso, templateMap: Record<string,
   return extractGoogleDriveIdFromRef(mapped ?? recurso.templateUrl ?? null)
 }
 
+export function recursosConPlantillaDrive(recursos: readonly SgcDriveRecurso[]): Set<string> {
+  let templateMap: Record<string, string>
+  try {
+    templateMap = parseGoogleDriveTemplateMap()
+  } catch {
+    // Una configuración inválida no debe impedir registrar enlaces manualmente.
+    return new Set()
+  }
+  return new Set(recursos.filter((recurso) => recurso.tipo !== 'carpeta' && resolveTemplateId(recurso, templateMap))
+    .map((recurso) => recurso._id))
+}
+
 async function saveRecursoLink(args: {
   recurso: SgcDriveRecurso
   webUrl: string | null

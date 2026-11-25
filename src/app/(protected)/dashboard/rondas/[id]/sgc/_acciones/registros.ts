@@ -60,6 +60,7 @@ export async function finalizarPlanRondaAction(formData: FormData) {
 export async function guardarRevisionDatosAction(formData: FormData) {
   await requireAdmin()
   const rondaId = parseText(formData, 'ronda_id')
+  const volver = parseVolver(formData)
   try {
     const keys = String(formData.get('check_keys') ?? '').split(',').filter(Boolean)
     const checks: Record<string, { cumple: boolean; observacion: string | null }> = {}
@@ -71,23 +72,24 @@ export async function guardarRevisionDatosAction(formData: FormData) {
     }
     await guardarRevisionDatos(rondaId, checks, {})
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'Revision F-PSEA-13 guardada.')
+    redirectWith(rondaId, 'success', 'Revisión F-PSEA-13 guardada.', undefined, volver)
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible guardar la revision.')
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible guardar la revisión.', undefined, volver)
   }
 }
 
 export async function finalizarRevisionDatosAction(formData: FormData) {
   await requireAdmin()
   const rondaId = parseText(formData, 'ronda_id')
+  const volver = parseVolver(formData)
   try {
     await finalizarRevisionDatos(rondaId)
     revalidatePath(pageUrl(rondaId))
-    redirectWith(rondaId, 'success', 'F-PSEA-13 finalizado.')
+    redirectWith(rondaId, 'success', 'F-PSEA-13 finalizado.', undefined, volver)
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible finalizar F-PSEA-13.')
+    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible finalizar F-PSEA-13.', undefined, volver)
   }
 }
 

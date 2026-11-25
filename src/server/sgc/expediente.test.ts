@@ -88,7 +88,6 @@ const PREVIOS_OK: PasosPreviosInput = {
   participantesSinCodigo: 0,
   hitoInicioConFecha: true,
   expedienteInicializado: true,
-  invitacionesEnviadas: 3,
 }
 
 describe('siguiente paso', () => {
@@ -98,6 +97,7 @@ describe('siguiente paso', () => {
     const pt = pasos.find((p) => p.key === 'configuracion_pt')!
     expect(pt).toMatchObject({ completo: false, destino: '/dashboard/rondas/r1/configuracion-pt' })
     expect(pt.motivo).toContain('CO 2/3')
+    expect(pasos.at(-1)).toMatchObject({ nombre: 'Cupos registrados', completo: true, motivo: 'Total de cupos registrados: 3.' })
   })
 
   it('primero los previos, luego el primer obligatorio en orden logico', () => {
@@ -113,7 +113,7 @@ describe('siguiente paso', () => {
     const completos: Record<string, { estado: string; aprobadoAt?: number }> = Object.fromEntries(
       SGC_DOCUMENTOS_ORDEN_LOGICO.filter((d) => d.ordenLogico < 130).map((d) => [d.codigo, { estado: 'diligenciado', aprobadoAt: 1 }])
     )
-    const nativos = { ...NATIVOS_VACIOS, planFinalizado: true, fichasEnviadas: 2, participantesReclamados: 2 }
+    const nativos = { ...NATIVOS_VACIOS, planFinalizado: true, participantesReclamados: 2, automaticos: AUTOMATICOS_OK }
     const previos = calcularPasosPrevios('r1', PREVIOS_OK)
     const paso = (extra: typeof completos, n = nativos) =>
       calcularSiguientePaso(previos, calcularAvanceExpediente('r1', recursosPendientes(extra), n))
@@ -129,18 +129,17 @@ describe('siguiente paso', () => {
 const NATIVOS_VACIOS: EstadosNativosExpediente = {
   planFinalizado: false,
   revisionFinalizada: false,
-  participantesEsperados: 2,
   participantesReclamados: 0,
-  fichasEnviadas: 0,
   actaInicioEstado: null,
   relacionInstrumentosEstado: null,
   informePublicado: false,
-  bloqueantesCierre: 3,
 }
 
-function recursosPendientes(extra: Record<string, Partial<{ estado: string; aplica: boolean; aprobadoAt: number }>> = {}) {
+const AUTOMATICOS_OK = Object.fromEntries(['F-PSEA-03', 'F-PSEA-04', 'F-PSEA-05'].map((codigo) => [codigo, { cumplido: true, motivo: 'Datos listos.' }]))
+
+function recursosPendientes(extra: Record<string, Partial<{ estado: string; aplica: boolean; aprobadoAt: number; webUrl: string | null; notas: string }>> = {}) {
   return SGC_RONDA_ETAPAS.flatMap((e) =>
-    e.documentos.map((d) => ({ codigo: d.codigo, tipo: 'documento', estado: 'pendiente', ...extra[d.codigo] }))
+    e.documentos.map((d) => ({ codigo: d.codigo, tipo: 'documento', estado: 'pendiente', ...extra[d.codigo], webUrl: extra[d.codigo]?.webUrl === null ? null : extra[d.codigo]?.webUrl ?? (extra[d.codigo]?.estado === 'diligenciado' ? 'https://drive.google.com/ejemplo' : null) }))
   )
 }
 
@@ -161,7 +160,7 @@ describe('calcularAvanceExpediente', () => {
   it('clasifica bloqueantes, criticos y advertencias con motivo, responsable y destino', () => {
     const avance = calcularAvanceExpediente('r1', recursosPendientes(), NATIVOS_VACIOS)
     const f06 = avance.bloqueantes.find((i) => i.codigo === 'F-PSEA-06')
-    expect(f06).toMatchObject({ responsable: 'coordinador', destino: '/dashboard/rondas/r1/sgc#doc-F-PSEA-06' })
+    expect(f06).toMatchObject({ responsable: 'coordinador', destino: '/dashboard/rondas/r1/sgc/f-psea-06' })
     expect(f06?.motivo).toMatch(/plan/i)
     expect(avance.criticos.map((i) => i.codigo)).toEqual(expect.arrayContaining(['F-PSEA-19', 'F-PSEA-20', 'F-PSEA-21']))
     expect(avance.items.find((i) => i.codigo === 'F-PSEA-19')?.destino).toBe('/dashboard/rondas/r1/sgc/f-psea-19')
@@ -177,28 +176,50 @@ describe('calcularAvanceExpediente', () => {
   })
 
   it('F-PSEA-05 y EVID-CIERRE requieren la marca del coordinador; EVID-COM se cumple con el ingreso', () => {
-    const nativos = { ...NATIVOS_VACIOS, participantesReclamados: 2, bloqueantesCierre: 0 }
-    const sinMarca = calcularAvanceExpediente('r1', recursosPendientes(), nativos)
-    const item = (avance: typeof sinMarca, codigo: string) => avance.items.find((i) => i.codigo === codigo)!
+    const nativos = {
+      ...NATIVOS_VACIOS, participantesReclamados: 2, planFinalizado: true, revisionFinalizada: true,
+      informePublicado: true, automaticos: AUTOMATICOS_OK,
+    }
+    const manuales = Object.fromEntries(SGC_DOCUMENTOS_ORDEN_LOGICO
+      .filter(({ codigo }) => !['F-PSEA-03', 'F-PSEA-04', 'F-PSEA-05', 'F-PSEA-06', 'F-PSEA-13', 'EVID-CIERRE', 'EVID-COM', 'EVID-ENVIO'].includes(codigo))
+      .map(({ codigo }) => [codigo, { estado: 'diligenciado' }]))
+    const item = (avance: ReturnType<typeof calcularAvanceExpediente>, codigo: string) => avance.items.find((i) => i.codigo === codigo)!
+    const sinMarca = calcularAvanceExpediente('r1', recursosPendientes(manuales), nativos)
     expect(item(sinMarca, 'F-PSEA-05').estado).toBe('pendiente')
-    expect(item(sinMarca, 'EVID-CIERRE').motivo).toMatch(/aprobacion/)
+    expect(item(sinMarca, 'EVID-CIERRE')).toMatchObject({ subestado: 'bloqueado' })
     expect(item(sinMarca, 'EVID-COM').estado).toBe('completo')
-    const conMarca = calcularAvanceExpediente(
-      'r1',
-      recursosPendientes({ 'F-PSEA-05': { aprobadoAt: 1 }, 'EVID-CIERRE': { aprobadoAt: 1 } }),
-      nativos
-    )
-    expect(item(conMarca, 'F-PSEA-05').estado).toBe('completo')
+    const revisados = { ...manuales, 'F-PSEA-05': { aprobadoAt: 1 } }
+    const sinAprobar = calcularAvanceExpediente('r1', recursosPendientes(revisados), nativos)
+    expect(item(sinAprobar, 'F-PSEA-05').estado).toBe('completo')
+    expect(item(sinAprobar, 'EVID-CIERRE').motivo).toMatch(/falta la aprobación/i)
+    const conMarca = calcularAvanceExpediente('r1', recursosPendientes({ ...revisados, 'EVID-CIERRE': { aprobadoAt: 1 } }), nativos)
     expect(item(conMarca, 'EVID-CIERRE').estado).toBe('completo')
+  })
+
+  it.each([
+    [{ estado: 'no_aplica' }, 'pendiente', 'justificar'],
+    [{ estado: 'no_aplica', notas: 'Motivo documentado.' }, 'no_aplica', 'Motivo'],
+    [{ estado: 'retirado' }, 'pendiente', 'retirado'],
+    [{ estado: 'reemplazado', webUrl: 'https://drive.google.com/ejemplo' }, 'pendiente', 'reemplazo'],
+    [{ estado: 'reemplazado', notas: 'Motivo sin enlace.' }, 'pendiente', 'enlace'],
+    [{ estado: 'reemplazado', webUrl: 'https://drive.google.com/ejemplo', notas: 'Motivo.' }, 'completo', 'reemplazado'],
+    [{ estado: 'diligenciado', webUrl: null }, 'pendiente', 'enlace editable'],
+  ] as const)('aplica la regla documental a un recurso manual %j', (recurso, estado, motivo) => {
+    const avance = calcularAvanceExpediente('r1', recursosPendientes({ 'F-PSEA-01': recurso }), NATIVOS_VACIOS)
+    const item = avance.items.find((i) => i.codigo === 'F-PSEA-01')
+    expect(item?.estado).toBe(estado)
+    expect(item?.motivo).toContain(motivo)
+    expect(item?.nivel).toBe(estado === 'pendiente' ? 'bloqueante' : null)
+    expect(item?.cuentaEnAvance).toBe(estado !== 'no_aplica')
   })
 
   it('EVID-ENVIO se cumple al publicar el informe; un automatico de B2 se respeta', () => {
     const avance = calcularAvanceExpediente('r1', recursosPendientes(), {
       ...NATIVOS_VACIOS,
       informePublicado: true,
-      automaticos: { 'F-PSEA-09': true },
+      automaticos: { 'F-PSEA-04': { cumplido: false, motivo: 'Las fichas enviadas no declaran equipos.' } },
     })
     expect(avance.items.find((i) => i.codigo === 'EVID-ENVIO')?.estado).toBe('completo')
-    expect(avance.items.find((i) => i.codigo === 'F-PSEA-09')?.estado).toBe('completo')
+    expect(avance.items.find((i) => i.codigo === 'F-PSEA-04')).toMatchObject({ estado: 'pendiente', motivo: 'Las fichas enviadas no declaran equipos.' })
   })
 })

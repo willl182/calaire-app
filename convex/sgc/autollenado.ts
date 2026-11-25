@@ -235,7 +235,7 @@ export function calcularEstadoAutomatico(codigo: string, datos: DatosAutollenado
         motivo: fichasCompletas
           ? 'Fichas enviadas por todos los cupos reclamados.'
           : datos.participantesReclamados === 0
-            ? 'Ningun cupo reclamado todavia.'
+            ? 'Ningún cupo reclamado todavía.'
             : `Fichas enviadas ${datos.fichasEnviadasReclamados}/${datos.participantesReclamados} cupos reclamados.`,
       }
     case 'F-PSEA-04': {
@@ -244,7 +244,7 @@ export function calcularEstadoAutomatico(codigo: string, datos: DatosAutollenado
         ...base,
         cumplido,
         motivo: cumplido
-          ? `Exportacion lista: ${datos.equiposExportados} equipo(s) desde F-PSEA-03.`
+          ? `Exportación lista: ${datos.equiposExportados} equipo(s) desde F-PSEA-03.`
           : !fichasCompletas
             ? 'Se genera al completar F-PSEA-03.'
             : 'Las fichas enviadas no declaran equipos.',
@@ -260,7 +260,7 @@ export function calcularEstadoAutomatico(codigo: string, datos: DatosAutollenado
         ...base,
         requiereRevision: true,
         cumplido: faltan.length === 0,
-        motivo: faltan.length === 0 ? 'Datos listos: falta la marca "revisado" del coordinador.' : `Faltan datos: ${faltan.join(', ')}.`,
+        motivo: faltan.length === 0 ? 'Datos listos. Falta la marca "revisado" del coordinador.' : `Faltan datos: ${faltan.join(', ')}.`,
       }
     }
     default:
@@ -291,21 +291,18 @@ export async function collectDatosAutollenado(ctx: Ctx, rondaId: Id<'rondas'>): 
     equiposExportados: enviadas.reduce((n, item) => n + item.analizadores.length + item.instrumentos.length, 0),
     contaminantes: contaminantes.length,
     hitoInicioConFecha: hitos.some(
-      (hito) => hito.codigo === 'INICIO_RONDA' && hito.estado !== 'cancelado' && Boolean(hito.fechaObjetivo?.trim())
+      (hito) => hito.codigo === 'INICIO_RONDA' && !['cancelado', 'no_aplica'].includes(hito.estado) && Boolean(hito.fechaObjetivo?.trim())
     ),
   }
 }
 
-/**
- * Punto de entrada para `EstadosNativosExpediente.automaticos` de B1. F-PSEA-05 NO se incluye:
- * B1 exige siempre la marca "revisado" y su estado automatico es solo "datos listos".
- */
-export async function collectAutomaticos(ctx: Ctx, rondaId: Id<'rondas'>): Promise<Partial<Record<string, boolean>>> {
+/** Evaluación de datos nativos para el avance, incluido el requisito previo a revisar F-PSEA-05. */
+export async function collectAutomaticos(ctx: Ctx, rondaId: Id<'rondas'>) {
   const datos = await collectDatosAutollenado(ctx, rondaId)
-  return {
-    'F-PSEA-03': calcularEstadoAutomatico('F-PSEA-03', datos).cumplido,
-    'F-PSEA-04': calcularEstadoAutomatico('F-PSEA-04', datos).cumplido,
-  }
+  return Object.fromEntries(CODIGOS_AUTOMATICOS.map((codigo) => {
+    const { cumplido, motivo } = calcularEstadoAutomatico(codigo, datos)
+    return [codigo, { cumplido, motivo }] as const
+  }))
 }
 
 /** `estadoAutomatico(rondaId, codigo)` para avance / siguiente paso / UI. */

@@ -18,7 +18,7 @@ export function SiguientePasoBar({ pasosPrevios, siguiente }: Props) {
   let destino: string | null = null
   let responsable: PasoPrevio['responsable'] | null = null
   if (siguiente.tipo === 'previo') {
-    titulo = siguiente.paso.nombre
+    titulo = etiquetaVisible(siguiente.paso.nombre)
     motivo = siguiente.paso.motivo
     destino = siguiente.paso.destino
     responsable = siguiente.paso.responsable
@@ -38,7 +38,7 @@ export function SiguientePasoBar({ pasosPrevios, siguiente }: Props) {
         <p id="siguiente-paso-title" className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--pt-primary)]">Siguiente paso</p>
         <p className="mt-1 text-base font-semibold text-[var(--foreground)]">{titulo}</p>
         <p className="text-sm text-[var(--foreground-muted)]">
-          {motivo}
+          {etiquetaVisible(motivo)}
           {responsable && <> · Responsable: <strong>{RESPONSABLE_LABELS[responsable]}</strong></>}
         </p>
         {siguiente.tipo === 'previo' && (

@@ -6,6 +6,10 @@ describe('nombrarUsuarios', () => {
     const nombres = { user_01ABCDEFGHIJ: 'Ana Pérez' }
     expect(nombrarUsuarios('Revisado por user_01ABCDEFGHIJ.', nombres)).toBe('Revisado por Ana Pérez.')
     expect(nombrarUsuarios('user_01ZZZZZZZZZZ', nombres)).toBe('un usuario')
+    expect(nombrarUsuarios(
+      'Actualizado por https://api.workos.com/user_management/client_01KABC|user_01ABCDEFGHIJ.',
+      nombres,
+    )).toBe('Actualizado por Ana Pérez.')
     expect(nombrarUsuarios('coordinador', nombres)).toBe('coordinador')
   })
 })

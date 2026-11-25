@@ -51,6 +51,7 @@ export type SgcDriveRecurso = {
   evidenciaSerieId?: string | null
   critico?: boolean
   bloqueaCierre?: boolean
+  aprobadoAt?: number | null
   usadoEnRonda?: boolean
   publicaParticipante?: boolean
   driveFileId?: string | null

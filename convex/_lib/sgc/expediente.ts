@@ -188,24 +188,19 @@ export type RecursoAvanceInput = {
   tipo?: string
   estado: string
   notas?: string | null
+  webUrl?: string | null
   aplica?: boolean | null
   aprobadoAt?: number | null
-  aprobadoPor?: string | null
 }
 
 export type EstadosNativosExpediente = {
   planFinalizado: boolean
   revisionFinalizada: boolean
-  participantesEsperados: number
   participantesReclamados: number
-  fichasEnviadas: number
   actaInicioEstado: 'borrador' | 'docx_generado' | 'pdf_firmado_cargado' | 'publicado' | null
   relacionInstrumentosEstado: 'borrador' | 'pendiente_validacion' | 'validado' | 'requiere_ajustes' | null
   informePublicado: boolean
-  /** Bloqueantes del checklist de cierre ajenos a EVID-CIERRE (se arma automaticamente). */
-  bloqueantesCierre: number
-  /** Gancho para `estadoAutomatico(rondaId, codigo)` de B2: true = cumplido automatico. */
-  automaticos?: Partial<Record<string, boolean>>
+  automaticos?: Partial<Record<string, { cumplido: boolean; motivo: string }>>
 }
 
 export type SgcAvanceItem = {
@@ -239,10 +234,41 @@ export type SgcAvanceExpediente = {
   advertencias: SgcAvanceItem[]
 }
 
+export type PendienteCierre = {
+  clave: string
+  codigo: string | null
+  motivo: string
+  responsable: SgcResponsable
+  destino: string
+}
+
+const DOCUMENTOS_NATIVOS = new Set([
+  'F-PSEA-03', 'F-PSEA-04', 'F-PSEA-05', 'F-PSEA-06', 'F-PSEA-13', 'F-PSEA-19', 'F-PSEA-21',
+  'EVID-COM', 'EVID-ENVIO', 'EVID-CIERRE',
+])
+
+export function tieneEvaluacionNativa(codigo: string) {
+  return DOCUMENTOS_NATIVOS.has(norm(codigo))
+}
+
+/** Un pendiente operativo queda visible cuando el documento asociado ya está completo. */
+export function combinarPendientesCierre(items: readonly SgcAvanceItem[], checklist: readonly PendienteCierre[]) {
+  const documentales = items
+    .filter((item) => item.nivel === 'bloqueante' && item.codigo !== 'EVID-CIERRE')
+    .map(({ codigo, motivo, responsable, destino }) => ({ clave: codigo, codigo, motivo, responsable, destino }))
+  const codigos = new Set(documentales.map(({ codigo }) => codigo))
+  return [...documentales, ...checklist.filter(({ codigo }) => codigo === null || !codigos.has(codigo))]
+}
+
 const DESTINOS_ESPECIFICOS: Record<string, string> = {
   'F-PSEA-03': '/participantes',
+  'F-PSEA-04': '/participantes',
+  'F-PSEA-05A': '/participantes',
+  'F-PSEA-06': '/sgc/f-psea-06',
+  'F-PSEA-13': '/sgc/f-psea-13',
   'F-PSEA-19': '/sgc/f-psea-19',
   'F-PSEA-21': '/sgc/f-psea-21',
+  'EVID-ENVIO': '/resultados',
 }
 
 export function destinoDocumento(rondaId: string, codigo: string) {
@@ -251,17 +277,15 @@ export function destinoDocumento(rondaId: string, codigo: string) {
   return especifico ? `${base}${especifico}` : `${base}/sgc#doc-${norm(codigo)}`
 }
 
-type Evaluacion = { estado: Exclude<SgcAvanceEstado, 'no_aplica'>; subestado?: string | null; motivo: string }
+type Evaluacion = { estado: SgcAvanceEstado; subestado?: string | null; motivo: string }
 
 function evaluarDocumento(
   codigo: string,
-  responsable: SgcResponsable,
   recurso: RecursoAvanceInput | undefined,
-  nativos: EstadosNativosExpediente
+  nativos: EstadosNativosExpediente,
+  bloqueantesCierre: number
 ): Evaluacion {
-  const diligenciado = recurso?.estado === 'diligenciado'
   const automatico = nativos.automaticos?.[codigo]
-  const todosParticipantes = (n: number) => nativos.participantesEsperados > 0 && n >= nativos.participantesEsperados
 
   switch (codigo) {
     case 'F-PSEA-06':
@@ -269,26 +293,22 @@ function evaluarDocumento(
         ? { estado: 'completo', motivo: 'Plan de ronda finalizado.' }
         : { estado: 'pendiente', motivo: 'Finalice el plan de ronda (F-PSEA-06).' }
     case 'F-PSEA-03':
-      return todosParticipantes(nativos.fichasEnviadas) || automatico
-        ? { estado: 'completo', motivo: 'Fichas de todos los participantes enviadas.' }
-        : { estado: 'pendiente', motivo: `Fichas enviadas ${nativos.fichasEnviadas}/${nativos.participantesEsperados}.` }
-    case 'F-PSEA-04': {
-      // Exportado automaticamente de F-PSEA-03: se cumple cuando F-PSEA-03 esta completo.
-      const f03 = todosParticipantes(nativos.fichasEnviadas)
-      return (automatico ?? f03)
-        ? { estado: 'completo', motivo: 'Exportado automaticamente desde F-PSEA-03.' }
-        : { estado: 'pendiente', motivo: 'Se genera al completar F-PSEA-03.' }
-    }
-    case 'F-PSEA-05': {
-      // Automatico con datos nativos + marca "revisado" del coordinador (decision 5).
-      if (!recurso?.aprobadoAt) return { estado: 'pendiente', motivo: 'Falta la marca "revisado" del coordinador.' }
-      return { estado: 'completo', motivo: `Revisado por ${recurso.aprobadoPor ?? 'coordinador'}.` }
-    }
+    case 'F-PSEA-04':
+      return {
+        estado: automatico?.cumplido ? 'completo' : 'pendiente',
+        motivo: automatico?.motivo ?? 'Faltan datos de las fichas de los cupos reclamados.',
+      }
+    case 'F-PSEA-05':
+      if (!automatico?.cumplido) {
+        return { estado: 'pendiente', subestado: 'faltan_datos', motivo: automatico?.motivo ?? 'Faltan datos de la ronda.' }
+      }
+      return recurso?.aprobadoAt
+        ? { estado: 'completo', motivo: 'Ficha básica de ronda revisada.' }
+        : { estado: 'pendiente', motivo: automatico.motivo }
     case 'EVID-COM':
-      // Sin acuse separado: se da por hecho al ingresar el participante a la app (decision 8).
-      return todosParticipantes(nativos.participantesReclamados) || automatico
-        ? { estado: 'completo', motivo: 'Todos los participantes ingresaron a la app.' }
-        : { estado: 'pendiente', motivo: `Participantes que ingresaron ${nativos.participantesReclamados}/${nativos.participantesEsperados}.` }
+      return nativos.participantesReclamados > 0
+        ? { estado: 'completo', motivo: 'Todos los cupos reclamados registran ingreso a la app.' }
+        : { estado: 'pendiente', motivo: 'Ningún cupo reclamado todavía.' }
     case 'F-PSEA-19': {
       // Solo "subida" (PDF firmado) cuenta; publicar no cuenta (decision 10).
       const acta = nativos.actaInicioEstado
@@ -301,34 +321,43 @@ function evaluarDocumento(
       return { estado: 'pendiente', subestado: null, motivo: 'Inicialice el acta de inicio de ronda.' }
     }
     case 'F-PSEA-21':
-      if (nativos.relacionInstrumentosEstado === 'validado') return { estado: 'completo', motivo: 'Relacion de instrumentos validada.' }
+      if (nativos.relacionInstrumentosEstado === 'validado') return { estado: 'completo', motivo: 'Relación de instrumentos validada.' }
       return nativos.relacionInstrumentosEstado
-        ? { estado: 'en_proceso', subestado: nativos.relacionInstrumentosEstado, motivo: 'Relacion de instrumentos sin validar.' }
-        : { estado: 'pendiente', motivo: 'Registre la relacion de instrumentos Calaire.' }
+        ? { estado: 'en_proceso', subestado: nativos.relacionInstrumentosEstado, motivo: 'Relación de instrumentos sin validar.' }
+        : { estado: 'pendiente', motivo: 'Registre la relación de instrumentos Calaire.' }
     case 'F-PSEA-13':
       return nativos.revisionFinalizada
-        ? { estado: 'completo', motivo: 'Revision final del informe finalizada.' }
-        : { estado: 'pendiente', motivo: 'Finalice la revision del informe (F-PSEA-13).' }
+        ? { estado: 'completo', motivo: 'Revisión final del informe finalizada.' }
+        : { estado: 'pendiente', motivo: 'Finalice la revisión del informe (F-PSEA-13).' }
     case 'EVID-ENVIO':
       // Publicar el informe en el portal cuenta como evidencia (decision 15).
-      return nativos.informePublicado || automatico
+      return nativos.informePublicado
         ? { estado: 'completo', motivo: 'Informe publicado en el portal.' }
         : { estado: 'pendiente', motivo: 'Se cumple al publicar el informe en el portal.' }
     case 'EVID-CIERRE': {
       // Checklist automatico + aprobacion explicita del coordinador (decision 17).
-      if (nativos.bloqueantesCierre > 0) {
-        return { estado: 'pendiente', motivo: `El checklist de cierre tiene ${nativos.bloqueantesCierre} bloqueante(s).` }
+      if (bloqueantesCierre > 0) {
+        return { estado: 'pendiente', subestado: 'bloqueado', motivo: `El checklist de cierre tiene ${bloqueantesCierre} bloqueante(s).` }
       }
-      if (!recurso?.aprobadoAt) return { estado: 'pendiente', motivo: 'Checklist completo: falta la aprobacion del coordinador.' }
-      return { estado: 'completo', motivo: `Cierre aprobado por ${recurso.aprobadoPor ?? 'coordinador'}.` }
+      if (!recurso?.aprobadoAt) return { estado: 'pendiente', motivo: 'Checklist completo. Falta la aprobación del coordinador.' }
+      return { estado: 'completo', motivo: 'Cierre aprobado por el coordinador.' }
     }
     default:
-      if (responsable === 'automatico' && automatico) return { estado: 'completo', motivo: 'Cumplido automaticamente.' }
-      if (diligenciado) return { estado: 'completo', motivo: 'Documento diligenciado.' }
-      if (!recurso) return { estado: 'pendiente', motivo: 'Recurso faltante: actualice el expediente.' }
-      return recurso.estado === 'creado'
-        ? { estado: 'en_proceso', motivo: 'Documento creado, pendiente de diligenciar.' }
-        : { estado: 'pendiente', motivo: 'Documento pendiente.' }
+      if (!recurso) return { estado: 'pendiente', motivo: 'Recurso faltante. Actualice el expediente.' }
+      if (recurso.estado === 'retirado') return { estado: 'pendiente', motivo: 'Recurso retirado.' }
+      if (recurso.estado === 'no_aplica') {
+        return recurso.notas?.trim()
+          ? { estado: 'no_aplica', motivo: recurso.notas.trim() }
+          : { estado: 'pendiente', motivo: 'Falta justificar por qué el documento no aplica.' }
+      }
+      if (recurso.estado === 'reemplazado') {
+        return recurso.webUrl?.trim() && recurso.notas?.trim()
+          ? { estado: 'completo', motivo: 'Documento reemplazado con enlace vigente y motivo.' }
+          : { estado: 'pendiente', motivo: 'Falta el enlace vigente o el motivo del reemplazo.' }
+      }
+      if (!recurso.webUrl?.trim()) return { estado: 'pendiente', motivo: 'Falta el enlace editable.' }
+      if (recurso.estado === 'diligenciado') return { estado: 'completo', motivo: 'Documento diligenciado.' }
+      return { estado: 'en_proceso', motivo: 'Enlace disponible. Falta marcar el documento como diligenciado.' }
   }
 }
 
@@ -340,12 +369,13 @@ function evaluarDocumento(
 export function calcularAvanceExpediente(
   rondaId: string,
   recursos: readonly RecursoAvanceInput[],
-  nativos: EstadosNativosExpediente
+  nativos: EstadosNativosExpediente,
+  checklist: readonly PendienteCierre[] = []
 ): SgcAvanceExpediente {
   const porCodigo = new Map(
     recursos.filter((recurso) => recurso.tipo !== 'carpeta').map((recurso) => [norm(recurso.codigo), recurso])
   )
-  const items: SgcAvanceItem[] = SGC_DOCUMENTOS_ORDEN_LOGICO.map((documento) => {
+  const evaluarItem = (documento: (typeof SGC_DOCUMENTOS_ORDEN_LOGICO)[number], bloqueantesCierre = 0): SgcAvanceItem => {
     const codigo = norm(documento.codigo)
     const recurso = porCodigo.get(codigo)
     const siAplica = documento.obligatoriedad === 'si_aplica'
@@ -363,7 +393,7 @@ export function calcularAvanceExpediente(
       aplica,
       destino: destinoDocumento(rondaId, codigo),
     }
-    if (!aplica || recurso?.estado === 'no_aplica') {
+    if (!aplica || (siAplica && recurso?.estado === 'no_aplica')) {
       return {
         ...base,
         aplica: false,
@@ -371,23 +401,29 @@ export function calcularAvanceExpediente(
         estado: 'no_aplica' as const,
         subestado: null,
         nivel: null,
-        motivo: siAplica ? 'Si aplica: no activado.' : `No aplica: ${recurso?.notas?.trim() || 'sin justificacion'}`,
+        motivo: 'Documento opcional no aplicable.',
       }
     }
-    const evaluacion = evaluarDocumento(codigo, documento.responsable, recurso, nativos)
+    const evaluacion = evaluarDocumento(codigo, recurso, nativos, bloqueantesCierre)
     let nivel: SgcNivelPendiente | null = null
-    if (evaluacion.estado !== 'completo') {
+    if (evaluacion.estado !== 'completo' && evaluacion.estado !== 'no_aplica') {
       nivel = documento.bloqueaCierre ? 'bloqueante' : documento.critico || siAplica ? 'critico' : 'advertencia'
     }
     return {
       ...base,
-      cuentaEnAvance: true,
+      aplica: evaluacion.estado !== 'no_aplica',
+      cuentaEnAvance: evaluacion.estado !== 'no_aplica',
       estado: evaluacion.estado,
       subestado: evaluacion.subestado ?? null,
       nivel,
       motivo: evaluacion.motivo,
     }
-  })
+  }
+  const items = SGC_DOCUMENTOS_ORDEN_LOGICO
+    .filter(({ codigo }) => codigo !== 'EVID-CIERRE')
+    .map((documento) => evaluarItem(documento))
+  const cierre = getSgcRondaDocumento('EVID-CIERRE')
+  if (cierre) items.push(evaluarItem(cierre, combinarPendientesCierre(items, checklist).length))
 
   const cuentan = items.filter((item) => item.cuentaEnAvance)
   const completos = cuentan.filter((item) => item.estado === 'completo').length
@@ -427,7 +463,6 @@ export type PasosPreviosInput = {
   participantesSinCodigo: number
   hitoInicioConFecha: boolean
   expedienteInicializado: boolean
-  invitacionesEnviadas: number
 }
 
 export type SiguientePaso =
@@ -496,12 +531,12 @@ export function calcularPasosPrevios(rondaId: string, input: PasosPreviosInput):
     },
     {
       key: 'invitaciones',
-      nombre: 'Invitaciones a participantes',
-      completo: input.participantes > 0 && input.invitacionesEnviadas >= input.participantes,
+      nombre: 'Cupos registrados',
+      completo: input.participantes > 0,
       motivo:
         input.participantes === 0
           ? 'No hay cupos registrados.'
-          : `Invitaciones enviadas ${input.invitacionesEnviadas}/${input.participantes}.`,
+          : `Total de cupos registrados: ${input.participantes}.`,
       destino: `${base}/participantes`,
       responsable: 'coordinador',
     },

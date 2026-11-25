@@ -4,24 +4,19 @@ import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { getSgcRondaDocumento } from '../_lib/sgc/catalog'
 import {
-  calcularAvanceExpediente,
   calcularEstadoDriveRonda,
   calcularPasosPrevios,
   calcularSiguientePaso,
   compararExpedienteConCatalogo,
   DRIVE_ROOT_CODIGO,
-  type EstadosNativosExpediente,
+  type SgcAvanceExpediente,
 } from '../_lib/sgc/expediente'
-import { informePublicadoDisponible } from '../_lib/archivoRef'
 import { detectarCodigosProvisionales } from '../_lib/sgc/checklist'
 import { getNivelesPTDescuadres } from '../rondas/ptLevels'
-import { collectAutomaticos } from './autollenado'
-import { evaluarTransicionesDocumentales } from './cierre'
+import { estadoAutomatico } from './autollenado'
+import { collectAvanceConCierre, collectAvanceDocumental, describirPendientesCierre, evaluarTransicionesDocumentales } from './cierre'
 import { inicializarDriveRondaConfig } from './drive'
 import {
-  collectChecklistFaltantes,
-  collectCoverage,
-  collectDriveCierreCalidad,
   normalizeCodigoDocumento,
   requireSgcManage,
   requireSgcViewer,
@@ -34,44 +29,6 @@ const rondaArgs = { rondaId: v.id('rondas') }
 
 /** Codigos que admiten la marca explicita del coordinador (decisiones 5 y 17). */
 export const CODIGOS_CON_APROBACION = ['F-PSEA-05', 'EVID-CIERRE'] as const
-
-export async function collectEstadosNativosExpediente(
-  ctx: QueryCtx | MutationCtx,
-  rondaId: Id<'rondas'>
-): Promise<EstadosNativosExpediente> {
-  const [coverage, driveCierre, acta, relaciones, evaluacion, automaticos] = await Promise.all([
-    collectCoverage(ctx, rondaId),
-    collectDriveCierreCalidad(ctx, rondaId),
-    ctx.db.query('sgcActasInicio').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first(),
-    ctx.db.query('sgcInstrumentosRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect(),
-    ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first(),
-    collectAutomaticos(ctx, rondaId),
-  ])
-  const relacion = relaciones.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
-  const bloqueantesDrive = driveCierre.bloqueantes.filter((mensaje) => !mensaje.startsWith('EVID-CIERRE'))
-  return {
-    planFinalizado: coverage.planFinalizado,
-    revisionFinalizada: coverage.revisionFinalizada,
-    participantesEsperados: coverage.participantesEsperados,
-    participantesReclamados: coverage.participantesReclamados,
-    fichasEnviadas: coverage.fichasEnviadas,
-    actaInicioEstado: acta?.estado ?? null,
-    relacionInstrumentosEstado: relacion?.estado ?? null,
-    // Desde la Ola F el informe nuevo vive en Drive (`informeArchivoId`); el heredado en Storage.
-    informePublicado: informePublicadoDisponible(evaluacion),
-    bloqueantesCierre: collectChecklistFaltantes(coverage).length + bloqueantesDrive.length,
-    // B2: cumplidos automaticos (F-PSEA-03, F-PSEA-04).
-    automaticos,
-  }
-}
-
-async function getAvance(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>) {
-  const [recursos, nativos] = await Promise.all([
-    ctx.db.query('sgcDriveRecursos').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect(),
-    collectEstadosNativosExpediente(ctx, rondaId),
-  ])
-  return calcularAvanceExpediente(String(rondaId), recursos, nativos)
-}
 
 /**
  * B1.5: estado real de Drive de la ronda (carpeta creada = `driveFolderId` en la raiz). Si la
@@ -92,7 +49,9 @@ export const getAvanceExpedienteConfig = {
   args: rondaArgs,
   handler: async (ctx, { rondaId }) => {
     await requireSgcViewer(ctx)
-    return getAvance(ctx, rondaId)
+    const avance = await collectAvanceConCierre(ctx, rondaId)
+    const siguientePaso = await getSiguientePaso(ctx, rondaId, avance)
+    return { ...avance, siguientePaso }
   },
 } satisfies SgcQueryConfig<typeof rondaArgs>
 
@@ -104,39 +63,41 @@ export const getSiguientePasoConfig = {
   args: rondaArgs,
   handler: async (ctx, { rondaId }) => {
     await requireSgcViewer(ctx)
-    const ronda = await ctx.db.get(rondaId)
-    if (!ronda) return null
-    const [contaminantes, descuadresPT, participantes, hitos, recursos, nativos] = await Promise.all([
-      ctx.db.query('rondaContaminantes').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).collect(),
-      getNivelesPTDescuadres(ctx, rondaId),
-      ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).collect(),
-      ctx.db.query('sgcHitosRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect(),
-      ctx.db.query('sgcDriveRecursos').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect(),
-      collectEstadosNativosExpediente(ctx, rondaId),
-    ])
-    const pasosPrevios = calcularPasosPrevios(String(rondaId), {
-      contaminantes: contaminantes.length,
-      descuadresPT,
-      participantes: participantes.length,
-      participantesSinCodigoReplica: participantes.filter((p) => p.replicateCode == null).length,
-      participantesSinCodigo: participantes.filter(
-        (p) => !p.participantCode?.trim() || detectarCodigosProvisionales([p.participantCode]).length > 0
-      ).length,
-      hitoInicioConFecha: hitos.some(
-        (hito) => hito.codigo === 'INICIO_RONDA' && hito.estado !== 'cancelado' && Boolean(hito.fechaObjetivo?.trim())
-      ),
-      expedienteInicializado: recursos.some((recurso) => recurso.codigo === DRIVE_ROOT_CODIGO),
-      // Cada cupo registrado en rondaParticipantes nace con `invitadoAt` (invitacion emitida).
-      invitacionesEnviadas: participantes.filter((p) => p.invitadoAt > 0).length,
-    })
-    const avance = calcularAvanceExpediente(String(rondaId), recursos, nativos)
-    return {
-      pasosPrevios,
-      siguiente: calcularSiguientePaso(pasosPrevios, avance),
-      avance: { completos: avance.completos, total: avance.total, porcentaje: avance.porcentaje },
-    }
+    const { avance } = await collectAvanceDocumental(ctx, rondaId)
+    return getSiguientePaso(ctx, rondaId, avance)
   },
 } satisfies SgcQueryConfig<typeof rondaArgs>
+
+async function getSiguientePaso(ctx: QueryCtx, rondaId: Id<'rondas'>, avance: SgcAvanceExpediente) {
+  const ronda = await ctx.db.get(rondaId)
+  if (!ronda) return null
+  const [contaminantes, descuadresPT, participantes, hitos, root] = await Promise.all([
+    ctx.db.query('rondaContaminantes').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).collect(),
+    getNivelesPTDescuadres(ctx, rondaId),
+    ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).collect(),
+    ctx.db.query('sgcHitosRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect(),
+    ctx.db.query('sgcDriveRecursos').withIndex('by_rondaId_and_codigo', (q) => q.eq('rondaId', rondaId).eq('codigo', DRIVE_ROOT_CODIGO)).first(),
+  ])
+  const pasosPrevios = calcularPasosPrevios(String(rondaId), {
+    contaminantes: contaminantes.length,
+    descuadresPT,
+    // RondaParticipantes registra cupos. No registra el envío efectivo de invitaciones.
+    participantes: participantes.length,
+    participantesSinCodigoReplica: participantes.filter((p) => p.replicateCode == null).length,
+    participantesSinCodigo: participantes.filter(
+      (p) => !p.participantCode?.trim() || detectarCodigosProvisionales([p.participantCode]).length > 0
+    ).length,
+    hitoInicioConFecha: hitos.some(
+      (hito) => hito.codigo === 'INICIO_RONDA' && !['cancelado', 'no_aplica'].includes(hito.estado) && Boolean(hito.fechaObjetivo?.trim())
+    ),
+    expedienteInicializado: Boolean(root),
+  })
+  return {
+    pasosPrevios,
+    siguiente: calcularSiguientePaso(pasosPrevios, avance),
+    avance: { completos: avance.completos, total: avance.total, porcentaje: avance.porcentaje },
+  }
+}
 
 async function findDocumentoExpediente(ctx: MutationCtx, rondaId: Id<'rondas'>, codigo: string) {
   const recurso = await ctx.db
@@ -192,11 +153,15 @@ export const aprobarDocumentoExpedienteConfig = {
       throw new Error('Este documento no requiere aprobacion explicita.')
     }
     const recurso = await findDocumentoExpediente(ctx, rondaId, normalizado)
+    if (aprobado && normalizado === 'F-PSEA-05') {
+      const { cumplido, motivo } = await estadoAutomatico(ctx, rondaId, normalizado)
+      if (!cumplido) throw new Error(motivo)
+    }
     if (aprobado && normalizado === 'EVID-CIERRE') {
       // Misma regla que la transición a cerrada, sin contar la propia aprobación.
       const { paraAprobar } = await evaluarTransicionesDocumentales(ctx, rondaId)
       if (paraAprobar.length > 0) {
-        throw new Error(`No se puede aprobar el cierre: el checklist tiene ${paraAprobar.length} bloqueante(s): ${paraAprobar.join(', ')}.`)
+        throw new Error(`No se puede aprobar el cierre: el checklist tiene ${paraAprobar.length} bloqueante(s): ${describirPendientesCierre(paraAprobar)}`)
       }
     }
     const now = Date.now()

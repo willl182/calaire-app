@@ -9,6 +9,7 @@ import { FolderCard } from '@/components/ui/drive/FolderCard'
 import type { FileTone } from '@/components/ui/drive/DriveIcons'
 import { estadoBadgeTone } from '@/components/ui/drive/estadoTone'
 import type { EstadoDriveRonda, SgcAvanceItem, SgcDriveRecurso, SgcDriveTree, SgcPanel } from '@/server/sgc'
+import { SGC_RONDA_ETAPAS } from '@/server/sgc/catalog'
 import F20Control from './F20Control'
 import { nombrarUsuarios, notaVisible } from './notas'
 import { SgcRegistroDiligenciable } from './SgcRegistroDiligenciable'
@@ -74,13 +75,17 @@ function fmtDate(ms?: number | null) {
   return new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms))
 }
 
+const ORDEN_CARPETAS = new Map(SGC_RONDA_ETAPAS.map((etapa, orden) => [etapa.key.toUpperCase(), orden]))
+
 function childrenOf(recursos: SgcDriveRecurso[], parentId: string | null) {
   return recursos
     .filter((recurso) => (recurso.parentId ?? null) === parentId)
     .sort((a, b) => {
       if (a.tipo === 'carpeta' && b.tipo !== 'carpeta') return -1
       if (a.tipo !== 'carpeta' && b.tipo === 'carpeta') return 1
-      return a.codigo.localeCompare(b.codigo)
+      const ordenA = a.tipo === 'carpeta' ? ORDEN_CARPETAS.get(a.codigo.toUpperCase()) : a.politica?.orden
+      const ordenB = b.tipo === 'carpeta' ? ORDEN_CARPETAS.get(b.codigo.toUpperCase()) : b.politica?.orden
+      return (ordenA ?? Number.MAX_SAFE_INTEGER) - (ordenB ?? Number.MAX_SAFE_INTEGER) || a.codigo.localeCompare(b.codigo)
     })
 }
 
@@ -377,7 +382,7 @@ export function DriveDocumentalSgc({ drive, panel, avanceItems, estadoDrive, nom
             <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-[var(--foreground)]">Administrar carpeta raíz</summary>
             <div className="border-t border-[var(--border)] p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-[var(--foreground-muted)]">{root.driveFolderId ?? 'Sin folderId registrado'}</div>
+                <div className="text-xs text-[var(--foreground-muted)]">{root.driveFolderId ?? 'Carpeta aún sin vincular a Google Drive'}</div>
                 <LinkActions recurso={root} />
               </div>
               <RecursoForms recurso={root} rondaId={rondaId} />

@@ -88,7 +88,7 @@ export const transitionRondaToDocumentacionPendienteConfig = {
       rondaId,
       actor,
       evento: 'sgc.ronda.documentacion_pendiente',
-      detalle: `driveAdvertencias=${evaluacion?.driveAdvertencias ?? 0}; pendientesCriticos=${evaluacion?.drivePendientesCriticos ?? 0}`,
+      detalle: `advertencias=${evaluacion?.advertencias ?? 0}; pendientesCriticos=${evaluacion?.pendientesCriticos ?? 0}`,
     })
   },
 } satisfies SgcMutationConfig<typeof transitionRondaToDocumentacionPendienteArgs>
@@ -109,7 +109,7 @@ export const transitionRondaToCerradaConfig = {
       rondaId,
       actor,
       evento: 'sgc.ronda.cerrada',
-      detalle: `driveAdvertencias=${evaluacion?.driveAdvertencias ?? 0}; pendientesCriticos=${evaluacion?.drivePendientesCriticos ?? 0}; aprobadoPor=${evaluacion?.aprobacionCierre.aprobadoPor ?? ''}`,
+      detalle: `advertencias=${evaluacion?.advertencias ?? 0}; pendientesCriticos=${evaluacion?.pendientesCriticos ?? 0}; aprobadoPor=${evaluacion?.aprobacionCierre.aprobadoPor ?? ''}`,
     })
   },
 } satisfies SgcMutationConfig<typeof transitionRondaToCerradaArgs>

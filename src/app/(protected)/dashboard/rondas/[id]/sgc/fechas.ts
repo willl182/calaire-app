@@ -10,11 +10,13 @@ export function isoADdMmAaaa(value?: string | null) {
 export function ddMmAaaaAIso(value: string) {
   const texto = value.trim()
   if (!texto) return ''
-  if (/^\d{4}-\d{2}-\d{2}$/.test(texto)) return texto
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texto)
   const match = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(texto)
-  if (!match) return null
-  const [dia, mes, anio] = [Number(match[1]), Number(match[2]), Number(match[3])]
-  const fecha = new Date(Date.UTC(anio, mes - 1, dia))
+  const partes = iso ? [iso[3], iso[2], iso[1]] : match?.slice(1)
+  if (!partes) return null
+  const [dia, mes, anio] = partes.map(Number)
+  const fecha = new Date(0)
+  fecha.setUTCFullYear(anio, mes - 1, dia)
   if (fecha.getUTCFullYear() !== anio || fecha.getUTCMonth() !== mes - 1 || fecha.getUTCDate() !== dia) return null
-  return `${anio}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`
+  return `${String(anio).padStart(4, '0')}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`
 }
