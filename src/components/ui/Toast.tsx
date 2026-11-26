@@ -8,6 +8,12 @@ type ToastProps = {
   message: string
   tone?: 'success' | 'error' | 'info'
   param?: string
+  /**
+   * Identificador del renderizado de servidor que produjo el aviso. Distingue dos avisos con
+   * el mismo texto (repetir la misma acción en la misma página), que la clave por mensaje
+   * sola no separaba.
+   */
+  avisoId?: string
 }
 
 /**
@@ -16,10 +22,12 @@ type ToastProps = {
  *
  * La clave por mensaje reinicia el aviso (visible y temporizador) cuando llega otro
  * `?success=` a la misma ruta: React conserva la instancia entre redirecciones a la misma
- * página y, sin la clave, el segundo aviso no se mostraba (hallazgo E-1, ronda 1).
+ * página y, sin la clave, el segundo aviso no se mostraba (hallazgo E-1, ronda 1). Con
+ * `avisoId` (lo genera `Alert` en cada renderizado de servidor) también se reinicia cuando
+ * se repite el mismo mensaje.
  */
 export function Toast(props: ToastProps) {
-  return <ToastAviso key={`${props.tone ?? 'success'}:${props.message}`} {...props} />
+  return <ToastAviso key={`${props.tone ?? 'success'}:${props.message}:${props.avisoId ?? ''}`} {...props} />
 }
 
 function ToastAviso({ message, tone = 'success', param }: ToastProps) {

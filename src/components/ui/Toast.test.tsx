@@ -38,3 +38,35 @@ describe('Toast', () => {
     expect(window.location.search).toBe('?carpeta=02')
   })
 })
+
+describe('Toast con el mismo mensaje repetido', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  test('repetir la misma acción en la misma página vuelve a mostrar el aviso', () => {
+    const { rerender } = render(<Toast message="Hito actualizado." param="success" avisoId="render-1" />)
+    act(() => vi.advanceTimersByTime(DURACION_TOAST_MS + 10))
+    expect(screen.queryByRole('status')).toBeNull()
+
+    rerender(<Toast message="Hito actualizado." param="success" avisoId="render-2" />)
+    expect(screen.getByRole('status').textContent).toContain('Hito actualizado.')
+  })
+
+  test('se pausa mientras el puntero está encima y retoma al salir', () => {
+    render(<Toast message="Guardado." avisoId="r1" />)
+    const aviso = screen.getByRole('status')
+    act(() => {
+      aviso.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    act(() => vi.advanceTimersByTime(DURACION_TOAST_MS * 2))
+    expect(screen.getByRole('status')).toBeTruthy()
+    act(() => {
+      aviso.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+    })
+    act(() => vi.advanceTimersByTime(DURACION_TOAST_MS + 10))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+})
