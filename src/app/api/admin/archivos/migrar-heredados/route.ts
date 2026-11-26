@@ -11,6 +11,8 @@ import { respuestaError } from '@/server/files-http'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
+const headers = { 'Cache-Control': 'no-store' }
+
 // F4 (punto 4) / Hito 4: punto de entrada de la migración de `_storage`:
 // - fase 2 (por defecto): copia verificada de Convex Storage a Google Drive.
 // - fase 3 (explícita, `fase: 3`): borrado verificado en dos pasos de originales en `_storage`
@@ -22,6 +24,9 @@ export const maxDuration = 300
 // porque migrar y depurar `_storage` es una operación de infraestructura y no
 // una tarea funcional del SGC (coherente con `isAdmin()` en `src/server/auth`
 // y con `depurarStorageMigrado` en Convex).
+//
+// Los IDs de Drive y Storage permiten reconciliar archivos desde el rol admin.
+// Las respuestas de la migración no exponen URLs de los binarios.
 //
 //   POST /api/admin/archivos/migrar-heredados
 //   Content-Type: application/json
@@ -84,7 +89,7 @@ export async function POST(request: Request) {
         antiguedadMinimaDias,
         ...(reverificarSinResumen ? { reverificarSinResumen: true } : {}),
       })
-      return Response.json(resultado)
+      return Response.json(resultado, { headers })
     }
 
     const limite =
@@ -107,8 +112,10 @@ export async function POST(request: Request) {
       cursor,
       ...(maxBytes !== undefined ? { maxBytes } : {}),
     })
-    return Response.json(resultado)
+    return Response.json(resultado, { headers })
   } catch (error) {
-    return respuestaError(error)
+    const respuesta = respuestaError(error)
+    respuesta.headers.set('Cache-Control', headers['Cache-Control'])
+    return respuesta
   }
 }

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
 import schema from './schema'
-import { GENERACION_TTL_MS } from './pt/certificates'
+import { GENERACION_TTL_MS, TAMANO_LOTE_CERTIFICADOS } from './pt/certificates'
 import { decidirAccionTrasErrorConfirmacion } from './pt/certificate_generation'
 import { RECLAMO_COPIA_TTL_MS } from './archivos/index'
 
@@ -672,10 +672,89 @@ describe('migrarStorageAArchivos', () => {
       tamanoVerificado: 15,
       md5: '9'.repeat(32),
       sha256: '8'.repeat(64),
-      copiadoADriveAt: diezDiasAtras,
+      ahora,
     })
-    expect(await t.run((ctx) => ctx.db.get(datos.archSinHash))).toMatchObject({ md5: '9'.repeat(32), sha256: '8'.repeat(64) })
+    expect(await t.run((ctx) => ctx.db.get(datos.archSinHash))).toMatchObject({
+      md5: '9'.repeat(32), sha256: '8'.repeat(64), copiadoADriveAt: ahora,
+    })
+    const dia = 86_400_000
+    const consultar = (momento: number) => a.query(api.archivos.index.candidatosDepuracionStorage, {
+      servidor: SERVIDOR, ahora: momento, antiguedadMinimaDias: 1,
+    })
+    expect((await consultar(ahora + dia - 1)).candidatos.some((c) => c.archivoId === datos.archSinHash)).toBe(false)
+    expect((await consultar(ahora + dia)).candidatos.some((c) => c.archivoId === datos.archSinHash)).toBe(true)
     expect(await t.run((ctx) => ctx.db.system.get(datos.sSinHash))).not.toBeNull()
+  })
+
+  test('N1: exige un comprobante propio para ambos archivos del binario y para el tercero enlazado desde dominio', async () => {
+    const { t, rondaId, admin: a } = await preparar()
+    const ahora = 10 * 86_400_000
+    const md5 = '1'.repeat(32)
+    const { storageId, comprobantes } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      const comprobantes = []
+      for (const n of [1, 2, 3]) {
+        const driveFileId = `drive-n1-archivo-${n}`
+        const archivoId = await ctx.db.insert('archivos', {
+          proveedor: 'drive', driveFileId, storageId: n === 3 ? null : storageId,
+          nombre: `n1-${n}.pdf`, mimeType: 'application/pdf', tamano: 15, rondaId,
+          visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: n, copiadoADriveAt: 1, md5,
+        })
+        comprobantes.push({ archivoId, driveFileId, tamanoVerificado: 15, md5Verificado: md5, appPropertyArchivoId: archivoId })
+      }
+      await ctx.db.insert('ptInformes', {
+        rondaId, rondaParticipanteId: null, storageId, archivoId: comprobantes[2].archivoId, nombreArchivo: 'n1.pdf',
+        publicado: false, createdAt: 1, createdBy: 's',
+      })
+      return { storageId, comprobantes }
+    })
+    const [primero, segundo, tercero] = comprobantes
+    const consulta = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora, limite: 1 })
+    expect(consulta.candidatos).toHaveLength(1)
+    expect(consulta.candidatos[0].archivosRequeridos.map((m) => m.archivoId)).toEqual(
+      expect.arrayContaining(comprobantes.map((c) => c.archivoId)),
+    )
+
+    for (const verificados of [[primero, tercero], [primero, segundo], [primero, segundo, { ...tercero, md5Verificado: '2'.repeat(32) }]]) {
+      const real = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, verificados })
+      expect(real.borrados).toEqual([])
+      expect(real.rechazadosRevalidacion).toContainEqual({ archivoId: primero.archivoId, motivo: 'compartido_sin_comprobante' })
+      expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
+    }
+
+    const real = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, verificados: comprobantes })
+    expect(real.borrados).toEqual([primero.archivoId, segundo.archivoId])
+    expect(real.bytesRecuperables).toBe(15)
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
+    expect((await t.run((ctx) => ctx.db.get(tercero.archivoId)))?.storageBorradoAt).toBeUndefined()
+  })
+
+  test('N6: escanea hasta 200 filas nativas por página sin consumir el cupo de candidatos ni saltar heredados', async () => {
+    const { t, admin: a } = await preparar()
+    const heredados = await t.run(async (ctx) => {
+      const archivo = {
+        proveedor: 'drive' as const, driveFileId: 'drive-n6-archivo', nombre: 'n6.pdf',
+        mimeType: 'application/pdf', tamano: 15, visibilidad: 'interna' as const,
+        estado: 'activo' as const, subidoPor: 's', copiadoADriveAt: 1, md5: '1'.repeat(32),
+      }
+      for (let i = 0; i < 205; i++) {
+        await ctx.db.insert('archivos', { ...archivo, storageId: i % 2 ? null : undefined, subidoAt: i })
+      }
+      const ids = []
+      for (let i = 205; i < 207; i++) {
+        ids.push(await ctx.db.insert('archivos', { ...archivo, storageId: await ctx.storage.store(pdf()), subidoAt: i }))
+      }
+      return ids
+    })
+    const consultar = (cursor: string | null) => a.query(api.archivos.index.candidatosDepuracionStorage, {
+      servidor: SERVIDOR, ahora: 10 * 86_400_000, limite: 1, cursor,
+    })
+    const primera = await consultar(null)
+    expect(primera).toMatchObject({ candidatos: [], terminado: false })
+    const segunda = await consultar(primera.cursor)
+    expect(segunda.candidatos.map((c) => c.archivoId)).toEqual([heredados[0]])
+    const tercera = await consultar(segunda.cursor)
+    expect(tercera.candidatos.map((c) => c.archivoId)).toEqual([heredados[1]])
   })
 
   test('B3: búsqueda indexada detecta referencias más allá de 2000 filas, en sgcDriveRecursos.definitivo.storageId, con archivoId no verificado y falla cerrado sobre >50 refs', async () => {
@@ -934,6 +1013,54 @@ describe('Hito 4 — correcciones B2, I3 e I4 en certificados PT', () => {
     expect(trashedIds.some((u) => u.includes('drive-en-papelera-1'))).toBe(true)
     expect((await t.run((ctx) => ctx.db.get(rondaId)))?.certificadosDriveFolderId).toBe('limpia-Certificados')
     expect(await t.run((ctx) => ctx.db.get(certId))).toMatchObject({ estado: 'generado' })
+  })
+
+  test.each(['publicación', 'reintento', 'lote', 'error de carpeta'])('N5: %s continúa después del primer lote de certificados', async (entrada) => {
+    vi.useFakeTimers()
+    try {
+      const { t, rondaId, rpA, admin: a } = await preparar()
+      const ahora = 100_000
+      const ids = await t.run(async (ctx) => {
+        await ctx.db.patch(rondaId, { certificadosDriveFolderId: 'carpeta-ronda' })
+        const ids = []
+        for (let i = 0; i < TAMANO_LOTE_CERTIFICADOS + 2; i++) {
+          ids.push(await ctx.db.insert('ptCertificados', {
+            rondaId, rondaParticipanteId: rpA, estado: 'pendiente', intentos: 0, createdAt: 0, createdBy: 's', updatedAt: 0,
+          }))
+        }
+        return ids
+      })
+
+      const errorCarpeta = entrada === 'error de carpeta' ? 'Carpeta inaccesible' : undefined
+      if (entrada === 'publicación') {
+        expect(await t.mutation(internal.pt.scores.prepareCertificates, { rondaId, actor: 'admin', ahora })).toEqual({ programados: ids.length })
+      } else if (entrada === 'reintento') {
+        expect(await a.mutation(api.pt.certificates.retryRoundCertificates, { rondaId, ahora })).toEqual({ reprogramados: ids.length })
+      } else {
+        const resultado = await t.mutation(internal.pt.certificates.scheduleCertificatesBatch, {
+          certificateIds: ids, driveFolderId: 'carpeta-ronda', ahora, ...(errorCarpeta ? { errorCarpeta } : {}),
+        })
+        expect(resultado).toEqual({
+          programados: errorCarpeta ? 0 : TAMANO_LOTE_CERTIFICADOS,
+          fallidos: errorCarpeta ? TAMANO_LOTE_CERTIFICADOS : 0,
+        })
+      }
+
+      const estado = errorCarpeta ? { estado: 'fallido', error: errorCarpeta } : { estado: 'generando', intentoActivo: 1 }
+      expect(await t.run((ctx) => ctx.db.get(ids[TAMANO_LOTE_CERTIFICADOS - 1]))).toMatchObject(estado)
+      expect(await t.run((ctx) => ctx.db.get(ids[TAMANO_LOTE_CERTIFICADOS]))).toMatchObject({ estado: 'pendiente' })
+      const jobs = await t.run((ctx) => ctx.db.system.query('_scheduled_functions').collect())
+      expect(jobs).toHaveLength(errorCarpeta ? 1 : TAMANO_LOTE_CERTIFICADOS + 1)
+      const continuacion = jobs.find((job) => job.name.endsWith(':scheduleCertificatesBatch'))
+      expect(continuacion?.args).toEqual([{
+        certificateIds: ids.slice(TAMANO_LOTE_CERTIFICADOS), ahora, driveFolderId: 'carpeta-ronda', ...(errorCarpeta ? { errorCarpeta } : {}),
+      }])
+      // Ejecuta la continuación registrada sin disparar acciones de generación contra Drive.
+      await t.mutation(internal.pt.certificates.scheduleCertificatesBatch, continuacion!.args[0])
+      expect(await t.run((ctx) => ctx.db.get(ids.at(-1)!))).toMatchObject(estado)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('I4: prepareCertificates y retryRoundCertificates reprograman fallidos y generando caducados sin tocar generados ni vigentes', async () => {

@@ -467,113 +467,90 @@ export async function resumenMigracionTodasLasTablas(
 /** Máximo de filas con el mismo `storageId` inspeccionadas por índice antes de fallar cerrado. */
 export const LIMITE_REFS_POR_INDICE = 50
 
-async function esArchivoDriveVerificado(
-  ctx: QueryCtx | MutationCtx,
-  archivoId: Id<'archivos'> | null | undefined,
-): Promise<boolean> {
-  if (!archivoId) return false
-  const archivo = await ctx.db.get(archivoId)
-  return Boolean(
-    archivo &&
-      archivo.estado === 'activo' &&
-      archivo.proveedor === 'drive' &&
-      archivo.driveFileId &&
-      (archivo.md5 || archivo.sha256),
-  )
-}
-
-async function verificarFilasDominio<T>(
-  ctx: QueryCtx | MutationCtx,
+function verificarFilasDominio<T>(
   tabla: string,
   filas: readonly T[],
   obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
-): Promise<string | null> {
+  referencias: Map<Id<'archivos'>, string>,
+): string | null {
   if (filas.length > LIMITE_REFS_POR_INDICE) {
     return `busqueda_incompleta:${tabla}`
   }
   for (const fila of filas) {
     const archivoId = obtenerArchivoId(fila)
-    if (!(await esArchivoDriveVerificado(ctx, archivoId))) {
-      return `dominio_sin_archivo_verificado:${tabla}`
-    }
+    if (!archivoId) return `dominio_sin_archivo_verificado:${tabla}`
+    referencias.set(archivoId, `dominio_sin_archivo_verificado:${tabla}`)
   }
   return null
 }
 
-/**
- * Verifica por índice en TODAS las tablas de dominio (incluyendo `sgcDriveRecursos.definitivo.storageId`)
- * y en `archivos` que ningún registro referencie `storageId` sin contar con un `archivo` activo en Drive
- * con resumen verificado. Falla cerrado si alguna búsqueda excede `LIMITE_REFS_POR_INDICE`.
- *
- * Devuelve `null` si es seguro borrar el binario, o el motivo de bloqueo en caso contrario.
- */
+export function esCopiaDriveConResumen(archivo: Doc<'archivos'> | null): archivo is Doc<'archivos'> & { driveFileId: string } {
+  return Boolean(archivo?.estado === 'activo' && archivo.proveedor === 'drive' && archivo.driveFileId && (archivo.md5 || archivo.sha256))
+}
+
+/** Reúne los archivos que deben tener comprobante de Drive antes de depurar este binario. */
 export async function verificarReferenciasStorage(
   ctx: QueryCtx | MutationCtx,
   storageId: Id<'_storage'>,
-  archivoActualId: Id<'archivos'>,
-): Promise<string | null> {
+  maximoArchivos: number,
+  comprobados?: ReadonlySet<Id<'archivos'>>,
+): Promise<{ motivo: string } | { archivos: Array<Doc<'archivos'> & { driveFileId: string }> }> {
   const limite = LIMITE_REFS_POR_INDICE + 1
+  const referencias = new Map<Id<'archivos'>, string>()
+  const verificar = <T>(tabla: string, filas: readonly T[], obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined) =>
+    verificarFilasDominio(tabla, filas, obtenerArchivoId, referencias)
 
   const chequeos: Array<() => Promise<string | null>> = [
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcEvidenciaVersiones',
         await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
         (r) => r.archivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'documentoSgcVersiones',
         await ctx.db.query('documentoSgcVersiones').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
         (r) => r.archivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'documentoSgcAnexos',
         await ctx.db.query('documentoSgcAnexos').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
         (r) => r.archivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'registrosSgc',
         await ctx.db.query('registrosSgc').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
         (r) => r.archivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcActasInicio.docxStorageId',
         await ctx.db.query('sgcActasInicio').withIndex('by_docxStorageId', (q) => q.eq('docxStorageId', storageId)).take(limite),
         (r) => r.docxArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcActasInicio.pdfStorageId',
         await ctx.db.query('sgcActasInicio').withIndex('by_pdfStorageId', (q) => q.eq('pdfStorageId', storageId)).take(limite),
         (r) => r.pdfArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcInstrumentosRonda.pdfStorageId',
         await ctx.db.query('sgcInstrumentosRonda').withIndex('by_pdfStorageId', (q) => q.eq('pdfStorageId', storageId)).take(limite),
         (r) => r.pdfArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcInstrumentosRonda.xlsxStorageId',
         await ctx.db.query('sgcInstrumentosRonda').withIndex('by_xlsxStorageId', (q) => q.eq('xlsxStorageId', storageId)).take(limite),
         (r) => r.xlsxArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcInstrumentosRondaItems.fotoGeneralStorageId',
         await ctx.db
           .query('sgcInstrumentosRondaItems')
@@ -582,8 +559,7 @@ export async function verificarReferenciasStorage(
         (r) => r.fotoGeneralArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcInstrumentosRondaItems.fotoPlacaStorageId',
         await ctx.db
           .query('sgcInstrumentosRondaItems')
@@ -592,8 +568,7 @@ export async function verificarReferenciasStorage(
         (r) => r.fotoPlacaArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'ptEvaluaciones.informeStorageId',
         await ctx.db
           .query('ptEvaluaciones')
@@ -602,8 +577,7 @@ export async function verificarReferenciasStorage(
         (r) => r.informeArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'ptEvaluaciones.csvStorageId',
         await ctx.db
           .query('ptEvaluaciones')
@@ -612,22 +586,19 @@ export async function verificarReferenciasStorage(
         (r) => r.csvArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'ptInformes',
         await ctx.db.query('ptInformes').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
         (r) => r.archivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'ptCertificados',
         await ctx.db.query('ptCertificados').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
         (r) => r.archivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'casoDocumentoVersiones',
         await ctx.db
           .query('casoDocumentoVersiones')
@@ -636,8 +607,7 @@ export async function verificarReferenciasStorage(
         (r) => r.archivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'fichasAcompanantes',
         await ctx.db
           .query('fichasAcompanantes')
@@ -646,8 +616,7 @@ export async function verificarReferenciasStorage(
         (r) => r.seguridadSocialArlArchivoId,
       ),
     async () =>
-      verificarFilasDominio(
-        ctx,
+      verificar(
         'sgcDriveRecursos',
         await ctx.db
           .query('sgcDriveRecursos')
@@ -661,29 +630,37 @@ export async function verificarReferenciasStorage(
   ]
 
   for (const chequear of chequeos) {
-    const bloqueo = await chequear()
-    if (bloqueo) return bloqueo
+    const motivo = await chequear()
+    if (motivo) return { motivo }
+    if (referencias.size > maximoArchivos) return { motivo: 'grupo_supera_limite' }
   }
 
-  const otrosArchivos = await ctx.db
+  const compartidos = await ctx.db
     .query('archivos')
     .withIndex('by_storageId', (q) => q.eq('storageId', storageId))
     .take(limite)
-  if (otrosArchivos.length > LIMITE_REFS_POR_INDICE) {
-    return 'busqueda_incompleta:archivos'
+  if (compartidos.length > LIMITE_REFS_POR_INDICE) {
+    return { motivo: 'busqueda_incompleta:archivos' }
   }
-  for (const otro of otrosArchivos) {
-    if (otro._id === archivoActualId) continue
-    if (otro.estado === 'retirado' || otro.estado === 'fallido') continue
-    const copiaVerificada =
-      otro.estado === 'activo' &&
-      otro.proveedor === 'drive' &&
-      Boolean(otro.driveFileId) &&
-      Boolean(otro.md5 || otro.sha256)
-    if (!copiaVerificada) return 'archivo_compartido_sin_copia_verificada'
+  if (compartidos.some((a) => a.estado === 'pendiente')) {
+    return { motivo: 'archivo_compartido_sin_copia_verificada' }
+  }
+  const activos = new Map(compartidos.filter((a) => a.estado === 'activo').map((a) => [a._id, a]))
+  for (const archivoId of activos.keys()) {
+    if (!referencias.has(archivoId)) referencias.set(archivoId, 'archivo_compartido_sin_copia_verificada')
+  }
+  if (referencias.size > maximoArchivos) return { motivo: 'grupo_supera_limite' }
+  if (comprobados && [...referencias.keys()].some((id) => !comprobados.has(id))) {
+    return { motivo: 'compartido_sin_comprobante' }
   }
 
-  return null
+  const archivos = []
+  for (const [archivoId, motivo] of referencias) {
+    const archivo = activos.get(archivoId) ?? await ctx.db.get(archivoId)
+    if (!esCopiaDriveConResumen(archivo)) return { motivo }
+    archivos.push(archivo)
+  }
+  return { archivos }
 }
 
 /**

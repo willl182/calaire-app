@@ -5,7 +5,7 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import { requireAdminIdentity, requireIdentity, requireParticipantForRonda, requireParticipantOrAdminForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
-import { certificadoReintentable } from './certificates'
+import { certificadoReintentable, programarLoteCertificados } from './certificates'
 
 const classification = v.union(v.literal('satisfactorio'), v.literal('no_satisfactorio'))
 const nullableNumber = v.union(v.number(), v.null())
@@ -211,24 +211,11 @@ export const prepareCertificates = internalMutation({
     // Hito 4: resuelve/reutiliza la carpeta de Drive una sola vez antes del lote
     // en lugar de depender de un retraso arbitrario entre certificados.
     if (ronda.certificadosDriveFolderId) {
-      for (const certificateId of certificateIds) {
-        const row = await ctx.db.get(certificateId)
-        if (!row || !certificadoReintentable(row, now)) continue
-        const intento = row.intentos + 1
-        await ctx.db.patch(certificateId, {
-          estado: 'generando',
-          intentos: intento,
-          intentoActivo: intento,
-          generandoDesde: now,
-          error: null,
-          updatedAt: now,
-        })
-        await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, {
-          certificateId,
-          intento,
-          driveFolderId: ronda.certificadosDriveFolderId,
-        })
-      }
+      await programarLoteCertificados(ctx, {
+        certificateIds,
+        driveFolderId: ronda.certificadosDriveFolderId,
+        ...(args.ahora !== undefined ? { ahora: args.ahora } : {}),
+      })
       return { programados: certificateIds.length }
     }
     await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.prepareBatch, {

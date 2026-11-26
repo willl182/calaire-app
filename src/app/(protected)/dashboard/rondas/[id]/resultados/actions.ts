@@ -1,7 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
+import { redirect, unstable_rethrow } from 'next/navigation'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { isAdmin, requireAuth } from '@/server/auth'
@@ -89,7 +89,7 @@ export async function retryPtCertificatesAction(formData: FormData) {
         : 'No hay certificados fallidos ni atascados para reintentar.'
     redirect(url(rondaId, 'success', mensaje))
   } catch (error) {
-    if (error && typeof error === 'object' && 'digest' in error) throw error
+    unstable_rethrow(error)
     redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudieron reintentar los certificados.'))
   }
 }

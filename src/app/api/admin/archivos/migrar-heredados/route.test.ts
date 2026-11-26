@@ -90,6 +90,19 @@ describe('POST /api/admin/archivos/migrar-heredados', () => {
     expect((await POST(peticion({ fase: 99 }))).status).toBe(400)
   })
 
+  test('N7: los identificadores de reconciliación se devuelven con Cache-Control no-store', async () => {
+    const detalle = { archivoId: 'arch-1', storageId: 'storage-1', driveFileId: 'drive-1', motivo: 'en_papelera' }
+    m.depurar.mockResolvedValueOnce({ fase: 3, rechazadosDrive: [detalle] })
+    const depuracion = await POST(peticion({ fase: 3 }))
+    expect(depuracion.headers.get('cache-control')).toBe('no-store')
+    expect(await depuracion.json()).toMatchObject({ rechazadosDrive: [detalle] })
+    expect((await POST(peticion({ fase: 2 }))).headers.get('cache-control')).toBe('no-store')
+    m.role = 'admin_sgc'
+    const denegada = await POST(peticion({ fase: 3 }))
+    expect(denegada.status).toBe(403)
+    expect(denegada.headers.get('cache-control')).toBe('no-store')
+  })
+
   test('sin JSON (CSRF), sin sesión (401 JSON) o sin rol admin estricto (403 JSON): rechazado sin migrar', async () => {
     expect((await POST(peticion({}, 'application/x-www-form-urlencoded'))).status).toBe(415)
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { getFunctionName } from 'convex/server'
+import { getFunctionName, type FunctionArgs } from 'convex/server'
+import { api } from '../../convex/_generated/api'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
@@ -20,6 +21,8 @@ let heredados: Fila[] = []
 let heredadosSinBinario: Fila[] = []
 let reclamos = new Map<string, string>()
 let errorMarcarCopiado: Error | null = null
+let interceptarLiberacion: (() => boolean) | null = null
+let confirmacionTardia: FunctionArgs<typeof api.archivos.index.marcarCopiadoADrive> | null = null
 let onMarcarCopiado: ((args: Fila) => void) | null = null
 let estadoArchivoOverride: ((archivoId: string) => Fila | null) | null = null
 let candidatosDepuracionResp: Fila | null = null
@@ -31,8 +34,14 @@ let convexReal: ReturnType<ReturnType<typeof convexTest>['withIdentity']> | null
 
 vi.mock('convex/nextjs', () => ({
   fetchMutation: vi.fn(async (ref: never, args: Fila) => {
-    if (convexReal) return (convexReal.mutation as (r: unknown, a: unknown) => Promise<unknown>)(ref, args)
     const nombre = getFunctionName(ref)
+    if (convexReal) {
+      if (errorMarcarCopiado && nombre.endsWith('marcarCopiadoADrive')) {
+        confirmacionTardia = args as FunctionArgs<typeof api.archivos.index.marcarCopiadoADrive>
+        throw errorMarcarCopiado
+      }
+      return (convexReal.mutation as (r: unknown, a: unknown) => Promise<unknown>)(ref, args)
+    }
     if (nombre.endsWith('reclamarCopiaADrive')) {
       const id = String(args.archivoId)
       const ejecucionId = String(args.ejecucionId)
@@ -43,9 +52,11 @@ vi.mock('convex/nextjs', () => ({
     }
     if (nombre.endsWith('liberarReclamoCopia')) {
       const id = String(args.archivoId)
-      if (reclamos.get(id) === String(args.ejecucionId)) reclamos.delete(id)
+      if (interceptarLiberacion) return interceptarLiberacion()
+      const liberado = reclamos.get(id) === String(args.ejecucionId)
+      if (liberado) reclamos.delete(id)
       reclamosLiberados.push(args)
-      return null
+      return liberado
     }
     if (nombre.endsWith('marcarCopiadoADrive')) {
       if (onMarcarCopiado) onMarcarCopiado(args)
@@ -59,6 +70,7 @@ vi.mock('convex/nextjs', () => ({
       const verificados = (args.verificados as Array<{ archivoId: string; tamanoVerificado: number }>) ?? []
       return {
         borrados: verificados.map((v) => v.archivoId),
+        sinBinarioIds: [],
         rechazadosRevalidacion: [],
         omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
         bytesRecuperables: verificados.reduce((acc, v) => acc + v.tamanoVerificado, 0),
@@ -212,6 +224,8 @@ beforeEach(() => {
   heredados = []
   heredadosSinBinario = []
   reclamos = new Map()
+  interceptarLiberacion = null
+  confirmacionTardia = null
   errorMarcarCopiado = null
   onMarcarCopiado = null
   estadoArchivoOverride = null
@@ -692,6 +706,46 @@ describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
     expect(reclamos.size).toBe(0)
   })
 
+  test('N2: libera el reclamo antes de que Drive reciba la orden y Convex rechaza la confirmación tardía', async () => {
+    const t = convexTest(schema, convexModules)
+    const archivoId = await t.run(async (ctx) => ctx.db.insert('archivos', {
+      proveedor: 'convex', storageId: await ctx.storage.store(new Blob(['heredado'])),
+      nombre: 'tardio.pdf', mimeType: 'application/pdf', tamano: 8, visibilidad: 'interna',
+      estado: 'activo', subidoPor: 's', subidoAt: 1,
+    }))
+    const admin = t.withIdentity({ subject: 'admin', role: 'admin' })
+    convexReal = admin
+    errorMarcarCopiado = new Error('Timeout antes de confirmar')
+    let rechazo: unknown
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'PATCH' && confirmacionTardia) {
+        rechazo = await admin.mutation(api.archivos.index.marcarCopiadoADrive, confirmacionTardia).catch((e: unknown) => e)
+      }
+      return fetchDrive(url, init)
+    }))
+
+    const real = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(real.reconciliar).toEqual([])
+    expect(real.fallidos).toHaveLength(1)
+    expect(rechazo).toBeInstanceOf(Error)
+    expect((rechazo as Error).message).toMatch(/ya no pertenece/)
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ proveedor: 'convex', copiaReclamadaPor: null })
+  })
+
+  test.each(['rechazada', 'incierta'])('N2: conserva la copia y pide reconciliar si la liberación fue %s', async (caso) => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'incierto.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+    errorMarcarCopiado = new Error('Timeout antes de confirmar')
+    interceptarLiberacion = () => {
+      if (caso === 'incierta') throw new Error('Timeout al liberar')
+      return false
+    }
+    const real = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(real.reconciliar).toEqual([{ archivoId: 'h1', driveFileId: 'drive-file-1', motivo: expect.stringMatching(/liberación del reclamo/) }])
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(false)
+  })
+
   test('I2: si la respuesta resumable omite checksums, consulta files.get antes de rechazar (éxito y fallo cerrado)', async () => {
     const md5Ok = createHash('md5').update('heredado').digest('hex')
     const sha256Ok = createHash('sha256').update('heredado').digest('hex')
@@ -785,10 +839,7 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
     await expect(files.depurarStorageHeredado({ antiguedadMinimaDias: 0 })).rejects.toMatchObject({ status: 400 })
     expect(llamadas).toHaveLength(0)
 
-    candidatosDepuracionResp = {
-      antiguedadMinimaDias: 7,
-      revisados: 7,
-      candidatos: [
+    const candidatos = [
         { archivoId: 'ok1', storageId: 'st-shared', driveFileId: 'drv-ok1', nombre: 'a.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
         { archivoId: 'ok2', storageId: 'st-shared', driveFileId: 'drv-ok2', nombre: 'b.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
         { archivoId: 'c-papelera', storageId: 'st-p', driveFileId: 'drv-papelera', nombre: 'p.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
@@ -796,7 +847,14 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
         { archivoId: 'c-hash', storageId: 'st-h', driveFileId: 'drv-hash', nombre: 'h.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
         { archivoId: 'c-size', storageId: 'st-s', driveFileId: 'drv-size', nombre: 's.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
         { archivoId: 'c-vinc', storageId: 'st-v', driveFileId: 'drv-vinc', nombre: 'v.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
-      ],
+    ]
+    candidatosDepuracionResp = {
+      antiguedadMinimaDias: 7,
+      revisados: 7,
+      candidatos: candidatos.map((c) => {
+        const archivosRequeridos = candidatos.filter((a) => a.storageId === c.storageId)
+        return { ...c, archivosRequeridos, archivosPendientes: archivosRequeridos.map((a) => a.archivoId) }
+      }),
       candidatosReverificacion: [],
       sinBinarioIds: [],
       bloqueadosDominio: [],
@@ -855,8 +913,8 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
       revisados: 2,
       candidatos: [],
       candidatosReverificacion: [
-        { archivoId: 'pre-ok', storageId: 'st-pre1', storageUrl: 'https://storage.test/pre1', driveFileId: 'drv-pre-ok', tamano: 8, tamanoStorage: 8, copiadoADriveAtSugerido: 5000 },
-        { archivoId: 'pre-trash', storageId: 'st-pre2', storageUrl: 'https://storage.test/pre2', driveFileId: 'drv-pre-trash', tamano: 8, tamanoStorage: 8, copiadoADriveAtSugerido: 5000 },
+        { archivoId: 'pre-ok', storageId: 'st-pre1', storageUrl: 'https://storage.test/pre1', driveFileId: 'drv-pre-ok', tamano: 8, tamanoStorage: 8 },
+        { archivoId: 'pre-trash', storageId: 'st-pre2', storageUrl: 'https://storage.test/pre2', driveFileId: 'drv-pre-trash', tamano: 8, tamanoStorage: 8 },
       ],
       sinBinarioIds: [],
       bloqueadosDominio: [],
@@ -890,10 +948,122 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
         tamanoVerificado: 8,
         md5: md5Ok,
         sha256: sha256Ok,
-        copiadoADriveAt: 5000,
       }),
     ])
     expect(depuracionLlamadas).toHaveLength(0)
+  })
+
+  test('N1: incluye al archivo fuera de página y bloquea todo el binario compartido si uno está en papelera', async () => {
+    const t = convexTest(schema, convexModules)
+    const { storageId, archivoA, archivoB } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(['heredado']))
+      const subidoAt = Date.now() - 10 * 86_400_000
+      const base = {
+        proveedor: 'drive' as const, storageId, mimeType: 'application/pdf', tamano: 8,
+        visibilidad: 'interna' as const, estado: 'activo' as const, subidoPor: 's',
+        copiadoADriveAt: subidoAt, md5: md5Ok, sha256: sha256Ok,
+      }
+      const archivoA = await ctx.db.insert('archivos', { ...base, subidoAt, driveFileId: 'drv-compartido-a', nombre: 'a.pdf' })
+      const archivoB = await ctx.db.insert('archivos', { ...base, subidoAt: subidoAt + 1, driveFileId: 'drv-compartido-b', nombre: 'b.pdf' })
+      return { storageId, archivoA, archivoB }
+    })
+    convexReal = t.withIdentity({ subject: 'admin-n1', role: 'admin' })
+    const metaA = { id: 'drv-compartido-a', size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoA } }
+    const metaB = { id: 'drv-compartido-b', size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoB } }
+    driveMetaById.set(metaA.id, { ...metaA, trashed: false })
+    driveMetaById.set(metaB.id, { ...metaB, trashed: true })
+    const grupoRechazado = {
+      storageId, archivoIds: [archivoA, archivoB],
+      motivos: [{ archivoId: archivoB, driveFileId: metaB.id, motivo: 'en_papelera' }],
+    }
+    for (const dryRun of [true, false]) {
+      expect(await files.depurarStorageHeredado({ dryRun, limite: 1 })).toMatchObject({
+        elegibles: [], borrados: [], gruposRechazados: [grupoRechazado], resumen: { bytesRecuperables: 0 },
+      })
+      expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
+    }
+    driveMetaById.set(metaB.id, { ...metaB, trashed: false })
+    expect(await files.depurarStorageHeredado({ limite: 1 })).toMatchObject({
+      elegibles: [{ archivoId: archivoA }, { archivoId: archivoB }], resumen: { bytesRecuperables: 8 },
+    })
+    expect(await files.depurarStorageHeredado({ dryRun: false, limite: 1 })).toMatchObject({
+      borrados: [archivoA, archivoB], resumen: { bytesRecuperables: 8 },
+    })
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
+  })
+
+  test('N1 y N6: reparte más de 20 comprobantes en mutaciones sin dividir un grupo', async () => {
+    const t = convexTest(schema, convexModules)
+    const grupos = await t.run(async (ctx) => {
+      const grupos = []
+      for (const inicial of [0, 1]) {
+        const storageId = await ctx.storage.store(new Blob(['heredado']))
+        const archivos = []
+        for (let i = 0; i < 11; i++) {
+          const driveFileId = `drv-lote-${inicial}-${i}`
+          const archivoId = await ctx.db.insert('archivos', {
+            proveedor: 'drive', driveFileId, storageId, nombre: `lote-${i}.pdf`, tamano: 8,
+            mimeType: 'application/pdf', visibilidad: 'interna', estado: 'activo', subidoPor: 's',
+            subidoAt: i * 2 + inicial, copiadoADriveAt: 1, md5: md5Ok,
+          })
+          archivos.push({ archivoId, driveFileId })
+        }
+        grupos.push({ storageId, archivos })
+      }
+      return grupos
+    })
+    convexReal = t.withIdentity({ subject: 'admin-lotes', role: 'admin' })
+    for (const { archivoId, driveFileId } of grupos.flatMap((g) => g.archivos)) {
+      driveMetaById.set(driveFileId, { id: driveFileId, trashed: false, size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoId } })
+    }
+    const seco = await files.depurarStorageHeredado({ limite: 2 })
+    if (!('elegibles' in seco) || !seco.elegibles) throw new Error('esperaba resultado de depuración')
+    expect(seco.elegibles).toHaveLength(22)
+    const real = await files.depurarStorageHeredado({ dryRun: false, limite: 2 })
+    expect(real).toMatchObject({
+      borrados: seco.elegibles.map((a) => a.archivoId),
+      rechazadosRevalidacion: [],
+      resumen: { bytesRecuperables: 16 },
+    })
+    for (const { storageId } of grupos) {
+      expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
+    }
+  })
+
+  test('N8: anuncia las marcas sin binario en seco y solo limpia referencias con comprobante en real', async () => {
+    const t = convexTest(schema, convexModules)
+    const { storageId, archivoId, informeId } = await t.run(async (ctx) => {
+      const rondaId = await ctx.db.insert('rondas', { codigo: 'N8', nombre: 'N8', estado: 'activa', createdAt: 1 })
+      const storageId = await ctx.storage.store(new Blob(['heredado']))
+      const informeId = await ctx.db.insert('ptInformes', {
+        rondaId, rondaParticipanteId: null, storageId, nombreArchivo: 'informe.pdf', publicado: false, createdAt: 1, createdBy: 's',
+      })
+      const archivoId = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drv-sin-binario', storageId, nombre: 'informe.pdf',
+        mimeType: 'application/pdf', tamano: 8, entidadTipo: 'ptInformes', entidadId: informeId,
+        visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: 1, copiadoADriveAt: 1, md5: md5Ok,
+      })
+      await ctx.db.patch(informeId, { archivoId })
+      await ctx.storage.delete(storageId)
+      return { storageId, archivoId, informeId }
+    })
+    const admin = t.withIdentity({ subject: 'admin-n8', role: 'admin' })
+    convexReal = admin
+    const meta = { id: 'drv-sin-binario', size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoId } }
+    await admin.mutation(api.archivos.index.depurarStorageMigrado, {
+      servidor: process.env.ARCHIVOS_SERVER_SECRET!, verificados: [], sinBinarioIds: [archivoId],
+    })
+    driveMetaById.set(meta.id, { ...meta, trashed: true })
+    expect(await files.depurarStorageHeredado({ dryRun: false })).toMatchObject({ sinBinarioIds: [], rechazadosDrive: [{ motivo: 'en_papelera' }] })
+    expect((await t.run((ctx) => ctx.db.get(archivoId)))?.storageBorradoAt).toBeUndefined()
+    expect(await t.run((ctx) => ctx.db.get(informeId))).toMatchObject({ archivoId, storageId })
+
+    driveMetaById.set(meta.id, { ...meta, trashed: false })
+    expect(await files.depurarStorageHeredado()).toMatchObject({ sinBinarioIds: [archivoId], borrados: [], resumen: { bytesRecuperables: 0 } })
+    expect(await t.run((ctx) => ctx.db.get(informeId))).toMatchObject({ archivoId, storageId })
+    expect(await files.depurarStorageHeredado({ dryRun: false })).toMatchObject({ sinBinarioIds: [archivoId], borrados: [] })
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ storageBorradoAt: expect.any(Number) })
+    expect(await t.run((ctx) => ctx.db.get(informeId))).toMatchObject({ archivoId, storageId: null })
   })
 
   test('B1 extremo a extremo (Next + convex-test): solo borra _storage de archivos verificados en Drive y conserva intactos los en papelera', async () => {

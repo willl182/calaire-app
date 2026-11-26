@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { notFound, redirect } from 'next/navigation'
+import { notFound, redirect, unstable_rethrow } from 'next/navigation'
 
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -232,7 +232,10 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
     listResultadosPTRonda(rondaId),
     getPtEvaluationAdmin(rondaId),
     getNombresUsuarios(),
-    authedQuery(api.pt.certificates.getRoundCertificatesSummary, { rondaId: rondaId as Id<'rondas'> }).catch(() => null),
+    authedQuery(api.pt.certificates.getRoundCertificatesSummary, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
+      unstable_rethrow(error)
+      return null
+    }),
   ])
 
   const columnas: ColumnaPT[] = ptItems.flatMap((item) =>
@@ -284,6 +287,11 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
             <div><h2 className="text-lg font-semibold">Evaluación importada</h2><p className="text-sm text-[var(--foreground-muted)]">Se valida el CSV completo antes de importarlo; el borrador se puede reemplazar y la publicación es definitiva.</p></div>
             <span className="rounded-full bg-surface-muted px-3 py-1 text-xs font-semibold">{ETIQUETA_EVALUACION[evaluacion?.estado ?? 'sin_cargar']}</span>
           </div>
+          {resumenCertificados === null && (
+            <p className="mb-3 text-sm text-warning-strong" role="status">
+              No fue posible consultar el estado de los certificados.
+            </p>
+          )}
           {evaluacion?.estado !== 'publicada' ? <div className="grid gap-5 lg:grid-cols-3">
             <form action={importPtScoresAction} className="rounded-xl border border-[var(--border-soft)] p-4">
               <input type="hidden" name="ronda_id" value={rondaId} />
@@ -319,6 +327,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
                     <p className="font-semibold">
                       Certificados de participación: {resumenCertificados.generados} de {resumenCertificados.total} generados
                     </p>
+                    <p className="mt-1 text-xs">{resumenCertificados.generando} en generación</p>
                     {resumenCertificados.reintentables > 0 && (
                       <p className="mt-1 text-xs text-warning-strong">
                         {resumenCertificados.fallidos} fallido{resumenCertificados.fallidos === 1 ? '' : 's'}

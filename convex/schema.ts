@@ -535,6 +535,7 @@ export default defineSchema({
     .index('by_rondaId_and_tipo', ['rondaId', 'tipo'])
     .index('by_rondaId_and_publicaParticipante', ['rondaId', 'publicaParticipante'])
     .index('by_rondaId_and_formatoRelacionado', ['rondaId', 'formatoRelacionado'])
+    // verificarReferenciasStorage usa este índice para proteger el binario del definitivo.
     .index('by_definitivo_storageId', ['definitivo.storageId']),
 
   sgcActasInicio: defineTable({

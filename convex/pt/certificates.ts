@@ -1,6 +1,7 @@
 import { v } from 'convex/values'
-import { internalMutation, internalQuery, mutation, query } from '../_generated/server'
+import { internalMutation, internalQuery, mutation, query, type MutationCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
+import type { Id } from '../_generated/dataModel'
 import { requireAdminIdentity, requireParticipantForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
 import { urlDeRef } from '../archivos/vinculo'
@@ -108,11 +109,62 @@ export const clearRondaCertificatesFolder = internalMutation({
   },
 })
 
-/**
- * Programa un lote de certificados (`pendiente`, `fallido` o `generando` caducado) usando una
- * carpeta de Drive resuelta una sola vez (sin retrasos arbitrarios ni carreras de carpetas), o
- * los marca fallidos si la resolución de carpeta o la configuración de Drive falló.
- */
+export const TAMANO_LOTE_CERTIFICADOS = 200
+
+type LoteCertificados = {
+  certificateIds: Array<Id<'ptCertificados'>>
+  driveFolderId?: string
+  errorCarpeta?: string
+  ahora?: number
+}
+
+/** Reserva los intentos de un lote y deja el resto a otra mutación del planificador. */
+export async function programarLoteCertificados(ctx: MutationCtx, args: LoteCertificados) {
+  const { certificateIds, driveFolderId, errorCarpeta } = args
+  const now = args.ahora ?? Date.now()
+  let programados = 0
+  let fallidos = 0
+  for (const certificateId of certificateIds.slice(0, TAMANO_LOTE_CERTIFICADOS)) {
+    const row = await ctx.db.get(certificateId)
+    if (!row || !certificadoReintentable(row, now)) continue
+    if (errorCarpeta) {
+      await ctx.db.patch(certificateId, {
+        estado: 'fallido',
+        intentoActivo: null,
+        generandoDesde: null,
+        error: errorCarpeta.slice(0, 500),
+        updatedAt: now,
+      })
+      fallidos += 1
+      continue
+    }
+    const intento = row.intentos + 1
+    await ctx.db.patch(certificateId, {
+      estado: 'generando',
+      intentos: intento,
+      intentoActivo: intento,
+      generandoDesde: now,
+      error: null,
+      updatedAt: now,
+    })
+    await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, {
+      certificateId,
+      intento,
+      ...(driveFolderId ? { driveFolderId } : {}),
+    })
+    programados += 1
+  }
+  if (certificateIds.length > TAMANO_LOTE_CERTIFICADOS) {
+    await ctx.scheduler.runAfter(0, internal.pt.certificates.scheduleCertificatesBatch, {
+      certificateIds: certificateIds.slice(TAMANO_LOTE_CERTIFICADOS),
+      ...(args.ahora !== undefined ? { ahora: args.ahora } : {}),
+      ...(driveFolderId ? { driveFolderId } : {}),
+      ...(errorCarpeta ? { errorCarpeta } : {}),
+    })
+  }
+  return { programados, fallidos }
+}
+
 export const scheduleCertificatesBatch = internalMutation({
   args: {
     certificateIds: v.array(v.id('ptCertificados')),
@@ -120,46 +172,7 @@ export const scheduleCertificatesBatch = internalMutation({
     errorCarpeta: v.optional(v.string()),
     ahora: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
-    const now = args.ahora ?? Date.now()
-    if (args.errorCarpeta) {
-      let fallidos = 0
-      for (const certificateId of args.certificateIds) {
-        const row = await ctx.db.get(certificateId)
-        if (!row || !certificadoReintentable(row, now)) continue
-        await ctx.db.patch(certificateId, {
-          estado: 'fallido',
-          intentoActivo: null,
-          generandoDesde: null,
-          error: args.errorCarpeta.slice(0, 500),
-          updatedAt: now,
-        })
-        fallidos += 1
-      }
-      return { programados: 0, fallidos }
-    }
-    let programados = 0
-    for (const certificateId of args.certificateIds) {
-      const row = await ctx.db.get(certificateId)
-      if (!row || !certificadoReintentable(row, now)) continue
-      const intento = row.intentos + 1
-      await ctx.db.patch(certificateId, {
-        estado: 'generando',
-        intentos: intento,
-        intentoActivo: intento,
-        generandoDesde: now,
-        error: null,
-        updatedAt: now,
-      })
-      await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, {
-        certificateId,
-        intento,
-        ...(args.driveFolderId ? { driveFolderId: args.driveFolderId } : {}),
-      })
-      programados += 1
-    }
-    return { programados, fallidos: 0 }
-  },
+  handler: programarLoteCertificados,
 })
 
 /**
@@ -441,22 +454,11 @@ export const retryRoundCertificates = mutation({
     const elegibles = rows.filter((row) => certificadoReintentable(row, now))
     if (!elegibles.length) return { reprogramados: 0 }
     if (ronda.certificadosDriveFolderId) {
-      for (const row of elegibles) {
-        const intento = row.intentos + 1
-        await ctx.db.patch(row._id, {
-          estado: 'generando',
-          intentos: intento,
-          intentoActivo: intento,
-          generandoDesde: now,
-          error: null,
-          updatedAt: now,
-        })
-        await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, {
-          certificateId: row._id,
-          intento,
-          driveFolderId: ronda.certificadosDriveFolderId,
-        })
-      }
+      await programarLoteCertificados(ctx, {
+        certificateIds: elegibles.map((row) => row._id),
+        driveFolderId: ronda.certificadosDriveFolderId,
+        ...(ahora !== undefined ? { ahora } : {}),
+      })
       return { reprogramados: elegibles.length }
     }
     await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.prepareBatch, {
