@@ -351,6 +351,112 @@ describe('paso a documentación pendiente en todas las entradas', () => {
   })
 })
 
+describe('bloqueos operativos del paso a documentación pendiente', () => {
+  const codigosDefinitivos = {
+    clave: 'codigos_definitivos', codigo: 'F-PSEA-07', motivo: 'Verifique que los códigos sean únicos y definitivos.',
+  }
+  const planFinalizado = {
+    clave: 'plan_finalizado', codigo: 'F-PSEA-06', motivo: 'Finalice el plan de ronda y genere su copia de control.',
+  }
+
+  test.each([
+    {
+      nombre: 'participantes esperados',
+      justificaciones: ['F-PSEA-05', 'F-PSEA-05A'],
+      // Sin cupos, F-PSEA-07 también queda pendiente porque exige al menos uno.
+      bloqueos: [{ clave: 'cupos_registrados', codigo: null, motivo: 'Debe identificar participantes esperados.' }, codigosDefinitivos],
+      retirar: (t, rondaId) => t.run(async (ctx) => {
+        const participantes = await ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).collect()
+        for (const participante of participantes) await ctx.db.delete(participante._id)
+      }),
+    },
+    {
+      nombre: 'F-PSEA-06 sin finalizar',
+      bloqueos: [planFinalizado],
+      retirar: (t, rondaId) => t.run(async (ctx) => {
+        const plan = await ctx.db.query('sgcPlanRonda').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).first()
+        await ctx.db.patch(plan!._id, { estado: 'borrador' })
+      }),
+    },
+    {
+      nombre: 'F-PSEA-06 finalizado sin copia de control',
+      bloqueos: [planFinalizado],
+      retirar: (t, rondaId) => t.run(async (ctx) => {
+        const copias = await ctx.db.query('sgcRegistroSnapshots').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect()
+        await ctx.db.delete(copias.find((copia) => copia.tipoRegistro === 'plan_ronda')!._id)
+      }),
+    },
+    {
+      nombre: 'F-PSEA-05 sin cupo reclamado',
+      justificaciones: ['F-PSEA-05A'],
+      bloqueos: [{
+        clave: 'cupos_reclamados', codigo: 'F-PSEA-05',
+        motivo: 'Debe haber al menos un cupo reclamado o una justificación F-PSEA-05.',
+      }],
+      retirar: (t) => t.run(async (ctx) => {
+        const ficha = (await ctx.db.query('fichasRegistro').first())!
+        await ctx.db.patch(ficha.rondaParticipanteId, { workosUserId: 'pendiente:lab' })
+      }),
+    },
+    {
+      nombre: 'F-PSEA-05A sin ficha enviada',
+      bloqueos: [{
+        clave: 'fichas_enviadas', codigo: 'F-PSEA-05A',
+        motivo: 'Complete las fichas de los cupos reclamados o registre una justificación F-PSEA-05A.',
+      }],
+      retirar: (t) => t.run(async (ctx) => {
+        const ficha = (await ctx.db.query('fichasRegistro').first())!
+        await ctx.db.patch(ficha._id, { estado: 'borrador' })
+      }),
+    },
+    {
+      nombre: 'F-PSEA-07 con código provisional',
+      bloqueos: [codigosDefinitivos],
+      retirar: (t) => t.run(async (ctx) => {
+        const ficha = (await ctx.db.query('fichasRegistro').first())!
+        await ctx.db.patch(ficha.rondaParticipanteId, { participantCode: 'provisional-lab' })
+      }),
+    },
+    {
+      nombre: 'F-PSEA-12 sin envío final ni justificación',
+      bloqueos: [{
+        clave: 'envios_finales', codigo: 'F-PSEA-12',
+        motivo: 'Complete los envíos finales o registre una justificación F-PSEA-12.',
+      }],
+      retirar: (t, rondaId) => t.run(async (ctx) => {
+        const justificacion = await ctx.db.query('sgcJustificaciones')
+          .withIndex('by_rondaId_and_formato', (q) => q.eq('rondaId', rondaId).eq('formato', 'F-PSEA-12')).first()
+        await ctx.db.patch(justificacion!._id, { estado: 'retirada' })
+      }),
+    },
+  ] satisfies Array<{
+    nombre: string
+    justificaciones?: Array<'F-PSEA-05' | 'F-PSEA-05A'>
+    bloqueos: Array<{ clave: string; codigo: string | null; motivo: string }>
+    retirar: Operacion
+  }>)('$nombre impide la transición', async ({ justificaciones = [], bloqueos, retirar }) => {
+    const t = nuevaPrueba()
+    const { rondaId, admin } = await sembrarRondaLista(t, 'activa')
+    for (const formato of justificaciones) {
+      await admin.mutation(api.sgc.index.upsertJustificacion, { rondaId, formato, alcance: 'ronda', razon: 'Cupos sin reclamar justificados.' })
+    }
+
+    const consultar = async () => (await admin.query(api.sgc.index.getAvanceExpediente, { rondaId })).cierre
+    const antes = await consultar()
+    expect(antes.paraDocumentacionPendiente).toEqual([])
+    expect(antes.avisosDocumentacionPendiente.map(({ codigo }) => codigo)).toEqual(['EVID-ENVIO'])
+
+    await retirar(t, rondaId)
+    const { paraDocumentacionPendiente } = await consultar()
+    expect(paraDocumentacionPendiente.map(({ clave, codigo, motivo }) => ({ clave, codigo, motivo }))).toEqual(bloqueos)
+    const motivos = bloqueos.map(({ codigo, motivo }) => codigo ? `${codigo}: ${motivo}` : motivo).join(' ')
+    await expect(admin.mutation(api.sgc.index.transitionRondaToDocumentacionPendiente, { rondaId })).rejects.toMatchObject({
+      message: `No se puede pasar a documentación pendiente. Faltan: ${motivos}`,
+    })
+    expect(await estadoRonda(t, rondaId)).toBe('activa')
+  })
+})
+
 describe('alta de ronda: no nace en un estado documental', () => {
   test('createRonda (rondas y agente) rechaza documentación pendiente y cerrada', async () => {
     const t = nuevaPrueba()
