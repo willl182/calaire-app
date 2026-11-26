@@ -4,6 +4,7 @@
 import { revalidatePath } from 'next/cache'
 import { redirect, unstable_rethrow } from 'next/navigation'
 import { rutaDeRonda } from '@/server/archivos-rutas'
+import { retirarArchivoHuerfano } from '@/server/archivos-compensacion'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
 import { TIPOS_PERMITIDOS_POR_DEFECTO } from '@/lib/archivos'
 import {
@@ -19,10 +20,11 @@ export async function subirEvidenciaAction(formData: FormData) {
   await requireAdmin()
   const rondaId = parseText(formData, 'ronda_id')
   const formatoFocus = parseText(formData, 'formato_focus')
+  const archivoId = parseText(formData, 'archivo_id')
   try {
     const serieId = parseText(formData, 'serie_id')
     // F4 (punto 2): subido por trozos con `iniciarSubidaEvidenciaAction`; metadatos de Convex.
-    const archivo = await infoArchivoSubido(parseText(formData, 'archivo_id'))
+    const archivo = await infoArchivoSubido(archivoId)
     await registrarEvidenciaVersion({
       serieId,
       archivoId: archivo.archivoId,
@@ -35,6 +37,7 @@ export async function subirEvidenciaAction(formData: FormData) {
     redirectWith(rondaId, 'success', 'Evidencia registrada.', formatoFocus)
   } catch (error) {
     unstable_rethrow(error)
+    await retirarArchivoHuerfano(archivoId, 'sgc/evidencias')
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la evidencia.', formatoFocus)
   }
 }

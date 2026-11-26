@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 vi.mock('server-only', () => ({}))
 vi.mock('@workos-inc/authkit-nextjs', () => ({ withAuth: vi.fn(async () => ({ accessToken: 'tok' })) }))
-const estado = vi.hoisted(() => ({ llamadas: [] as Array<{ nombre: string; args: Record<string, unknown> }>, fallarRegistro: false }))
+const estado = vi.hoisted(() => ({
+  llamadas: [] as Array<{ nombre: string; args: Record<string, unknown> }>,
+  fallarRegistro: false,
+  respuestaDescarte: { descartado: true, yaDescartado: false } as unknown,
+  fallarDescarte: false,
+}))
 const { llamadas } = estado
 const { subirBytesADrive, trashGoogleDriveFile } = vi.hoisted(() => ({
   subirBytesADrive: vi.fn<(args: unknown) => Promise<{ complete: true; fileId: string; size: number }>>(async () => ({ complete: true as const, fileId: 'drive-evidencia-01', size: 5 })),
@@ -18,6 +23,10 @@ vi.mock('./index', () => ({
       if (nombre === 'agent/index:registrarEvidenciaArchivo') {
         if (estado.fallarRegistro) throw new Error('Serie de evidencia no encontrada.')
         return 'version-1'
+      }
+      if (nombre === 'agent/index:descartarArchivoEvidencia') {
+        if (estado.fallarDescarte) throw new Error('Timeout de red')
+        return estado.respuestaDescarte
       }
       return null
     }),
@@ -39,6 +48,8 @@ const { rutaArchivoAgente, subirEvidenciaAgente, descargarEvidenciaAgente, MAXIM
 beforeEach(() => {
   llamadas.length = 0
   estado.fallarRegistro = false
+  estado.fallarDescarte = false
+  estado.respuestaDescarte = { descartado: true, yaDescartado: false }
   subirBytesADrive.mockClear()
   trashGoogleDriveFile.mockClear()
 })
@@ -71,12 +82,34 @@ describe('API de agentes: archivos', () => {
     expect(subirBytesADrive).not.toHaveBeenCalled()
   })
 
-  test('si el registro falla: descarta el pendiente y manda el binario a la papelera', async () => {
+  test('si el registro falla y el descarte se confirma: manda el binario a la papelera y confirma', async () => {
     estado.fallarRegistro = true
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
     expect(r.status).toBe(400)
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
+    expect(llamadas.map((l) => l.nombre)).toContain('agent/index:confirmarPapeleraEvidencia')
     expect(trashGoogleDriveFile).toHaveBeenCalledWith('drive-evidencia-01')
+  })
+
+  test('H2 punto 7: si registrarEvidenciaArchivo ya aplicó (descarte devuelve ya_activo), conserva el binario en Drive', async () => {
+    estado.fallarRegistro = true
+    estado.respuestaDescarte = { descartado: false, motivo: 'ya_activo' }
+    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    expect(r.status).toBe(400)
+    expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
+    expect(trashGoogleDriveFile).not.toHaveBeenCalled()
+  })
+
+  test('H2 punto 7: si descartarArchivoEvidencia falla o devuelve resultado incierto, no toca la papelera', async () => {
+    estado.fallarRegistro = true
+    estado.fallarDescarte = true
+    await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    expect(trashGoogleDriveFile).not.toHaveBeenCalled()
+
+    estado.fallarDescarte = false
+    estado.respuestaDescarte = null
+    await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    expect(trashGoogleDriveFile).not.toHaveBeenCalled()
   })
 
   test('descarga: consulta `agent/index:accesoEvidencia`; sin acceso, 404', async () => {

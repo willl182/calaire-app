@@ -399,7 +399,38 @@ export async function getGoogleDriveFileAppProperties(fileId: string): Promise<R
   return body?.appProperties ?? {}
 }
 
+/**
+ * Busca un binario activo en Drive por `appProperties.calaireArchivoId` (p. ej. para
+ * recuperar una confirmación perdida en el último trozo).
+ */
+export async function findGoogleDriveFileByCalaireId(calaireArchivoId: string): Promise<{ id: string; size: number } | null> {
+  const config = getConfig()
+  const params: Record<string, string | boolean | null | undefined> = {
+    q: `appProperties has { key='calaireArchivoId' and value='${escapeQueryValue(calaireArchivoId)}' } and trashed = false`,
+    pageSize: '5',
+    fields: 'files(id,size)',
+    includeItemsFromAllDrives: true,
+  }
+  if (config.sharedDriveId) {
+    params.corpora = 'drive'
+    params.driveId = config.sharedDriveId
+  }
+  const result = (await driveRequest('/files', { method: 'GET' }, params)) as { files?: Array<{ id?: string; size?: string }> }
+  const found = result.files?.find((f) => Boolean(f.id))
+  if (!found?.id) return null
+  return { id: found.id, size: found.size ? Number(found.size) : 0 }
+}
+
 /** Manda el archivo a la papelera de Drive (recuperable; no es borrado definitivo). */
 export async function trashGoogleDriveFile(fileId: string) {
-  await driveRequest(`/files/${encodeURIComponent(fileId)}`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) })
+  const accessToken = await getAccessToken()
+  const response = await fetch(driveUrl(`/files/${encodeURIComponent(fileId)}`), {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trashed: true }),
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new GoogleDriveHttpError(response.status, driveErrorMessage(body, 'Google Drive rechazo mover el archivo a la papelera.'))
+  }
 }

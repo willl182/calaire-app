@@ -6,7 +6,7 @@ import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { normalizeCodigoDocumento, requireParticipanteOAdmin, requireSgcManage, requireSgcViewer, writeAudit } from './shared'
 import { esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
-import { MENSAJE_STORAGE_RECHAZADO, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
+import { MENSAJE_STORAGE_RECHAZADO, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
 
 const DRIVE_ROOT_CODIGO = 'DRIVE_ROOT'
 
@@ -590,6 +590,13 @@ export const upsertDriveRecursoConfig = {
 
     if (existing) {
       await vincularDefinitivo(existing._id)
+      const anteriorArchivoId =
+        existing.definitivo && 'archivoId' in existing.definitivo ? existing.definitivo.archivoId : null
+      const nuevoArchivoId =
+        definitivoNormalizado && 'archivoId' in definitivoNormalizado ? definitivoNormalizado.archivoId : null
+      if (definitivoChanged && anteriorArchivoId && anteriorArchivoId !== nuevoArchivoId) {
+        await retirarArchivoVinculado(ctx, anteriorArchivoId, { entidadTipo: 'sgcDriveRecursos', entidadId: existing._id })
+      }
       await ctx.db.patch(existing._id, patch)
       const evento = definitivoChanged
         ? 'sgc.drive.definitivo_registrado'

@@ -87,15 +87,60 @@ export const registrarEvidenciaArchivoDefinition = defineAgentMutation({
   },
 })
 
-/** Si la subida a Drive falla, Next marca el pendiente como retirado. */
+/**
+ * Si el registro falla, Next intenta descartar el `pendiente`. Devuelve un estado
+ * explícito para que Next solo mande el binario a la papelera cuando el descarte quedó
+ * confirmado de forma inequívoca (nunca si `registrarEvidenciaArchivo` ya activó la versión).
+ */
 export const descartarArchivoEvidenciaDefinition = defineAgentMutation({
+  args: {
+    ...servidorArg,
+    apiKey: v.string(),
+    archivoId: v.id('archivos'),
+    driveFileId: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const agent = await requireAgentAdmin(ctx, args.apiKey)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.subidoPor !== subidorAgente(agent.email)) {
+      return { descartado: false as const, motivo: 'no_encontrado' as const }
+    }
+    if (archivo.estado === 'activo') {
+      return { descartado: false as const, motivo: 'ya_activo' as const }
+    }
+    if (archivo.estado === 'retirado' || archivo.estado === 'fallido') {
+      return { descartado: true as const, yaDescartado: true as const }
+    }
+    const driveIdValido = args.driveFileId && /^[A-Za-z0-9_-]{10,200}$/.test(args.driveFileId)
+      ? args.driveFileId
+      : (archivo.driveFileId ?? null)
+    await ctx.db.patch(args.archivoId, {
+      estado: 'retirado',
+      driveFileId: driveIdValido,
+      driveSesionUrl: null,
+      retiradoAt: Date.now(),
+      retiradoPor: subidorAgente(agent.email),
+      // Queda `papeleraPendiente: true` para reintento por el cron si Drive falla o si
+      // la subida se completó justo antes del error (búsqueda por calaireArchivoId).
+      papeleraPendiente: true,
+      papeleraIntentos: 0,
+      papeleraError: null,
+    })
+    return { descartado: true as const, yaDescartado: false as const }
+  },
+})
+
+/** Marca completado el envío a papelera tras un descarte confirmado desde la API de agentes. */
+export const confirmarPapeleraEvidenciaDefinition = defineAgentMutation({
   args: { ...servidorArg, apiKey: v.string(), archivoId: v.id('archivos') },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
     const agent = await requireAgentAdmin(ctx, args.apiKey)
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || archivo.estado !== 'pendiente' || archivo.subidoPor !== subidorAgente(agent.email)) return null
-    await ctx.db.patch(args.archivoId, { estado: 'retirado', retiradoAt: Date.now(), retiradoPor: subidorAgente(agent.email) })
+    if (!archivo || archivo.subidoPor !== subidorAgente(agent.email)) return null
+    if (archivo.estado !== 'retirado' && archivo.estado !== 'fallido') return null
+    await ctx.db.patch(args.archivoId, { papeleraPendiente: false, papeleraAt: Date.now(), papeleraError: null })
     return null
   },
 })

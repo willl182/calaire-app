@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation'
 import { isAdmin, requireAuth } from '@/server/auth'
 import { importPtScoreDraft, previewPtScoreImport, publishPtResults, registrarPtGeneralReport } from '@/server/rondas'
 import { rutaDeRonda } from '@/server/archivos-rutas'
+import { retirarArchivoHuerfano } from '@/server/archivos-compensacion'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
 import { parsePtScoresCsv } from '@/server/rondas/pt-scores-csv'
 
@@ -34,15 +35,17 @@ export async function importPtScoresAction(formData: FormData) {
 export async function uploadPtReportAction(formData: FormData) {
   await admin()
   const rondaId = String(formData.get('ronda_id') ?? '')
+  const archivoId = String(formData.get('archivo_id') ?? '').trim()
   try {
     // F4 (punto 2): subido por trozos con `iniciarSubidaInformePtAction`; metadatos de Convex.
-    const archivo = await infoArchivoSubido(String(formData.get('archivo_id') ?? ''))
+    const archivo = await infoArchivoSubido(archivoId)
     if (archivo.mimeType !== 'application/pdf') throw new Error('El informe debe ser PDF.')
     await registrarPtGeneralReport(rondaId, archivo)
     revalidatePath(`/dashboard/rondas/${rondaId}/resultados`)
     redirect(url(rondaId, 'success', 'Informe general registrado.'))
   } catch (error) {
     if (error && typeof error === 'object' && 'digest' in error) throw error
+    await retirarArchivoHuerfano(archivoId, 'resultados')
     redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo subir el informe.'))
   }
 }

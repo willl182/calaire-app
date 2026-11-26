@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { carpetaArchivosDrive, driveConfigurado, moverAPapeleraDrive, subirArchivoDrive } from './driveNode'
+import {
+  buscarArchivosPorCalaireId,
+  carpetaArchivosDrive,
+  driveConfigurado,
+  DriveNodeHttpError,
+  limpiarCacheTokenDriveNode,
+  moverAPapeleraDrive,
+  subirArchivoDrive,
+} from './driveNode'
 
 const env = {
   GOOGLE_DRIVE_AUTH_MODE: 'oauth',
@@ -9,7 +17,11 @@ const env = {
   GOOGLE_DRIVE_ROOT_FOLDER_ID: 'raiz',
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  limpiarCacheTokenDriveNode()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
 
 describe('driveNode (Convex)', () => {
   test('driveConfigurado exige raíz y credenciales completas', () => {
@@ -86,7 +98,7 @@ describe('driveNode (Convex)', () => {
     expect(busquedas.every((b) => b.searchParams.get('orderBy') === 'createdTime' && b.searchParams.get('driveId') === 'unidad' && b.searchParams.get('corpora') === 'drive')).toBe(true)
   })
 
-  test('moverAPapeleraDrive: PATCH trashed sin borrar; error si Drive lo rechaza', async () => {
+  test('moverAPapeleraDrive: PATCH trashed sin borrar; error con status si Drive lo rechaza', async () => {
     const llamadas: Array<{ url: string; init?: RequestInit }> = []
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
       const u = String(url)
@@ -99,5 +111,51 @@ describe('driveNode (Convex)', () => {
     expect(patch.url).toContain('/drive/v3/files/f1?supportsAllDrives=true')
     expect(JSON.parse(String(patch.init?.body))).toEqual({ trashed: true })
     await expect(moverAPapeleraDrive('malo', env)).rejects.toThrow('(404)')
+    await expect(moverAPapeleraDrive('malo', env)).rejects.toBeInstanceOf(DriveNodeHttpError)
+  })
+
+  test('H2 punto 6: buscarArchivosPorCalaireId consulta por appProperties y respeta unidad compartida', async () => {
+    let urlVista: URL | null = null
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      urlVista = new URL(u)
+      return Response.json({ files: [{ id: 'drive-huerfano-1' }] })
+    }))
+    const ids = await buscarArchivosPorCalaireId('arch_123', { ...env, GOOGLE_DRIVE_SHARED_DRIVE_ID: 'unidad-x' })
+    expect(ids).toEqual(['drive-huerfano-1'])
+    expect(urlVista!.searchParams.get('q')).toBe("appProperties has { key='calaireArchivoId' and value='arch_123' } and trashed = false")
+    expect(urlVista!.searchParams.get('driveId')).toBe('unidad-x')
+    expect(urlVista!.searchParams.get('corpora')).toBe('drive')
+  })
+
+  test('M3: reutiliza el token dentro de la ejecución, lo renueva al caducar y envía AbortSignal en cada fetch', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-26T12:00:00Z'))
+    let tokenCalls = 0
+    const signals: Array<AbortSignal | null | undefined> = []
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      signals.push(init?.signal)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) {
+        tokenCalls += 1
+        return Response.json({ access_token: `tok-${tokenCalls}`, expires_in: 300 })
+      }
+      if (u.includes('/drive/v3/files?')) return Response.json({ files: [{ id: 'f-buscado' }] })
+      return Response.json({ id: 'f-ok' })
+    }))
+
+    await moverAPapeleraDrive('f1', env)
+    await moverAPapeleraDrive('f2', env)
+    await buscarArchivosPorCalaireId('arch-1', env)
+    expect(tokenCalls).toBe(1)
+    expect(signals.length).toBeGreaterThanOrEqual(4)
+    expect(signals.every((s) => s instanceof AbortSignal)).toBe(true)
+
+    // Al avanzar más allá de `expires_in - margen` (300s - 120s = 180s), solicita token nuevo.
+    vi.advanceTimersByTime(181_000)
+    await moverAPapeleraDrive('f3', env)
+    expect(tokenCalls).toBe(2)
   })
 })

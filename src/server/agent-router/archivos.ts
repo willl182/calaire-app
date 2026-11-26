@@ -4,7 +4,7 @@ import { anyApi, type FunctionReference } from 'convex/server'
 import { inferirMimeType } from '@/lib/archivos'
 import { ArchivoError, carpetaArchivos, servidor, servirAcceso, subirBytesADrive, type Acceso } from '@/server/files'
 import { leerCuerpoAcotado, respuestaError } from '@/server/files-http'
-import { trashGoogleDriveFile } from '@/server/google-drive'
+import { GoogleDriveHttpError, trashGoogleDriveFile } from '@/server/google-drive'
 import { getConvex } from './index'
 
 // F4 (#6 y punto 3): archivos de la API de agentes con el servicio común de Drive.
@@ -70,8 +70,38 @@ export async function subirEvidenciaAgente(apiKey: string, serieId: string, requ
     })
     return Response.json({ evidenciaVersionId, archivoId: creado.archivoId, nombre, mimeType, tamano: bytes.byteLength, hash }, { status: 201 })
   } catch (error) {
-    if (pendiente) await mutacion('descartarArchivoEvidencia', { apiKey, servidor: servidor(), archivoId: pendiente }).catch(() => undefined)
-    if (driveFileId) await trashGoogleDriveFile(driveFileId).catch((e) => console.error('[agent/archivos] no se mandó a la papelera', driveFileId, e))
+    // H2 (punto 7): solo se manda a la papelera de Drive cuando Convex confirmó de forma
+    // inequívoca el descarte. Si `registrarEvidenciaArchivo` ya aplicó (y se perdió la
+    // respuesta), el descarte devuelve `descartado: false` y el binario vigente se conserva.
+    let descarteConfirmado = false
+    if (pendiente) {
+      try {
+        const res = await mutacion<{ descartado?: boolean; motivo?: string } | null>('descartarArchivoEvidencia', {
+          apiKey,
+          servidor: servidor(),
+          archivoId: pendiente,
+          ...(driveFileId ? { driveFileId } : {}),
+        })
+        descarteConfirmado = Boolean(res && res.descartado === true)
+        if (!descarteConfirmado) {
+          console.error('[agent/archivos] descarte no confirmado; se conserva el binario en Drive', { archivoId: pendiente, driveFileId, res })
+        }
+      } catch (e) {
+        console.error('[agent/archivos] no se confirmó el descarte; se conserva el binario en Drive', { archivoId: pendiente, driveFileId }, e)
+      }
+    }
+    if (descarteConfirmado && driveFileId && pendiente) {
+      try {
+        try {
+          await trashGoogleDriveFile(driveFileId)
+        } catch (e) {
+          if (!(e instanceof GoogleDriveHttpError && e.status === 404)) throw e
+        }
+        await mutacion('confirmarPapeleraEvidencia', { apiKey, servidor: servidor(), archivoId: pendiente }).catch(() => undefined)
+      } catch (e) {
+        console.error('[agent/archivos] no se mandó a la papelera', driveFileId, e)
+      }
+    }
     return errorAgente(error)
   }
 }

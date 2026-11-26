@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 const m = vi.hoisted(() => ({
   registrar: vi.fn<(args: unknown) => Promise<string>>(async () => 'version-1'),
+  retirar: vi.fn<(id: string, opciones?: { soloSinVincular?: boolean }) => Promise<undefined>>(async () => undefined),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/auth', () => ({ requireAuth: vi.fn(async () => ({ user: { id: 'u1' } })), isAdmin: () => true }))
@@ -11,6 +12,7 @@ vi.mock('@/server/archivos-rutas', () => ({ rutaDeRonda: vi.fn(async () => ['Ron
 vi.mock('@/server/files', () => ({
   iniciarSubidaSegura: vi.fn(),
   infoArchivoSubido: vi.fn(async (id: string) => ({ archivoId: id, nombre: 'acta.pdf', mimeType: 'application/pdf', tamano: 3 })),
+  retirar: m.retirar,
 }))
 vi.mock('@/server/sgc', () => ({
   getEvidenciaVersionContext: vi.fn(),
@@ -42,19 +44,23 @@ async function destino(accion: Promise<unknown>) {
 beforeEach(() => {
   m.registrar.mockReset()
   m.registrar.mockResolvedValue('version-1')
+  m.retirar.mockReset()
+  m.retirar.mockResolvedValue(undefined)
 })
 
 describe('subirEvidenciaAction', () => {
-  test('éxito: redirige con success (no con el NEXT_REDIRECT como error)', async () => {
+  test('éxito: redirige con success sin retirar el archivo vinculado', async () => {
     const url = await destino(subirEvidenciaAction(datos()))
     expect(url).toContain('/dashboard/rondas/ronda1/sgc?success=')
     expect(url).not.toContain('error=')
     expect(m.registrar).toHaveBeenCalledWith(expect.objectContaining({ serieId: 'serie1', archivoId: 'archivo1234567890' }))
+    expect(m.retirar).not.toHaveBeenCalled()
   })
 
-  test('fallo del registro: redirige con el mensaje de error', async () => {
+  test('fallo del registro: retira el archivo sin vincular y redirige con el mensaje de error', async () => {
     m.registrar.mockRejectedValue(new Error('Serie de evidencia no encontrada.'))
     const url = await destino(subirEvidenciaAction(datos()))
     expect(url).toContain('error=Serie+de+evidencia+no+encontrada.')
+    expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 })

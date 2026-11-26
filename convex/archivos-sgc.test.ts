@@ -2,8 +2,9 @@
 
 import { convexTest } from 'convex-test'
 import { describe, expect, test } from 'vitest'
-import { api } from './_generated/api'
+import { api, internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
+import { CORTE_HUERFANOS_MS } from './archivos/limpieza'
 import schema from './schema'
 
 const SERVIDOR = process.env.ARCHIVOS_SERVER_SECRET!
@@ -110,10 +111,60 @@ describe('F-PSEA-19 en Drive', () => {
       s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, archivoId, storageId, fileName: 'a.pdf', contentType: 'application/pdf', size: 4 }),
     ).rejects.toThrow(/Google Drive/)
   })
+
+  test('I1: DOCX regenerable se retira al regenerar y al actualizar el acta; PDF firmado se conserva activo como historial sin quedar visible al participante', async () => {
+    const { t, rondaId, staff: s, admin: a, userA } = await preparar()
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-19', nombre: 'F19', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-19', webUrl: null, templateUrl: null, notas: null,
+    })
+    const { actaId } = await s.mutation(api.sgc.index.inicializarActaInicio, { rondaId })
+    const datosActa = {
+      actaId,
+      fecha: '2026-08-01',
+      lugar: 'Laboratorio Calaire',
+      textoInicio: 'Se declara formalmente iniciada la ronda.',
+      organizadores: [
+        { nombre: 'Org 1', entidad: 'Calaire' },
+        { nombre: 'Org 2', entidad: 'Calaire' },
+      ],
+    }
+    await s.mutation(api.sgc.index.actualizarActaInicio, datosActa)
+
+    // 1. Reemplazar DOCX retira el anterior con papelera pendiente.
+    const mimeDocx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const docx1 = await subir(s, { nombre: 'acta1.docx', mimeType: mimeDocx, tamano: 100, rondaId })
+    const docx2 = await subir(s, { nombre: 'acta2.docx', mimeType: mimeDocx, tamano: 120, rondaId })
+    await s.mutation(api.sgc.index.registrarDocxActaInicio, { actaId, archivoId: docx1, fileName: 'acta1.docx', contentType: mimeDocx, size: 100 })
+    await s.mutation(api.sgc.index.registrarDocxActaInicio, { actaId, archivoId: docx2, fileName: 'acta2.docx', contentType: mimeDocx, size: 120 })
+    expect(await t.run((ctx) => ctx.db.get(docx1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(docx2))).toMatchObject({ estado: 'activo' })
+
+    // 2. Reemplazar PDF firmado CONSERVA pdf1 activo como historial.
+    const pdf1 = await subir(s, { nombre: 'firmada1.pdf', mimeType: 'application/pdf', tamano: 200, rondaId })
+    const pdf2 = await subir(s, { nombre: 'firmada2.pdf', mimeType: 'application/pdf', tamano: 210, rondaId })
+    await s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, archivoId: pdf1, fileName: 'firmada1.pdf', contentType: 'application/pdf', size: 200 })
+    await s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, archivoId: pdf2, fileName: 'firmada2.pdf', contentType: 'application/pdf', size: 210 })
+    expect(await t.run((ctx) => ctx.db.get(pdf1))).toMatchObject({ estado: 'activo' })
+    expect(await t.run((ctx) => ctx.db.get(pdf2))).toMatchObject({ estado: 'activo' })
+
+    // 3. Al publicar el acta, el participante solo puede ver el PDF vigente (pdf2), NO el antiguo (pdf1); el equipo ve ambos.
+    await a.mutation(api.sgc.index.cambiarPublicacionActaInicio, { actaId, publicaParticipante: true })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: pdf2 })).toMatchObject({ nombre: 'firmada2.pdf' })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: pdf1 })).toBeNull()
+    expect(await s.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: pdf1 })).toMatchObject({ nombre: 'firmada1.pdf' })
+
+    // 4. Al actualizar el acta, el DOCX vigente se retira, pero el PDF firmado sigue activo (y deja de ser visible para participantes).
+    await s.mutation(api.sgc.index.actualizarActaInicio, { ...datosActa, textoInicio: 'Texto ajustado.' })
+    expect(await t.run((ctx) => ctx.db.get(docx2))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(pdf2))).toMatchObject({ estado: 'activo' })
+    expect(await t.run((ctx) => ctx.db.get(pdf1))).toMatchObject({ estado: 'activo' })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: pdf2 })).toBeNull()
+    expect(await s.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: pdf2 })).toMatchObject({ nombre: 'firmada2.pdf' })
+  })
 })
 
-describe('evidencias SGC', () => {
-  test('nueva versión en Drive y versión heredada en Convex Storage', async () => {
+describe('evidencias SGC y documentos SGC (historial conservado)', () => {
+  test('nueva versión en Drive y versión heredada en Convex Storage; historial de evidencias NO se retira', async () => {
     const { t, rondaId, staff: s } = await preparar()
     const serieId = await t.run((ctx) =>
       ctx.db.insert('sgcEvidenciaSeries', { rondaId, formato: 'F-PSEA-20', seccion: null, nombre: 'F20', requerida: true, publicaParticipante: false, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' }),
@@ -129,6 +180,254 @@ describe('evidencias SGC', () => {
     expect(nueva).toMatchObject({ archivoId, storageId: null })
     expect(await s.query(api.sgc.index.getDownloadUrl, { evidenciaVersionId: nueva!._id })).toBe(`/api/archivos/${archivoId}`)
     expect(await s.query(api.sgc.index.getDownloadUrl, { evidenciaVersionId: heredada })).toMatch(/^https?:\/\//)
+
+    // Subir v3 reemplaza a v2 como vigente, pero v2 permanece activo como historial.
+    const archivoV3 = await subir(s, { nombre: 'v3.pdf', mimeType: 'application/pdf', tamano: 25, rondaId })
+    await s.mutation(api.sgc.index.registrarEvidenciaVersion, { serieId, archivoId: archivoV3, fileName: 'v3.pdf', contentType: 'application/pdf', size: 25, hash: null })
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ estado: 'activo' })
+    expect(await t.run((ctx) => ctx.db.get(archivoV3))).toMatchObject({ estado: 'activo' })
+  })
+
+  test('H2 (punto 3): versiones oficiales de documentos SGC conservan historial en activo', async () => {
+    const { t, staff: s } = await preparar()
+    const documentoId = await t.run((ctx) =>
+      ctx.db.insert('documentosSgc', {
+        codigo: 'P-PSEA-01',
+        nombre: 'Procedimiento prueba',
+        proceso: 'Operacion',
+        tipo: 'procedimiento',
+        estado: 'vigente',
+        visibilidad: 'interna',
+        propietario: 'Calaire',
+        criticidad: 'media',
+        createdAt: 0,
+        createdBy: 's',
+        updatedAt: 0,
+        updatedBy: 's',
+      }),
+    )
+    const v1 = await subir(s, { nombre: 'doc-v1.pdf', mimeType: 'application/pdf', tamano: 30 })
+    const v2 = await subir(s, { nombre: 'doc-v2.pdf', mimeType: 'application/pdf', tamano: 35 })
+    await s.mutation(api.sgc.index.registrarDocumentoSgcVersion, {
+      documentoId, fechaVigencia: '2026-01-01', resumenCambios: 'v1', storageId: null, archivoId: v1, fileName: 'doc-v1.pdf', contentType: 'application/pdf', size: 30, hash: null,
+    })
+    await s.mutation(api.sgc.index.registrarDocumentoSgcVersion, {
+      documentoId, fechaVigencia: '2026-06-01', resumenCambios: 'v2', storageId: null, archivoId: v2, fileName: 'doc-v2.pdf', contentType: 'application/pdf', size: 35, hash: null,
+    })
+    expect(await t.run((ctx) => ctx.db.get(v1))).toMatchObject({ estado: 'activo' })
+    expect(await t.run((ctx) => ctx.db.get(v2))).toMatchObject({ estado: 'activo' })
+  })
+})
+
+describe('H2 (punto 3) + B1: recurso definitivo Drive SGC y F-PSEA-21', () => {
+  test('B1 (c, d): definitivo propio del recurso sí se retira al reemplazarlo; reemplazar por el mismo archivo no lo retira', async () => {
+    const { t, rondaId, staff: s } = await preparar()
+    const def1 = await subir(s, { nombre: 'f20-v1.pdf', mimeType: 'application/pdf', tamano: 50, rondaId })
+    const def2 = await subir(s, { nombre: 'f20-v2.pdf', mimeType: 'application/pdf', tamano: 60, rondaId })
+
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-20', nombre: 'F20', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-20', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { archivoId: def1, fileName: 'f20-v1.pdf', contentType: 'application/pdf', size: 50, tipo: 'pdf' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(def1))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcDriveRecursos', entidadId: recursoId })
+
+    // B1 (d): volver a guardar con el mismo archivo (incluso cambiando `tipo`) NO lo retira.
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      recursoId, rondaId, codigo: 'F-PSEA-20', nombre: 'F20', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-20', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { archivoId: def1, fileName: 'f20-v1.pdf', contentType: 'application/pdf', size: 50, tipo: 'archivo' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(def1))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcDriveRecursos', entidadId: recursoId })
+
+    // B1 (c): reemplazar por otro archivo sí retira def1 (pertenece a sgcDriveRecursos).
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      recursoId, rondaId, codigo: 'F-PSEA-20', nombre: 'F20', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-20', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { archivoId: def2, fileName: 'f20-v2.pdf', contentType: 'application/pdf', size: 60, tipo: 'pdf' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(def1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(def2))).toMatchObject({ estado: 'activo', entidadId: recursoId })
+
+    // Reemplazar definitivo por enlace externo también retira def2.
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      recursoId, rondaId, codigo: 'F-PSEA-20', nombre: 'F20', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-20', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { webUrl: 'https://docs.google.com/document/d/abc123456789/edit', driveFileId: 'abc123456789', tipo: 'gdoc' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(def2))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+  })
+
+  test('B1 (a): cambiar el definitivo del recurso F-PSEA-19 por otro archivo y por URL NO retira el PDF firmado del acta', async () => {
+    const { t, rondaId, staff: s } = await preparar()
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-19', nombre: 'Acta de inicio', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-19', webUrl: null, templateUrl: null, notas: null,
+    })
+    const { actaId } = await s.mutation(api.sgc.index.inicializarActaInicio, { rondaId })
+    const pdfActa1 = await subir(s, { nombre: 'acta-firmada-1.pdf', mimeType: 'application/pdf', tamano: 200, rondaId })
+    await s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, {
+      actaId, archivoId: pdfActa1, fileName: 'acta-firmada-1.pdf', contentType: 'application/pdf', size: 200,
+    })
+
+    // Cambiar definitivo del recurso F-PSEA-19 por otro archivo propio del recurso: el PDF del acta sigue activo.
+    const otroDef = await subir(s, { nombre: 'copia-manual.pdf', mimeType: 'application/pdf', tamano: 150, rondaId })
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      recursoId, rondaId, codigo: 'F-PSEA-19', nombre: 'Acta de inicio', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-19', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { archivoId: otroDef, fileName: 'copia-manual.pdf', contentType: 'application/pdf', size: 150, tipo: 'pdf' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(pdfActa1))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcActasInicio', entidadId: actaId })
+    expect(await t.run((ctx) => ctx.db.get(otroDef))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcDriveRecursos', entidadId: recursoId })
+
+    // Registrar nuevo PDF firmado del acta sí retira `otroDef` (que era propio del recurso), pero conserva `pdfActa1`.
+    const pdfActa2 = await subir(s, { nombre: 'acta-firmada-2.pdf', mimeType: 'application/pdf', tamano: 220, rondaId })
+    await s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, {
+      actaId, archivoId: pdfActa2, fileName: 'acta-firmada-2.pdf', contentType: 'application/pdf', size: 220,
+    })
+    expect(await t.run((ctx) => ctx.db.get(otroDef))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(pdfActa1))).toMatchObject({ estado: 'activo' })
+    expect(await t.run((ctx) => ctx.db.get(pdfActa2))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcActasInicio', entidadId: actaId })
+
+    // Cambiar definitivo del recurso F-PSEA-19 por una URL externa tampoco retira `pdfActa2`.
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      recursoId, rondaId, codigo: 'F-PSEA-19', nombre: 'Acta de inicio', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-19', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { webUrl: 'https://docs.google.com/document/d/externo123456/edit', driveFileId: 'externo123456', tipo: 'gdoc' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(pdfActa2))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcActasInicio', entidadId: actaId })
+  })
+
+  test('B1 (b): cambiar el definitivo del recurso F-PSEA-21 por otro archivo y por URL NO retira la exportación PDF de F-PSEA-21', async () => {
+    const { t, rondaId, staff: s, admin: a } = await preparar()
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-21', nombre: 'F21', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-21', webUrl: null, templateUrl: null, notas: null,
+    })
+    const { relacionId } = await s.mutation(api.sgc.index.inicializarRelacionInstrumentos, { rondaId })
+    const relActual = await s.query(api.sgc.index.getRelacionInstrumentosRonda, { rondaId })
+    for (const [idx, it] of (relActual!.items as Array<{ _id: Id<'sgcInstrumentosRondaItems'>; tipo: 'analizador' | 'aire_cero' | 'calibrador_dinamico' | 'cilindro' | 'otro' }>).entries()) {
+      await s.mutation(api.sgc.index.actualizarInstrumentoRonda, {
+        itemId: it._id, tipo: it.tipo, codigoInterno: `C-${idx}`, marca: 'M', modelo: 'Mod', serialIdentificacion: `SER-${idx}`, observaciones: '',
+      })
+      const fGen = await subir(s, { nombre: `g-${idx}.jpg`, mimeType: 'image/jpeg', tamano: 20, rondaId })
+      const fPla = await subir(s, { nombre: `p-${idx}.jpg`, mimeType: 'image/jpeg', tamano: 20, rondaId })
+      await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: it._id, tipoFoto: 'general', archivoId: fGen, fileName: `g-${idx}.jpg`, contentType: 'image/jpeg', size: 20 })
+      await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: it._id, tipoFoto: 'placa_serial', archivoId: fPla, fileName: `p-${idx}.jpg`, contentType: 'image/jpeg', size: 20 })
+    }
+    await s.mutation(api.sgc.index.enviarRelacionInstrumentosAValidacion, { relacionId, tecnicoNombre: 'Téc' })
+    await a.mutation(api.sgc.index.validarRelacionInstrumentos, { relacionId, coordinadorNombre: 'Coord' })
+    const rev = (await t.run((ctx) => ctx.db.get(relacionId)))!.revision
+
+    const mimeXlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    const pdfExp = await subir(s, { nombre: 'f21-exp.pdf', mimeType: 'application/pdf', tamano: 100, rondaId })
+    const xlsxExp = await subir(s, { nombre: 'f21-exp.xlsx', mimeType: mimeXlsx, tamano: 110, rondaId })
+    await s.mutation(api.sgc.index.registrarExportacionesInstrumentos, {
+      relacionId, revision: rev,
+      pdf: { archivoId: pdfExp, fileName: 'f21-exp.pdf', contentType: 'application/pdf', size: 100 },
+      xlsx: { archivoId: xlsxExp, fileName: 'f21-exp.xlsx', contentType: mimeXlsx, size: 110 },
+    })
+
+    // Cambiar definitivo del recurso F-PSEA-21 por otro archivo: la exportación PDF sigue activa.
+    const otroDef = await subir(s, { nombre: 'f21-manual.pdf', mimeType: 'application/pdf', tamano: 90, rondaId })
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      recursoId, rondaId, codigo: 'F-PSEA-21', nombre: 'F21', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-21', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { archivoId: otroDef, fileName: 'f21-manual.pdf', contentType: 'application/pdf', size: 90, tipo: 'pdf' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(pdfExp))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcInstrumentosRonda', entidadId: relacionId })
+    expect(await t.run((ctx) => ctx.db.get(otroDef))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcDriveRecursos', entidadId: recursoId })
+
+    // Re-exportar F-PSEA-21 copia el nuevo PDF al definitivo y retira `otroDef` (propio del recurso) y las exportaciones anteriores.
+    const pdfExp2 = await subir(s, { nombre: 'f21-exp-2.pdf', mimeType: 'application/pdf', tamano: 105, rondaId })
+    const xlsxExp2 = await subir(s, { nombre: 'f21-exp-2.xlsx', mimeType: mimeXlsx, tamano: 115, rondaId })
+    await s.mutation(api.sgc.index.registrarExportacionesInstrumentos, {
+      relacionId, revision: rev,
+      pdf: { archivoId: pdfExp2, fileName: 'f21-exp-2.pdf', contentType: 'application/pdf', size: 105 },
+      xlsx: { archivoId: xlsxExp2, fileName: 'f21-exp-2.xlsx', contentType: mimeXlsx, size: 115 },
+    })
+    expect(await t.run((ctx) => ctx.db.get(otroDef))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(pdfExp))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(pdfExp2))).toMatchObject({ estado: 'activo' })
+
+    // Cambiar definitivo del recurso F-PSEA-21 por URL externa tampoco retira `pdfExp2`.
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      recursoId, rondaId, codigo: 'F-PSEA-21', nombre: 'F21', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-21', webUrl: null, templateUrl: null, notas: null,
+      definitivo: { webUrl: 'https://docs.google.com/spreadsheets/d/hoja123456/edit', driveFileId: 'hoja123456', tipo: 'gsheet' },
+    })
+    expect(await t.run((ctx) => ctx.db.get(pdfExp2))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcInstrumentosRonda', entidadId: relacionId })
+  })
+
+  test('F-PSEA-21: reemplazo/retiro de fotos, eliminación de instrumento y reemplazo/invalidación de exportaciones retiran archivos', async () => {
+    const { t, rondaId, staff: s, admin: a } = await preparar()
+    // Crear recurso Drive F-PSEA-21 requerido por registrarExportacionesInstrumentos.
+    await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-21', nombre: 'F21', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-21', webUrl: null, templateUrl: null, notas: null,
+    })
+    const { relacionId } = await s.mutation(api.sgc.index.inicializarRelacionInstrumentos, { rondaId })
+    const rel = await s.query(api.sgc.index.getRelacionInstrumentosRonda, { rondaId })
+    const item0 = rel!.items[0]
+
+    // 1. Reemplazo de foto general retira la anterior.
+    const foto1 = await subir(s, { nombre: 'g1.jpg', mimeType: 'image/jpeg', tamano: 40, rondaId })
+    const foto2 = await subir(s, { nombre: 'g2.jpg', mimeType: 'image/jpeg', tamano: 45, rondaId })
+    await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: item0._id, tipoFoto: 'general', archivoId: foto1, fileName: 'g1.jpg', contentType: 'image/jpeg', size: 40 })
+    await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: item0._id, tipoFoto: 'general', archivoId: foto2, fileName: 'g2.jpg', contentType: 'image/jpeg', size: 45 })
+    expect(await t.run((ctx) => ctx.db.get(foto1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(foto2))).toMatchObject({ estado: 'activo' })
+
+    // 2. Retirar foto retira en la misma transacción y devuelve el archivoId.
+    const retirado = await s.mutation(api.sgc.index.retirarFotoInstrumentoRonda, { itemId: item0._id, tipoFoto: 'general' })
+    expect(retirado).toBe(foto2)
+    expect(await t.run((ctx) => ctx.db.get(foto2))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+
+    // 3. Eliminar instrumento retira ambas fotos.
+    const { itemId: itemExtra } = await s.mutation(api.sgc.index.crearInstrumentoRonda, {
+      relacionId, tipo: 'otro', codigoInterno: 'EQ-99', marca: 'M', modelo: 'X', serialIdentificacion: 'S1', observaciones: '',
+    })
+    const fg = await subir(s, { nombre: 'fg.jpg', mimeType: 'image/jpeg', tamano: 30, rondaId })
+    const fp = await subir(s, { nombre: 'fp.jpg', mimeType: 'image/jpeg', tamano: 31, rondaId })
+    await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: itemExtra, tipoFoto: 'general', archivoId: fg, fileName: 'fg.jpg', contentType: 'image/jpeg', size: 30 })
+    await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: itemExtra, tipoFoto: 'placa_serial', archivoId: fp, fileName: 'fp.jpg', contentType: 'image/jpeg', size: 31 })
+    await s.mutation(api.sgc.index.eliminarInstrumentoRonda, { itemId: itemExtra })
+    expect(await t.run((ctx) => ctx.db.get(fg))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(fp))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+
+    // 4. Completar ítems para validar y exportar, luego re-exportar e invalidar.
+    const relActual = await s.query(api.sgc.index.getRelacionInstrumentosRonda, { rondaId })
+    for (const [idx, it] of (relActual!.items as Array<{ _id: Id<'sgcInstrumentosRondaItems'>; tipo: 'analizador' | 'aire_cero' | 'calibrador_dinamico' | 'cilindro' | 'otro' }>).entries()) {
+      await s.mutation(api.sgc.index.actualizarInstrumentoRonda, {
+        itemId: it._id, tipo: it.tipo, codigoInterno: `C-${idx}`, marca: 'M', modelo: 'Mod', serialIdentificacion: `SER-${idx}`, observaciones: '',
+      })
+      const fGen = await subir(s, { nombre: `g-${idx}.jpg`, mimeType: 'image/jpeg', tamano: 20, rondaId })
+      const fPla = await subir(s, { nombre: `p-${idx}.jpg`, mimeType: 'image/jpeg', tamano: 20, rondaId })
+      await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: it._id, tipoFoto: 'general', archivoId: fGen, fileName: `g-${idx}.jpg`, contentType: 'image/jpeg', size: 20 })
+      await s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { itemId: it._id, tipoFoto: 'placa_serial', archivoId: fPla, fileName: `p-${idx}.jpg`, contentType: 'image/jpeg', size: 20 })
+    }
+    await s.mutation(api.sgc.index.enviarRelacionInstrumentosAValidacion, { relacionId, tecnicoNombre: 'Téc' })
+    await a.mutation(api.sgc.index.validarRelacionInstrumentos, { relacionId, coordinadorNombre: 'Coord' })
+    const relVal = await t.run((ctx) => ctx.db.get(relacionId))
+    const rev = relVal!.revision
+
+    const mimeXlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    const pdf1 = await subir(s, { nombre: 'f21-1.pdf', mimeType: 'application/pdf', tamano: 100, rondaId })
+    const xlsx1 = await subir(s, { nombre: 'f21-1.xlsx', mimeType: mimeXlsx, tamano: 110, rondaId })
+    await s.mutation(api.sgc.index.registrarExportacionesInstrumentos, {
+      relacionId, revision: rev,
+      pdf: { archivoId: pdf1, fileName: 'f21-1.pdf', contentType: 'application/pdf', size: 100 },
+      xlsx: { archivoId: xlsx1, fileName: 'f21-1.xlsx', contentType: mimeXlsx, size: 110 },
+    })
+
+    // Re-exportar en la misma revisión retira pdf1 y xlsx1.
+    const pdf2 = await subir(s, { nombre: 'f21-2.pdf', mimeType: 'application/pdf', tamano: 120, rondaId })
+    const xlsx2 = await subir(s, { nombre: 'f21-2.xlsx', mimeType: mimeXlsx, tamano: 130, rondaId })
+    await s.mutation(api.sgc.index.registrarExportacionesInstrumentos, {
+      relacionId, revision: rev,
+      pdf: { archivoId: pdf2, fileName: 'f21-2.pdf', contentType: 'application/pdf', size: 120 },
+      xlsx: { archivoId: xlsx2, fileName: 'f21-2.xlsx', contentType: mimeXlsx, size: 130 },
+    })
+    expect(await t.run((ctx) => ctx.db.get(pdf1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(xlsx1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(pdf2))).toMatchObject({ estado: 'activo' })
+    expect(await t.run((ctx) => ctx.db.get(xlsx2))).toMatchObject({ estado: 'activo' })
+
+    // Editar un ítem invalida la relación y retira pdf2 y xlsx2.
+    await s.mutation(api.sgc.index.actualizarInstrumentoRonda, {
+      itemId: item0._id, tipo: item0.tipo, codigoInterno: 'C-0-edit', marca: 'M', modelo: 'Mod', serialIdentificacion: 'SER-0', observaciones: 'cambio',
+    })
+    expect(await t.run((ctx) => ctx.db.get(pdf2))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(xlsx2))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
   })
 })
 
@@ -140,7 +439,15 @@ describe('ficha: PDF de seguridad social y ARL', () => {
       }),
     )
   }
-  const acompanante = (archivoId: Id<'archivos'>) => ({ sortOrder: 1, nombreCompleto: 'Ana', documentoIdentidad: '1', rol: 'Técnica', seguridadSocialArlArchivoId: archivoId, seguridadSocialArlFileName: 'arl.pdf', seguridadSocialArlContentType: 'application/pdf', seguridadSocialArlSize: 10 })
+  const acompanante = (archivoId?: Id<'archivos'>) => ({
+    sortOrder: 1,
+    nombreCompleto: 'Ana',
+    documentoIdentidad: '1',
+    rol: 'Técnica',
+    ...(archivoId
+      ? { seguridadSocialArlArchivoId: archivoId, seguridadSocialArlFileName: 'arl.pdf', seguridadSocialArlContentType: 'application/pdf', seguridadSocialArlSize: 10 }
+      : {}),
+  })
 
   test('propio: se guarda y se sirve por /api/archivos; ajeno: rechazado', async () => {
     const { t, rondaId, rpA, rpB, userA, userB, admin: a } = await preparar()
@@ -157,5 +464,52 @@ describe('ficha: PDF de seguridad social y ARL', () => {
     expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arlA })).toBeNull()
     expect(await a.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arlA })).not.toBeNull()
     expect(await t.run((ctx) => ctx.db.get(arlA))).toMatchObject({ entidadTipo: 'fichasRegistro', entidadId: fichaA })
+  })
+
+  test('H2 (punto 3): reemplazar o quitar ARL/acompañante retira el PDF y revoca su descarga (participante y admin)', async () => {
+    const { t, rondaId, rpA, userA, admin: a } = await preparar()
+    const fichaA = await ficha(t, rpA)
+    const arl1 = await subir(userA, { nombre: 'arl1.pdf', mimeType: 'application/pdf', tamano: 10, rondaId, rondaParticipanteId: rpA, visibilidad: 'participante' })
+    const arl2 = await subir(userA, { nombre: 'arl2.pdf', mimeType: 'application/pdf', tamano: 10, rondaId, rondaParticipanteId: rpA, visibilidad: 'participante' })
+
+    // 1. Guardar arl1 y luego reemplazar por arl2.
+    await userA.mutation(api.fichas.index.replaceAcompanantes, { fichaId: fichaA, items: [acompanante(arl1)] })
+    await userA.mutation(api.fichas.index.replaceAcompanantes, { fichaId: fichaA, items: [acompanante(arl2)] })
+    expect(await t.run((ctx) => ctx.db.get(arl1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arl1 })).toBeNull()
+    expect(await t.run((ctx) => ctx.db.get(arl2))).toMatchObject({ estado: 'activo' })
+
+    // 2. Quitar al acompañante desde adminReplaceAcompanantes retira arl2.
+    await a.mutation(api.fichas.index.adminReplaceAcompanantes, { fichaId: fichaA, items: [] })
+    expect(await t.run((ctx) => ctx.db.get(arl2))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arl2 })).toBeNull()
+  })
+
+  test('M4: registrar una subida confirmada retirada por el cron (> 24 h) muestra un mensaje claro', async () => {
+    const { t, rondaId, rpA, staff: s, userA } = await preparar()
+    const { actaId } = await s.mutation(api.sgc.index.inicializarActaInicio, { rondaId })
+    const fichaA = await ficha(t, rpA)
+
+    const pdfCad = await subir(s, { nombre: 'tarde.pdf', mimeType: 'application/pdf', tamano: 100, rondaId })
+    const arlCad = await subir(userA, { nombre: 'arl-tarde.pdf', mimeType: 'application/pdf', tamano: 10, rondaId, rondaParticipanteId: rpA, visibilidad: 'participante' })
+    const confirmado = CORTE_HUERFANOS_MS + 60 * 60 * 1000
+    await t.run(async (ctx) => {
+      await ctx.db.patch(pdfCad, { confirmadoAt: confirmado })
+      await ctx.db.patch(arlCad, { confirmadoAt: confirmado })
+    })
+    await t.mutation(internal.archivos.limpieza.retirarHuerfanosSinVincular, { ahora: confirmado + 25 * 60 * 60 * 1000 })
+
+    await expect(
+      s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, archivoId: pdfCad, fileName: 'tarde.pdf', contentType: 'application/pdf', size: 100 }),
+    ).rejects.toThrow('La subida caducó; vuelva a subir el archivo.')
+    await expect(
+      s.mutation(api.sgc.index.upsertDriveRecurso, {
+        rondaId, codigo: 'F-PSEA-20', nombre: 'F20', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-20', webUrl: null, templateUrl: null, notas: null,
+        definitivo: { archivoId: pdfCad, fileName: 'tarde.pdf', contentType: 'application/pdf', size: 100, tipo: 'pdf' },
+      }),
+    ).rejects.toThrow('La subida caducó; vuelva a subir el archivo.')
+    await expect(
+      userA.mutation(api.fichas.index.replaceAcompanantes, { fichaId: fichaA, items: [acompanante(arlCad)] }),
+    ).rejects.toThrow('La subida caducó; vuelva a subir el archivo.')
   })
 })

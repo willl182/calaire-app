@@ -13,6 +13,7 @@ import {
   type RegistroSgc,
 } from '@/server/sgc'
 import { rutaTransversal } from '@/server/archivos-rutas'
+import { esRedirectNext, retirarArchivoHuerfano } from '@/server/archivos-compensacion'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
 import { inferirMimeType, TIPOS_DOCUMENTO_SGC } from '@/lib/archivos'
 
@@ -102,11 +103,12 @@ export async function guardarDocumentoMaestroAction(formData: FormData) {
 export async function registrarVersionOficialAction(formData: FormData) {
   await requireSgcEditor()
   const documentoId = parseText(formData, 'documento_id')
+  const archivoId = parseText(formData, 'archivo_id')
   try {
     if (!documentoId) throw new Error('Selecciona un documento.')
     // F4 (punto 2): subido por trozos con `iniciarSubidaVersionOficialAction`; nombre, tipo y
     // tamaño salen del registro en Convex. F4 (#7): admite Markdown y texto plano.
-    const uploaded = await infoArchivoSubido(parseText(formData, 'archivo_id'))
+    const uploaded = await infoArchivoSubido(archivoId)
     const file = { name: uploaded.nombre, size: uploaded.tamano }
     const mimeType = uploaded.mimeType
     await registrarVersionOficial({
@@ -127,6 +129,8 @@ export async function registrarVersionOficialAction(formData: FormData) {
       fechaVigencia: parseNullable(formData, 'fecha_vigencia'),
     })
   } catch (error) {
+    if (esRedirectNext(error)) throw error
+    await retirarArchivoHuerfano(archivoId, 'sgc/documentos')
     if (documentoId) redirectDocument(documentoId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la version oficial.')
     redirect(`/dashboard/sgc/documentos?error=${encodeURIComponent(error instanceof Error ? error.message : 'No fue posible registrar la version oficial.')}`)
   }

@@ -59,6 +59,29 @@ describe('informe general PT en Drive', () => {
     expect(await userA.query(api.pt.scores.getMiInformeUrl, { rondaId })).toMatchObject({ url: `/api/archivos/${archivoId}` })
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toMatchObject({ nombre: 'informe.pdf' })
   })
+
+  test('H2 (punto 3): reemplazar el informe general retira el archivo anterior con papelera pendiente', async () => {
+    const { t, rondaId, userA, admin: a } = await preparar()
+    await t.run((ctx) => ctx.db.insert('ptEvaluaciones', { rondaId, estado: 'borrador_validado', updatedAt: 0, updatedBy: 's' }))
+
+    const subirInforme = async (nombre: string, driveFileId: string) => {
+      const id = await a.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, nombre, mimeType: 'application/pdf', tamano: 50, driveFolderId: 'c', visibilidad: 'interna', rondaId })
+      await a.mutation(api.archivos.index.registrarSesionSubida, { servidor: SERVIDOR, archivoId: id, driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=s' })
+      await a.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: id, driveFileId, tamano: 50 })
+      return id
+    }
+
+    const informe1 = await subirInforme('informe-v1.pdf', 'drive-inf-1')
+    const informe2 = await subirInforme('informe-v2.pdf', 'drive-inf-2')
+    await a.mutation(api.pt.scores.registrarInformeGeneral, { rondaId, archivoId: informe1, nombreArchivo: 'informe-v1.pdf', contentType: 'application/pdf', size: 50 })
+    await a.mutation(api.pt.scores.registrarInformeGeneral, { rondaId, archivoId: informe2, nombreArchivo: 'informe-v2.pdf', contentType: 'application/pdf', size: 50 })
+
+    expect(await t.run((ctx) => ctx.db.get(informe1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
+    expect(await t.run((ctx) => ctx.db.get(informe2))).toMatchObject({ estado: 'activo' })
+    await a.mutation(api.pt.scores.publicarResultados, { rondaId })
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: informe1 })).toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: informe2 })).toMatchObject({ nombre: 'informe-v2.pdf' })
+  })
 })
 
 describe('migrarStorageAArchivos', () => {

@@ -1,4 +1,4 @@
-import { MENSAJE_STORAGE_RECHAZADO, urlDeRef } from '../archivos/vinculo'
+import { esSubidaCaducadaPorCron, MENSAJE_STORAGE_RECHAZADO, MENSAJE_SUBIDA_CADUCADA, retirarArchivoVinculado, urlDeRef } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import { query, mutation, QueryCtx, MutationCtx } from '../_generated/server'
 import { Doc, Id } from '../_generated/dataModel'
@@ -406,6 +406,9 @@ async function validarArchivosArl(
   for (const item of items) {
     if (!item.seguridadSocialArlArchivoId) continue
     const archivo = await ctx.db.get(item.seguridadSocialArlArchivoId)
+    if (archivo && archivo.rondaParticipanteId === ficha.rondaParticipanteId && esSubidaCaducadaPorCron(archivo)) {
+      throw new Error(MENSAJE_SUBIDA_CADUCADA)
+    }
     if (!archivo || archivo.estado !== 'activo' || archivo.rondaParticipanteId !== ficha.rondaParticipanteId) {
       throw new Error('El PDF de seguridad social y ARL no está disponible.')
     }
@@ -415,6 +418,26 @@ async function validarArchivosArl(
     }
     if (archivo.entidadId && archivo.entidadId !== ficha._id) throw new Error('El PDF de seguridad social y ARL pertenece a otra ficha.')
     if (!archivo.entidadId) await ctx.db.patch(archivo._id, { entidadTipo: 'fichasRegistro', entidadId: ficha._id })
+  }
+}
+
+/** H2 (punto 3): retira los PDF de ARL reemplazados o eliminados junto al acompañante. */
+async function retirarArlDesvinculados(
+  ctx: MutationCtx,
+  fichaId: Id<'fichasRegistro'>,
+  existentes: Array<Doc<'fichasAcompanantes'>>,
+  items: Array<{ seguridadSocialArlArchivoId?: Id<'archivos'> | null }>,
+) {
+  const vigentes = new Set(
+    items.map((item) => item.seguridadSocialArlArchivoId).filter((id): id is Id<'archivos'> => Boolean(id)),
+  )
+  const retirados = new Set<Id<'archivos'>>()
+  for (const fila of existentes) {
+    const id = fila.seguridadSocialArlArchivoId
+    if (id && !vigentes.has(id) && !retirados.has(id)) {
+      retirados.add(id)
+      await retirarArchivoVinculado(ctx, id, { entidadTipo: 'fichasRegistro', entidadId: fichaId })
+    }
   }
 }
 
@@ -450,6 +473,7 @@ export const replaceAcompanantes = mutation({
     await validarArchivosArl(ctx, ficha, items, existing)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
     await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
+    await retirarArlDesvinculados(ctx, fichaId, existing, items)
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })
   },
 })
@@ -486,6 +510,7 @@ export const adminReplaceAcompanantes = mutation({
     await validarArchivosArl(ctx, ficha, items, existing)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
     await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
+    await retirarArlDesvinculados(ctx, fichaId, existing, items)
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })
   },
 })

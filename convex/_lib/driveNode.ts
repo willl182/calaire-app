@@ -3,9 +3,10 @@
 import { createSign } from 'node:crypto'
 
 // F3 (DIAG 4.6): cliente mínimo de Google Drive para actions `'use node'` de Convex
-// (p. ej. certificados generados en Convex). Usa las mismas variables que Next
-// (`GOOGLE_DRIVE_*`), que deben configurarse también en el deployment de Convex.
-// Solo sube archivos pequeños (multipart, < 5 MB) y crea carpetas; no descarga.
+// (p. ej. certificados generados en Convex y papelera en segundo plano). Usa las
+// mismas variables que Next (`GOOGLE_DRIVE_*`), que deben configurarse también en
+// el deployment de Convex. Solo sube archivos pequeños (multipart, < 5 MB), crea
+// carpetas, busca por `calaireArchivoId` y mueve a la papelera; no descarga.
 
 const DRIVE = 'https://www.googleapis.com/drive/v3'
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
@@ -13,10 +14,33 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const SCOPE = 'https://www.googleapis.com/auth/drive'
 export const CARPETA_ARCHIVOS_APP = 'Archivos de la aplicación'
 
+const TIMEOUT_DRIVE_MS = 20_000
+const TIMEOUT_SUBIDA_DRIVE_MS = 60_000
+const MARGEN_CADUCIDAD_TOKEN_MS = 120_000
+const TTL_TOKEN_DEFECTO_MS = 45 * 60 * 1000
+
 type Env = Record<string, string | undefined>
+type TokenCacheEntry = { accessToken: string; expiresAt: number; fetchRef: typeof fetch }
+
+const tokenCache = new Map<string, TokenCacheEntry>()
+const tokenEnCurso = new Map<string, Promise<string>>()
+
+/** Solo para tests. */
+export function limpiarCacheTokenDriveNode() {
+  tokenCache.clear()
+  tokenEnCurso.clear()
+}
 
 export const MENSAJE_DRIVE_NO_CONFIGURADO =
   'Google Drive no está configurado en Convex (GOOGLE_DRIVE_ROOT_FOLDER_ID y credenciales GOOGLE_DRIVE_*). Configúrelo y reintente la generación del certificado.'
+
+/** Error HTTP de Google Drive con código de estado (p. ej. 404 en papelera). */
+export class DriveNodeHttpError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message)
+    this.name = 'DriveNodeHttpError'
+  }
+}
 
 function valor(env: Env, nombre: string) {
   return env[nombre]?.trim() || null
@@ -35,7 +59,14 @@ function base64Url(texto: string | Buffer) {
   return Buffer.from(texto).toString('base64').replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
 }
 
-async function token(env: Env): Promise<string> {
+function claveToken(env: Env) {
+  if (valor(env, 'GOOGLE_DRIVE_AUTH_MODE') === 'oauth') {
+    return `oauth:${valor(env, 'GOOGLE_DRIVE_OAUTH_CLIENT_ID') ?? ''}:${valor(env, 'GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN') ?? ''}`
+  }
+  return `sa:${valor(env, 'GOOGLE_DRIVE_CLIENT_EMAIL') ?? ''}`
+}
+
+async function solicitarToken(env: Env): Promise<{ accessToken: string; ttlMs: number }> {
   let cuerpo: URLSearchParams
   if (valor(env, 'GOOGLE_DRIVE_AUTH_MODE') === 'oauth') {
     cuerpo = new URLSearchParams({
@@ -50,10 +81,41 @@ async function token(env: Env): Promise<string> {
     const firma = createSign('RSA-SHA256').update(sinFirma).sign(valor(env, 'GOOGLE_DRIVE_PRIVATE_KEY')!.replaceAll('\\n', '\n'))
     cuerpo = new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${sinFirma}.${base64Url(firma)}` })
   }
-  const respuesta = await fetch(TOKEN_URL, { method: 'POST', body: cuerpo })
-  const datos = (await respuesta.json().catch(() => null)) as { access_token?: string } | null
+  const respuesta = await fetch(TOKEN_URL, {
+    method: 'POST',
+    body: cuerpo,
+    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+  })
+  const datos = (await respuesta.json().catch(() => null)) as { access_token?: string; expires_in?: number } | null
   if (!respuesta.ok || !datos?.access_token) throw new Error('Google Drive no entregó un token de acceso.')
-  return datos.access_token
+  const ttlMs =
+    typeof datos.expires_in === 'number' && Number.isFinite(datos.expires_in)
+      ? Math.max(0, datos.expires_in * 1000 - MARGEN_CADUCIDAD_TOKEN_MS)
+      : TTL_TOKEN_DEFECTO_MS
+  return { accessToken: datos.access_token, ttlMs }
+}
+
+async function token(env: Env): Promise<string> {
+  const clave = claveToken(env)
+  const fetchActual = globalThis.fetch
+  const guardado = tokenCache.get(clave)
+  if (guardado && guardado.fetchRef === fetchActual && guardado.expiresAt > Date.now()) return guardado.accessToken
+
+  let pendiente = tokenEnCurso.get(clave)
+  if (!pendiente) {
+    pendiente = solicitarToken(env)
+      .then(({ accessToken, ttlMs }) => {
+        if (ttlMs > 0) {
+          tokenCache.set(clave, { accessToken, expiresAt: Date.now() + ttlMs, fetchRef: fetchActual })
+        }
+        return accessToken
+      })
+      .finally(() => {
+        tokenEnCurso.delete(clave)
+      })
+    tokenEnCurso.set(clave, pendiente)
+  }
+  return pendiente
 }
 
 function escapar(valorQ: string) {
@@ -74,7 +136,10 @@ async function buscarCarpeta(accessToken: string, nombre: string, padre: string,
     params.set('corpora', 'drive')
     params.set('driveId', unidad)
   }
-  const busqueda = await fetch(`${DRIVE}/files?${params}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+  const busqueda = await fetch(`${DRIVE}/files?${params}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+  })
   // Si la búsqueda falla, no se crea nada (evita duplicar carpetas ante un 429/500).
   if (!busqueda.ok) throw new Error(`Google Drive no respondió la búsqueda de carpetas (${busqueda.status}).`)
   return ((await busqueda.json().catch(() => null)) as { files?: Array<{ id: string }> } | null)?.files?.[0]?.id ?? null
@@ -88,6 +153,7 @@ async function carpeta(accessToken: string, nombreCrudo: string, padre: string, 
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: nombre, mimeType: 'application/vnd.google-apps.folder', parents: [padre] }),
+    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
   })
   const id = ((await creada.json().catch(() => null)) as { id?: string } | null)?.id
   if (!creada.ok || !id) throw new Error('Google Drive no creó la carpeta.')
@@ -121,19 +187,47 @@ export async function subirArchivoDrive(
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': `multipart/related; boundary=${limite}` },
     body: cuerpo,
+    signal: AbortSignal.timeout(TIMEOUT_SUBIDA_DRIVE_MS),
   })
   const datos = (await respuesta.json().catch(() => null)) as { id?: string; size?: string } | null
   if (!respuesta.ok || !datos?.id) throw new Error('Google Drive rechazó el archivo.')
   return { driveFileId: datos.id, driveFolderId: padre, tamano: datos.size ? Number(datos.size) : args.bytes.byteLength }
 }
 
-/** Manda un archivo a la papelera de Drive (no lo borra). Compensa subidas que no llegaron a registrarse. */
+/**
+ * Busca binarios no enviados a la papelera ligados a un registro `archivos` mediante
+ * `appProperties.calaireArchivoId` (p. ej. subidas `fallido` cuya confirmación se perdió).
+ */
+export async function buscarArchivosPorCalaireId(calaireArchivoId: string, env: Env = process.env): Promise<string[]> {
+  const accessToken = await token(env)
+  const q = `appProperties has { key='calaireArchivoId' and value='${escapar(calaireArchivoId)}' } and trashed = false`
+  const params = new URLSearchParams({ q, fields: 'files(id)', pageSize: '10', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' })
+  const unidad = valor(env, 'GOOGLE_DRIVE_SHARED_DRIVE_ID')
+  if (unidad) {
+    params.set('corpora', 'drive')
+    params.set('driveId', unidad)
+  }
+  const busqueda = await fetch(`${DRIVE}/files?${params}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+  })
+  if (!busqueda.ok) {
+    throw new DriveNodeHttpError(busqueda.status, `Google Drive no respondió la búsqueda por calaireArchivoId (${busqueda.status}).`)
+  }
+  const datos = (await busqueda.json().catch(() => null)) as { files?: Array<{ id?: string }> } | null
+  return (datos?.files ?? []).map((f) => f.id).filter((id): id is string => Boolean(id))
+}
+
+/** Manda un archivo a la papelera de Drive (no lo borra). Compensa subidas y archivos retirados. */
 export async function moverAPapeleraDrive(driveFileId: string, env: Env = process.env) {
   const accessToken = await token(env)
   const respuesta = await fetch(`${DRIVE}/files/${encodeURIComponent(driveFileId)}?supportsAllDrives=true&fields=id`, {
     method: 'PATCH',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ trashed: true }),
+    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
   })
-  if (!respuesta.ok) throw new Error(`Google Drive no movió el archivo a la papelera (${respuesta.status}).`)
+  if (!respuesta.ok) {
+    throw new DriveNodeHttpError(respuesta.status, `Google Drive no movió el archivo a la papelera (${respuesta.status}).`)
+  }
 }

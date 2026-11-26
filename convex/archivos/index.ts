@@ -5,7 +5,9 @@ import { isViewerIdentity, requireAdminIdentity, requireIdentity } from '../acce
 import { identityRoles } from '../sgc/shared'
 import { esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
 import { esTipoArchivoAdmitido, esUrlSesionDrive, TAMANO_MAXIMO_POR_DEFECTO } from '../../src/lib/archivos'
+import { MAX_INTENTOS_PAPELERA } from './limpieza'
 import { exigirServidor, servidorArg } from './servidor'
+import { esSubidaCaducadaPorCron, requierePapeleraDrive } from './vinculo'
 
 // F1 (DIAG 4.6): metadatos del objeto `archivo` común. El binario vive en Drive
 // (o en Convex Storage para lo heredado). Estas funciones las llama SOLO el servidor
@@ -96,6 +98,18 @@ async function archivoDelSubidor(ctx: Ctx, archivoId: Id<'archivos'>) {
   if (!archivo || archivo.subidoPor !== identity.subject) throw new Error('Subida no encontrada.')
   if (archivo.estado !== 'pendiente') throw new Error('La subida ya no está pendiente.')
   return { identity, archivo }
+}
+
+function exigirPermisoRetiro(identity: Identity, archivo: Doc<'archivos'>, soloSinVincular?: boolean) {
+  // F4 (#4): quien no es gestor solo retira lo suyo que no esté vinculado a ningún
+  // registro (subida pendiente o recién confirmada y aún sin usar).
+  if (!isViewerIdentity(identity) && (archivo.subidoPor !== identity.subject || archivo.entidadId)) {
+    throw new Error('Permisos insuficientes para retirar este archivo.')
+  }
+  // F4 (#17): descarte desde la UI tras un registro fallido: nunca algo ya vinculado.
+  if (soloSinVincular && (archivo.entidadId || archivo.subidoPor !== identity.subject)) {
+    throw new Error('Permisos insuficientes para retirar este archivo.')
+  }
 }
 
 export const crearArchivoPendiente = mutation({
@@ -219,7 +233,11 @@ export const confirmarArchivo = mutation({
   },
 })
 
-/** Marca retirado y devuelve lo necesario para mandar el binario a la papelera. */
+/**
+ * Marca retirado y devuelve lo necesario para mandar el binario a la papelera.
+ * Si el archivo ya estaba retirado pero sigue con `papeleraPendiente`, devuelve su
+ * `driveFileId` para permitir reintentar el envío a la papelera de Drive.
+ */
 export const retirarArchivo = mutation({
   args: { ...servidorArg, archivoId: v.id('archivos'), soloSinVincular: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
@@ -227,23 +245,91 @@ export const retirarArchivo = mutation({
     const identity = await requireIdentity(ctx)
     const archivo = await ctx.db.get(args.archivoId)
     if (!archivo) throw new Error('Archivo no encontrado.')
-    // F4 (#4): quien no es gestor solo retira lo suyo que no esté vinculado a ningún
-    // registro (subida pendiente o recién confirmada y aún sin usar).
-    if (!isViewerIdentity(identity) && (archivo.subidoPor !== identity.subject || archivo.entidadId)) {
-      throw new Error('Permisos insuficientes para retirar este archivo.')
+    exigirPermisoRetiro(identity, archivo, args.soloSinVincular)
+    if (archivo.estado === 'retirado') {
+      const pendiente = Boolean(archivo.papeleraPendiente && archivo.proveedor === 'drive' && archivo.driveFileId)
+      return {
+        proveedor: archivo.proveedor,
+        driveFileId: pendiente ? (archivo.driveFileId ?? null) : null,
+        yaRetirado: true,
+      }
     }
-    // F4 (#17): descarte desde la UI tras un registro fallido: nunca algo ya vinculado.
-    if (args.soloSinVincular && (archivo.entidadId || archivo.subidoPor !== identity.subject)) {
-      throw new Error('Permisos insuficientes para retirar este archivo.')
-    }
-    if (archivo.estado === 'retirado') return { proveedor: archivo.proveedor, driveFileId: null, yaRetirado: true }
+    const pendiente = requierePapeleraDrive(archivo)
     await ctx.db.patch(archivo._id, {
       estado: 'retirado',
       driveSesionUrl: null,
       retiradoAt: Date.now(),
       retiradoPor: identity.subject,
+      ...(pendiente ? { papeleraPendiente: true, papeleraIntentos: 0, papeleraError: null } : {}),
     })
-    return { proveedor: archivo.proveedor, driveFileId: archivo.driveFileId ?? null, yaRetirado: false }
+    return {
+      proveedor: archivo.proveedor,
+      driveFileId: archivo.driveFileId ?? null,
+      yaRetirado: false,
+    }
+  },
+})
+
+/** Marca completado el envío a la papelera de Drive tras respuesta 200 o 404 desde Next. */
+export const confirmarPapeleraArchivo = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), soloSinVincular: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo) return null
+    exigirPermisoRetiro(identity, archivo, args.soloSinVincular)
+    if (archivo.estado !== 'retirado' && archivo.estado !== 'fallido') return null
+    await ctx.db.patch(archivo._id, { papeleraPendiente: false, papeleraAt: Date.now(), papeleraError: null })
+    return null
+  },
+})
+
+/** Registra un fallo transitorio al enviar a la papelera desde Next; queda pendiente para el cron. */
+export const registrarErrorPapeleraArchivo = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), error: v.string(), soloSinVincular: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || !archivo.papeleraPendiente) return null
+    exigirPermisoRetiro(identity, archivo, args.soloSinVincular)
+    if (archivo.estado !== 'retirado' && archivo.estado !== 'fallido') return null
+    const nuevosIntentos = (archivo.papeleraIntentos ?? 0) + 1
+    const error = args.error.slice(0, 500)
+    await ctx.db.patch(archivo._id, {
+      papeleraIntentos: nuevosIntentos,
+      papeleraError: error,
+    })
+    if (nuevosIntentos >= MAX_INTENTOS_PAPELERA) {
+      console.error('[archivos:papelera] archivo agotó los intentos de envío a la papelera de Drive', {
+        archivoId: archivo._id,
+        driveFileId: archivo.driveFileId ?? null,
+        estado: archivo.estado,
+        intentos: nuevosIntentos,
+        error,
+      })
+    }
+    return null
+  },
+})
+
+/**
+ * M4: informa al subidor original si su archivo fue retirado o fallido por el cron de
+ * limpieza (> 24 h sin vincular) para mostrar un mensaje claro en `infoArchivoSubido`.
+ */
+export const estadoArchivoSubido = query({
+  args: { ...servidorArg, archivoId: v.id('archivos') },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await ctx.auth.getUserIdentity()
+    if (!identity) return null
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.subidoPor !== identity.subject) return null
+    return {
+      estado: archivo.estado,
+      caducado: esSubidaCaducadaPorCron(archivo),
+    }
   },
 })
 

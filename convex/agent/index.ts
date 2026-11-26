@@ -1,5 +1,5 @@
 import { query, mutation } from '../_generated/server'
-import { accesoEvidenciaDefinition, crearArchivoEvidenciaDefinition, descartarArchivoEvidenciaDefinition, registrarEvidenciaArchivoDefinition } from './archivos'
+import { accesoEvidenciaDefinition, confirmarPapeleraEvidenciaDefinition, crearArchivoEvidenciaDefinition, descartarArchivoEvidenciaDefinition, registrarEvidenciaArchivoDefinition } from './archivos'
 import { listRondasDefinition, getRondaDefinition, getRondaByCodigoDefinition } from './rondas'
 import { listParticipantesDefinition, listParticipantesRondaResumenDefinition, listDirectorioParticipantesDefinition } from './participantes'
 import { listResultadosDefinition, listResultadosRondaDefinition } from './resultados'
@@ -73,4 +73,5 @@ export const reabrirRondaSgc = mutation({ ...reabrirRondaSgcDefinition })
 export const crearArchivoEvidencia = mutation({ ...crearArchivoEvidenciaDefinition })
 export const registrarEvidenciaArchivo = mutation({ ...registrarEvidenciaArchivoDefinition })
 export const descartarArchivoEvidencia = mutation({ ...descartarArchivoEvidenciaDefinition })
+export const confirmarPapeleraEvidencia = mutation({ ...confirmarPapeleraEvidenciaDefinition })
 export const accesoEvidencia = query({ ...accesoEvidenciaDefinition })

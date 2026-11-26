@@ -1,4 +1,4 @@
-import { exigirArchivoNuevo, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -146,6 +146,9 @@ export const actualizarActaInicioConfig = {
       })
     }
     const now = Date.now()
+    // El DOCX generado es regenerable y se retira al quedar desreferenciado;
+    // el PDF firmado se conserva `activo` como registro histórico del SGC.
+    await retirarArchivoVinculado(ctx, acta.docxArchivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id })
     await ctx.db.patch(acta._id, {
       fecha: args.fecha.trim(),
       lugar: args.lugar.trim(),
@@ -163,6 +166,8 @@ export const actualizarActaInicioConfig = {
     })
     const recurso = await getRecurso(ctx, acta.rondaId)
     if (recurso) {
+      const defAnterior = recurso.definitivo && 'archivoId' in recurso.definitivo ? recurso.definitivo.archivoId : null
+      await retirarArchivoVinculado(ctx, defAnterior, { entidadTipo: 'sgcDriveRecursos', entidadId: recurso._id })
       await ctx.db.patch(recurso._id, {
         definitivo: null,
         estado: recurso.webUrl ? 'creado' : 'pendiente',
@@ -194,11 +199,15 @@ export const registrarDocxActaInicioConfig = {
     if (args.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') throw new Error('El archivo generado debe ser DOCX.')
     exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
+    if (!stored) await exigirNoCaducadoPorCron(ctx, args.archivoId)
     if (!stored || stored.size !== args.size) throw new Error('Archivo DOCX no disponible o metadata inconsistente.')
     if (stored.contentType && stored.contentType !== args.contentType) throw new Error('El objeto almacenado no es un DOCX.')
     const organizadores = (await getFirmantes(ctx, acta._id)).filter((item) => item.tipo === 'organizador')
     if (organizadores.length !== 2 || organizadores.some((item) => !item.nombre.trim() || !item.entidad.trim())) throw new Error('Complete exactamente dos organizadores antes de generar.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
+    if (acta.docxArchivoId && acta.docxArchivoId !== args.archivoId) {
+      await retirarArchivoVinculado(ctx, acta.docxArchivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id })
+    }
     await ctx.db.patch(acta._id, { docxStorageId: null, docxArchivoId: args.archivoId ?? null, docxFileName: args.fileName, estado: 'docx_generado', updatedAt: Date.now(), updatedBy: actor })
     await writeAudit(ctx, { rondaId: acta.rondaId, actor, evento: 'sgc.f19.docx_generado', targetTipo: 'sgcActasInicio', targetId: acta._id })
     return null
@@ -218,13 +227,19 @@ export const registrarPdfFirmadoActaInicioConfig = {
     if (args.size <= 0 || args.size > 25 * 1024 * 1024) throw new Error('PDF vacio o superior a 25 MB.')
     exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
+    if (!stored) await exigirNoCaducadoPorCron(ctx, args.archivoId)
     if (!stored || stored.size !== args.size) throw new Error('PDF no disponible o metadata inconsistente.')
     // El contentType confiable es el registrado por storage, no el enviado por el cliente.
     if (stored.contentType && stored.contentType !== 'application/pdf') throw new Error('El objeto almacenado no es un PDF.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
+    // Política SGC: el PDF firmado anterior de F-PSEA-19 se conserva `activo` como historial.
     await ctx.db.patch(acta._id, { pdfStorageId: null, pdfArchivoId: args.archivoId ?? null, pdfFileName: fileName, publicaParticipante: false, estado: 'pdf_firmado_cargado', updatedAt: Date.now(), updatedBy: actor })
     const recurso = await getRecurso(ctx, acta.rondaId)
     if (recurso) {
+      const defAnterior = recurso.definitivo && 'archivoId' in recurso.definitivo ? recurso.definitivo.archivoId : null
+      if (defAnterior && defAnterior !== args.archivoId && defAnterior !== acta.pdfArchivoId) {
+        await retirarArchivoVinculado(ctx, defAnterior, { entidadTipo: 'sgcDriveRecursos', entidadId: recurso._id })
+      }
       await ctx.db.patch(recurso._id, {
         definitivo: args.archivoId
           ? { archivoId: args.archivoId, fileName, contentType: args.contentType, size: args.size, tipo: 'pdf' }

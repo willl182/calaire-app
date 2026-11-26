@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto'
 import {
   createGoogleDriveFolder,
   createGoogleDriveResumableSession,
+  findGoogleDriveFileByCalaireId,
   findGoogleDriveFolder,
   fetchGoogleDriveFileMedia,
   getGoogleDriveFileAppProperties,
@@ -83,6 +84,7 @@ function traducirErrorConvex(error: unknown): ArchivoError {
   const message = error instanceof Error ? error.message : ''
   if (/Permisos|acceso/i.test(message)) return new ArchivoError(403, 'No tiene permiso para esta operación.')
   if (/Autenticacion/i.test(message)) return new ArchivoError(401, 'Inicie sesión para continuar.')
+  if (/La subida caducó/i.test(message)) return new ArchivoError(410, 'La subida caducó; vuelva a subir el archivo.')
   if (/ya no está pendiente/i.test(message)) return new ArchivoError(409, 'La subida ya terminó o fue cancelada.')
   if (/no encontrad|Validator|does not match|ArgumentValidationError/i.test(message)) {
     return new ArchivoError(404, 'Archivo no encontrado.')
@@ -314,6 +316,15 @@ export async function subirTrozo(uploadId: string, args: { inicio: number; cuerp
     resultado = await uploadGoogleDriveChunk({ sessionUrl: sesion.driveSesionUrl, chunk: args.cuerpo, start: args.inicio, total: sesion.tamano })
   } catch (error) {
     if (error instanceof GoogleDriveHttpError && (error.status === 404 || error.status === 410)) {
+      // H2 (punto 6): si era el último trozo, Drive pudo haber finalizado la subida y
+      // haberse perdido la confirmación en Convex. Buscamos el binario por calaireArchivoId.
+      if (fin === sesion.tamano) {
+        const existente = await findGoogleDriveFileByCalaireId(uploadId).catch(() => null)
+        if (existente && existente.size === sesion.tamano) {
+          await confirmarSubida(uploadId, { driveFileId: existente.id, tamano: existente.size })
+          return { completo: true, archivoId: uploadId, url: urlDescarga(uploadId) }
+        }
+      }
       // F4 (#10): la sesión resumable caducó; reintentar es inútil.
       await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: id }, { token })).catch(() => undefined)
       throw new ArchivoError(410, 'La sesión de subida caducó. Seleccione el archivo de nuevo.')
@@ -353,12 +364,31 @@ export function urlDescarga(id: string) {
  */
 export async function retirar(id: string, opciones: { soloSinVincular?: boolean } = {}) {
   olvidarPermisos(id)
-  const resultado = await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: archivoId(id), soloSinVincular: opciones.soloSinVincular }, { token }))
+  const token = await tokenUsuario()
+  const resultado = await convex(
+    (t) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: archivoId(id), soloSinVincular: opciones.soloSinVincular }, { token: t }),
+    token,
+  )
   if (resultado.proveedor === 'drive' && resultado.driveFileId) {
     try {
-      await trashGoogleDriveFile(resultado.driveFileId)
+      try {
+        await trashGoogleDriveFile(resultado.driveFileId)
+      } catch (error) {
+        // 404 en Drive significa que el binario ya no existe: se da por resuelto.
+        if (!(error instanceof GoogleDriveHttpError && error.status === 404)) throw error
+      }
+      await convex(
+        (t) => fetchMutation(api.archivos.index.confirmarPapeleraArchivo, { servidor: servidor(), archivoId: archivoId(id), soloSinVincular: opciones.soloSinVincular }, { token: t }),
+        token,
+      ).catch((e) => console.error('[archivos] no se marcó la papelera como completada', id, e))
     } catch (error) {
-      // El registro ya no es descargable desde la app; el binario queda en Drive.
+      // El registro ya no es descargable y queda con `papeleraPendiente: true` para
+      // reintento manual o mediante el cron `procesarPapeleraPendiente`.
+      const detalle = error instanceof Error ? error.message : 'Error al enviar a la papelera de Drive.'
+      await convex(
+        (t) => fetchMutation(api.archivos.index.registrarErrorPapeleraArchivo, { servidor: servidor(), archivoId: archivoId(id), error: detalle, soloSinVincular: opciones.soloSinVincular }, { token: t }),
+        token,
+      ).catch(() => undefined)
       console.error('[archivos] no se pudo mandar a la papelera', resultado.driveFileId, error)
       throw new ArchivoError(502, 'El archivo se retiró de la aplicación, pero no se pudo mover a la papelera de Drive.')
     }
@@ -446,7 +476,16 @@ export async function infoArchivoSubido(id: string): Promise<{ archivoId: string
   if (!/^[a-z0-9]{10,64}$/i.test(id)) throw new ArchivoError(400, 'Suba el archivo antes de continuar.')
   const token = await tokenUsuario()
   const { acceso } = await accesoConCache(id, token)
-  if (!acceso) throw new ArchivoError(404, 'El archivo subido no está disponible. Súbalo de nuevo.')
+  if (!acceso) {
+    const estado = await convex(
+      (t) => fetchQuery(api.archivos.index.estadoArchivoSubido, { servidor: servidor(), archivoId: archivoId(id) }, { token: t }),
+      token,
+    ).catch(() => null)
+    if (estado?.caducado) {
+      throw new ArchivoError(410, 'La subida caducó; vuelva a subir el archivo.')
+    }
+    throw new ArchivoError(404, 'El archivo subido no está disponible. Súbalo de nuevo.')
+  }
   return { archivoId: id, nombre: acceso.nombre, mimeType: acceso.mimeType, tamano: acceso.tamano }
 }
 

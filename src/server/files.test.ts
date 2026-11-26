@@ -29,8 +29,33 @@ vi.mock('convex/nextjs', () => ({
     if (nombre.endsWith('avanzarSubida')) fila.bytesRecibidos = args.bytesRecibidos
     if (nombre.endsWith('confirmarArchivo')) Object.assign(fila, { estado: 'activo', driveFileId: args.driveFileId, driveSesionUrl: null })
     if (nombre.endsWith('retirarArchivo')) {
+      if (fila.estado === 'retirado') {
+        return {
+          proveedor: 'drive',
+          driveFileId: fila.papeleraPendiente ? (fila.driveFileId ?? null) : null,
+          yaRetirado: true,
+        }
+      }
       fila.estado = 'retirado'
+      const pendiente = Boolean(fila.driveFileId)
+      fila.papeleraPendiente = pendiente
+      if (pendiente) {
+        fila.papeleraIntentos = 0
+        fila.papeleraError = null
+      }
       return { proveedor: 'drive', driveFileId: fila.driveFileId ?? null, yaRetirado: false }
+    }
+    if (nombre.endsWith('confirmarPapeleraArchivo')) {
+      fila.papeleraPendiente = false
+      fila.papeleraError = null
+      fila.papeleraAt = Date.now()
+      return null
+    }
+    if (nombre.endsWith('registrarErrorPapeleraArchivo')) {
+      fila.papeleraPendiente = true
+      fila.papeleraIntentos = Number(fila.papeleraIntentos ?? 0) + 1
+      fila.papeleraError = args.error
+      return null
     }
     return null
   }),
@@ -43,6 +68,13 @@ vi.mock('convex/nextjs', () => ({
       return { completo: false, driveSesionUrl: fila.driveSesionUrl, tamano: fila.tamano, mimeType: fila.mimeType, bytesRecibidos: fila.bytesRecibidos }
     }
     if (nombre.endsWith('accesoArchivo')) return acceso
+    if (nombre.endsWith('estadoArchivoSubido')) {
+      if (!fila) return null
+      const caducado =
+        (fila.estado === 'retirado' && fila.retiradoPor === 'sistema:huerfano-sin-vincular') ||
+        (fila.estado === 'fallido' && fila.retiradoPor === 'sistema:subida-abandonada')
+      return { estado: fila.estado, caducado }
+    }
     if (nombre.endsWith('heredadosPendientesDeCopia')) return { pendientes: heredados, revisados: heredados.length, cursor: null }
     return null
   }),
@@ -161,6 +193,63 @@ describe('subirTrozo', () => {
 
   test('subida inexistente o ya confirmada: 404', async () => {
     await expect(files.subirTrozo('nada', { inicio: 0, cuerpo: new Uint8Array(1) })).rejects.toMatchObject({ status: 404 })
+  })
+
+  test('H2 (punto 6): 404/410 en el último trozo recupera el binario ya completo en Drive por calaireArchivoId', async () => {
+    db.set('arch-rec', { estado: 'pendiente', tamano: 9, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: SESION })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const u = String(url)
+        if (u === SESION) return Response.json({ error: { message: 'gone' } }, { status: 404 })
+        if (u.includes('/drive/v3/files?') && u.includes('calaireArchivoId')) {
+          return Response.json({ files: [{ id: 'drive-ya-creado', size: '9' }] })
+        }
+        return fetchDrive(url, init)
+      }),
+    )
+
+    const res = await files.subirTrozo('arch-rec', { inicio: 0, cuerpo: new Uint8Array(9) })
+    expect(res).toEqual({ completo: true, archivoId: 'arch-rec', url: '/api/archivos/arch-rec' })
+    expect(db.get('arch-rec')).toMatchObject({ estado: 'activo', driveFileId: 'drive-ya-creado', driveSesionUrl: null })
+  })
+
+  test('M5: 404/410 en el último trozo con binario en Drive de tamaño distinto da 410 y no confirma', async () => {
+    db.set('arch-mismatch', { estado: 'pendiente', tamano: 9, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: SESION })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const u = String(url)
+        if (u === SESION) return Response.json({ error: { message: 'gone' } }, { status: 410 })
+        if (u.includes('/drive/v3/files?') && u.includes('calaireArchivoId')) {
+          return Response.json({ files: [{ id: 'drive-tamano-malo', size: '5' }] })
+        }
+        return fetchDrive(url, init)
+      }),
+    )
+
+    await expect(files.subirTrozo('arch-mismatch', { inicio: 0, cuerpo: new Uint8Array(9) })).rejects.toMatchObject({
+      status: 410,
+      message: expect.stringMatching(/caducó/),
+    })
+    expect(db.get('arch-mismatch')).toMatchObject({ estado: 'retirado' })
+    expect(db.get('arch-mismatch')?.driveFileId).toBeUndefined()
+  })
+})
+
+describe('M4: infoArchivoSubido con subida caducada por el cron', () => {
+  test('devuelve 410 con mensaje claro si el cron retiró la subida sin vincular; 404 en otros casos', async () => {
+    db.set('archivoCaducado1', { estado: 'retirado', retiradoPor: 'sistema:huerfano-sin-vincular' })
+    await expect(files.infoArchivoSubido('archivoCaducado1')).rejects.toMatchObject({
+      status: 410,
+      message: 'La subida caducó; vuelva a subir el archivo.',
+    })
+
+    db.set('archivoManual001', { estado: 'retirado', retiradoPor: 'user-1' })
+    await expect(files.infoArchivoSubido('archivoManual001')).rejects.toMatchObject({
+      status: 404,
+      message: 'El archivo subido no está disponible. Súbalo de nuevo.',
+    })
   })
 })
 
@@ -373,7 +462,7 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
 })
 
 describe('retirar', () => {
-  test('manda a la papelera de Drive (PATCH trashed), no DELETE', async () => {
+  test('manda a la papelera de Drive (PATCH trashed), no DELETE, y confirma papelera', async () => {
     const { uploadId } = await files.iniciarSubida({ nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 10, destino: { visibilidad: 'interna' } })
     await files.subirTrozo(uploadId, { inicio: 0, cuerpo: new Uint8Array(10) })
     await files.retirar(uploadId)
@@ -381,7 +470,55 @@ describe('retirar', () => {
     expect(patch.url).toContain('/files/drive-file-1')
     expect(JSON.parse(String(patch.init?.body))).toEqual({ trashed: true })
     expect(llamadas.some((l) => l.init?.method === 'DELETE')).toBe(false)
-    expect(db.get(uploadId)?.estado).toBe('retirado')
+    expect(db.get(uploadId)).toMatchObject({ estado: 'retirado', papeleraPendiente: false })
+  })
+
+  test('H2 (punto 4): si Drive falla con 500 deja papelera pendiente y un segundo retirar logra completarla', async () => {
+    const { uploadId } = await files.iniciarSubida({ nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 10, destino: { visibilidad: 'interna' } })
+    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: new Uint8Array(10) })
+
+    let fallarPatch = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (init?.method === 'PATCH' && fallarPatch) {
+          llamadas.push({ url: String(url), init })
+          return Response.json({ error: { message: 'drive caido' } }, { status: 500 })
+        }
+        return fetchDrive(url, init)
+      }),
+    )
+
+    await expect(files.retirar(uploadId)).rejects.toMatchObject({ status: 502 })
+    expect(db.get(uploadId)).toMatchObject({ estado: 'retirado', papeleraPendiente: true, papeleraIntentos: 1 })
+    expect(String(db.get(uploadId)?.papeleraError)).toContain('drive caido')
+
+    fallarPatch = false
+    await files.retirar(uploadId)
+    expect(db.get(uploadId)).toMatchObject({ estado: 'retirado', papeleraPendiente: false, papeleraError: null })
+
+    // Un tercer retirar ya no debe llamar a Drive (la papelera ya quedó confirmada).
+    const patchesAntes = llamadas.filter((l) => l.init?.method === 'PATCH').length
+    await files.retirar(uploadId)
+    expect(llamadas.filter((l) => l.init?.method === 'PATCH')).toHaveLength(patchesAntes)
+  })
+
+  test('H2 (punto 4): 404 en Drive al mover a papelera se trata como resuelto', async () => {
+    const { uploadId } = await files.iniciarSubida({ nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 10, destino: { visibilidad: 'interna' } })
+    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: new Uint8Array(10) })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          llamadas.push({ url: String(url), init })
+          return Response.json({ error: { message: 'not found' } }, { status: 404 })
+        }
+        return fetchDrive(url, init)
+      }),
+    )
+
+    await expect(files.retirar(uploadId)).resolves.toBeUndefined()
+    expect(db.get(uploadId)).toMatchObject({ estado: 'retirado', papeleraPendiente: false })
   })
 })
 
