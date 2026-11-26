@@ -126,3 +126,14 @@ export async function subirArchivoDrive(
   if (!respuesta.ok || !datos?.id) throw new Error('Google Drive rechazó el archivo.')
   return { driveFileId: datos.id, driveFolderId: padre, tamano: datos.size ? Number(datos.size) : args.bytes.byteLength }
 }
+
+/** Manda un archivo a la papelera de Drive (no lo borra). Compensa subidas que no llegaron a registrarse. */
+export async function moverAPapeleraDrive(driveFileId: string, env: Env = process.env) {
+  const accessToken = await token(env)
+  const respuesta = await fetch(`${DRIVE}/files/${encodeURIComponent(driveFileId)}?supportsAllDrives=true&fields=id`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trashed: true }),
+  })
+  if (!respuesta.ok) throw new Error(`Google Drive no movió el archivo a la papelera (${respuesta.status}).`)
+}

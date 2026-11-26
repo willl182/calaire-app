@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 // F4: los archivos nuevos van a Google Drive (nunca a Convex Storage). Se reutiliza el
 // cliente mínimo de Drive de Convex (Node ≥ 22.18 ejecuta TypeScript sin compilar).
-import { carpetaArchivosDrive, driveConfigurado, subirArchivoDrive } from '../convex/_lib/driveNode.ts'
+import { carpetaArchivosDrive, driveConfigurado, moverAPapeleraDrive, subirArchivoDrive } from '../convex/_lib/driveNode.ts'
+import { CARPETA_DOCUMENTOS_SGC, parsearSalidaConvexRun, subirYRegistrar, tipoDocumentoSgc } from './lib/sgc-document-versions.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const identity = JSON.stringify({
@@ -21,21 +22,10 @@ const deploymentArgs = process.argv.includes('--prod') ? ['--prod'] : []
 const refresh = process.argv.includes('--refresh')
 const dryRun = process.argv.includes('--dry-run')
 
-const contentTypes = new Map([
-  ['.csv', 'text/csv'],
-  ['.doc', 'application/msword'],
-  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-  ['.jpeg', 'image/jpeg'],
-  ['.jpg', 'image/jpeg'],
-  ['.md', 'text/markdown'],
-  ['.pdf', 'application/pdf'],
-  ['.png', 'image/png'],
-  ['.txt', 'text/plain'],
-  ['.xls', 'application/vnd.ms-excel'],
-  ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-])
-
 function runConvex(functionName, args) {
+  // Limitación conocida: el CLI `convex run` instalado solo admite los argumentos JSON
+  // como parámetro posicional en `argv` (sin lectura por stdin ni archivo), por lo que
+  // `args.servidor` viaja en la línea de comandos del proceso hijo.
   const result = spawnSync('pnpm', ['exec', 'convex', 'run', ...deploymentArgs, functionName, JSON.stringify(args), '--identity', identity], {
     cwd: root,
     encoding: 'utf8',
@@ -46,9 +36,10 @@ function runConvex(functionName, args) {
   if (result.status !== 0) {
     if (result.stderr) process.stderr.write(result.stderr)
     if (result.stdout) process.stderr.write(result.stdout)
-    process.exit(result.status ?? 1)
+    // Se lanza (no `process.exit`) para que la subida pueda compensar.
+    throw new Error(`convex run ${functionName} terminó con código ${result.status ?? 1}.`)
   }
-  return JSON.parse(result.stdout)
+  return parsearSalidaConvexRun(result.stdout)
 }
 
 function localPathForSource(source) {
@@ -60,22 +51,15 @@ function localPathForSource(source) {
   return join(root, 'docs', clean)
 }
 
-function contentTypeFor(path) {
-  const extension = path.slice(path.lastIndexOf('.')).toLowerCase()
-  return contentTypes.get(extension) ?? 'application/octet-stream'
-}
-
 /**
- * Sube el archivo a Drive (`Archivos de la aplicación / SGC / Documentos`) y lo registra
- * como `archivo` interno: pendiente → binario en Drive ligado por appProperties → activo.
+ * Sube el archivo a Drive (`Archivos de la aplicación / Transversal / SGC / Documentos`, la
+ * misma carpeta que la app) como `archivo` interno pendiente, ligado por appProperties.
  * Variables: `GOOGLE_DRIVE_*` del entorno (se carga `.env.local` si existe).
  */
-async function uploadToDrive(filePath, contentType) {
+async function uploadToDrive(filePath, contentType, servidor) {
   const bytes = await readFile(filePath)
   const nombre = basename(filePath)
-  const carpetaId = await carpetaArchivosDrive(['SGC', 'Documentos'])
-  // F4: las funciones de `archivos` exigen el secreto compartido de servidor.
-  const servidor = process.env.ARCHIVOS_SERVER_SECRET
+  const carpetaId = await carpetaArchivosDrive(CARPETA_DOCUMENTOS_SGC)
   const archivoId = runConvex('archivos/index:crearArchivoPendiente', {
     servidor,
     nombre,
@@ -85,9 +69,14 @@ async function uploadToDrive(filePath, contentType) {
     visibilidad: 'interna',
     entidadTipo: 'documentoSgcVersiones',
   })
-  const subido = await subirArchivoDrive({ nombre, mimeType: contentType, bytes: new Uint8Array(bytes), carpetaId, appProperties: { calaireArchivoId: archivoId } })
-  runConvex('archivos/index:confirmarArchivo', { servidor, archivoId, driveFileId: subido.driveFileId, tamano: subido.tamano })
-  return { archivoId, bytes }
+  try {
+    const subido = await subirArchivoDrive({ nombre, mimeType: contentType, bytes: new Uint8Array(bytes), carpetaId, appProperties: { calaireArchivoId: archivoId } })
+    return { archivoId, driveFileId: subido.driveFileId, tamano: subido.tamano, bytes }
+  } catch (error) {
+    // Sin binario en Drive: basta con retirar el registro pendiente.
+    try { runConvex('archivos/index:retirarArchivo', { servidor, archivoId, soloSinVincular: true }) } catch { /* el cron lo marcará fallido */ }
+    throw error
+  }
 }
 
 async function main() {
@@ -96,7 +85,9 @@ async function main() {
   if (!dryRun && !driveConfigurado()) {
     throw new Error('Configure GOOGLE_DRIVE_ROOT_FOLDER_ID y las credenciales GOOGLE_DRIVE_* para subir a Google Drive.')
   }
-  if (!dryRun && (process.env.ARCHIVOS_SERVER_SECRET?.trim().length ?? 0) < 32) {
+  // F4: el secreto compartido de servidor se normaliza una sola vez para validación y llamadas.
+  const servidor = process.env.ARCHIVOS_SERVER_SECRET?.trim() ?? ''
+  if (!dryRun && servidor.length < 32) {
     throw new Error('Configure ARCHIVOS_SERVER_SECRET (el mismo valor que en Convex) para registrar los archivos.')
   }
   const seed = JSON.parse(await readFile(join(root, 'dev/import/documentos_sgc.seed.json'), 'utf8'))
@@ -136,8 +127,8 @@ async function main() {
       summary.skippedSameFile += 1
       continue
     }
-    const contentType = contentTypeFor(filePath)
-    if (contentType === 'application/octet-stream') {
+    const contentType = tipoDocumentoSgc(filePath)
+    if (!contentType) {
       summary.skippedUnsupported += 1
       continue
     }
@@ -147,26 +138,33 @@ async function main() {
       else summary.uploaded += 1
       continue
     }
-    const { archivoId, bytes } = await uploadToDrive(filePath, contentType)
-    const hash = createHash('sha256').update(bytes).digest('hex')
-    runConvex('sgc/index:registrarVersionOficial', {
-      documentoId: doc._id,
-      version: nextVersionByDoc.get(doc._id) ?? 1,
-      estado: 'vigente',
-      archivoId,
-      fileName: basename(filePath),
-      contentType,
-      size: bytes.byteLength,
-      hash,
-      resumenCambios: vigente
-        ? `Version oficial actualizada al formato editable (${basename(filePath)}) desde docs/01_bloque_general.`
-        : 'Version vigente precargada desde docs/01_bloque_general.',
-      elaboradoPor: null,
-      revisadoPor: null,
-      aprobadoPor: null,
-      fechaRevision: null,
-      fechaAprobacion: null,
-      fechaVigencia: null,
+    await subirYRegistrar({
+      subir: () => uploadToDrive(filePath, contentType, servidor),
+      registrar: ({ archivoId, driveFileId, tamano, bytes }) => {
+        runConvex('archivos/index:confirmarArchivo', { servidor, archivoId, driveFileId, tamano })
+        const hash = createHash('sha256').update(bytes).digest('hex')
+        runConvex('sgc/index:registrarVersionOficial', {
+          documentoId: doc._id,
+          version: nextVersionByDoc.get(doc._id) ?? 1,
+          estado: 'vigente',
+          archivoId,
+          fileName: basename(filePath),
+          contentType,
+          size: bytes.byteLength,
+          hash,
+          resumenCambios: vigente
+            ? `Version oficial actualizada al formato editable (${basename(filePath)}) desde docs/01_bloque_general.`
+            : 'Version vigente precargada desde docs/01_bloque_general.',
+          elaboradoPor: null,
+          revisadoPor: null,
+          aprobadoPor: null,
+          fechaRevision: null,
+          fechaAprobacion: null,
+          fechaVigencia: null,
+        })
+      },
+      retirar: (archivoId) => runConvex('archivos/index:retirarArchivo', { servidor, archivoId, soloSinVincular: true }),
+      papelera: (driveFileId) => moverAPapeleraDrive(driveFileId),
     })
     if (vigente) summary.replaced += 1
     else summary.uploaded += 1

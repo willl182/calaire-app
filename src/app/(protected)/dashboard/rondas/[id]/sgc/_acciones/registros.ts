@@ -73,6 +73,7 @@ export async function guardarRevisionDatosAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Revision F-PSEA-13 guardada.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible guardar la revision.')
   }
 }
@@ -85,6 +86,7 @@ export async function finalizarRevisionDatosAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'F-PSEA-13 finalizado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible finalizar F-PSEA-13.')
   }
 }
@@ -105,6 +107,7 @@ export async function guardarRevisionHomogeneidadAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Revision F-PSEA-11 guardada.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible guardar F-PSEA-11.')
   }
 }
@@ -117,6 +120,7 @@ export async function finalizarRevisionHomogeneidadAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'F-PSEA-11 finalizado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible finalizar F-PSEA-11.')
   }
 }

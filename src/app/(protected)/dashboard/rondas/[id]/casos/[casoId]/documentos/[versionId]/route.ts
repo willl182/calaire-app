@@ -1,11 +1,21 @@
 import { respuestaDesdeUrl } from '@/server/files'
+import { respuestaError } from '@/server/files-http'
 import { getPtCaseDocument } from '@/server/rondas'
 
-export async function GET(_request: Request, { params }: { params: Promise<{ casoId: string; versionId: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ casoId: string; versionId: string }> }) {
   const { casoId, versionId } = await params
+  let file: Awaited<ReturnType<typeof getPtCaseDocument>>
   try {
-    const file = await getPtCaseDocument(casoId, versionId)
-    if (!file.url) throw new Error('missing')
-    return await respuestaDesdeUrl(file.url, { nombre: file.nombreArchivo, mimeType: file.contentType })
-  } catch { return Response.json({ error: 'not_found_or_forbidden' }, { status: 404 }) }
+    // Autorización por caso/versión en Convex: cualquier fallo se responde igual (sin filtrar si existe).
+    file = await getPtCaseDocument(casoId, versionId)
+  } catch {
+    return Response.json({ error: 'not_found_or_forbidden' }, { status: 404 })
+  }
+  if (!file?.url) return Response.json({ error: 'not_found_or_forbidden' }, { status: 404 })
+  try {
+    // URL propia `/api/archivos/<id>` (Drive) o URL firmada heredada de Storage.
+    return await respuestaDesdeUrl(file.url, { nombre: file.nombreArchivo, mimeType: file.contentType }, { range: request.headers.get('range') })
+  } catch (error) {
+    return respuestaError(error)
+  }
 }

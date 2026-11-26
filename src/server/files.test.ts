@@ -235,10 +235,66 @@ describe('abrirDescarga', () => {
     expect(await r.text()).toBe('heredado')
   })
 
+  test('416 de Drive conserva Content-Range en el ArchivoError', async () => {
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (
+      String(url).includes('alt=media')
+        ? new Response(null, { status: 416, headers: { 'content-range': 'bytes */9' } })
+        : fetchDrive(url, init)
+    )))
+    await expect(files.abrirDescarga('arch1', { range: 'bytes=99-100' })).rejects.toMatchObject({
+      status: 416,
+      headers: { 'Content-Range': 'bytes */9' },
+    })
+  })
+
   test('error del almacén: 502 genérico', async () => {
     acceso = { proveedor: 'drive', driveFileId: 'x', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 1 }
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url).includes('alt=media') ? new Response('fallo interno', { status: 500 }) : fetchDrive(url, init))))
     await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 502 })
+  })
+})
+
+describe('respuestaDesdeUrl', () => {
+  test('URL propia de Drive: pasa por el permiso de Convex y reenvía Range', async () => {
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'plan.pdf', mimeType: 'application/pdf', tamano: 9 }
+    const r = await files.respuestaDesdeUrl('/api/archivos/arch1', { nombre: 'x', mimeType: 'x' }, { range: 'bytes=0-8' })
+    expect(r.status).toBe(206)
+    expect(r.headers.get('content-range')).toBe('bytes 0-8/9')
+    const media = llamadas.find((l) => l.url.includes('alt=media'))!
+    expect(new Headers(media.init?.headers).get('range')).toBe('bytes=0-8')
+  })
+
+  test('URL propia sin permiso: 404 (no 502)', async () => {
+    await expect(files.respuestaDesdeUrl('/api/archivos/arch1', { nombre: 'x', mimeType: 'x' })).rejects.toMatchObject({ status: 404 })
+  })
+
+  test('URL firmada heredada: reenvía Range y conserva 206/Content-Range', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      llamadas.push({ url: String(url), init })
+      const range = new Headers(init?.headers).get('range')
+      return new Response('her', { status: range ? 206 : 200, headers: range ? { 'content-range': 'bytes 0-2/8', 'content-length': '3' } : {} })
+    }))
+    const r = await files.respuestaDesdeUrl('https://storage.test/abc', { nombre: 'viejo.pdf', mimeType: 'application/pdf' }, { range: 'bytes=0-2' })
+    expect(new Headers(llamadas[0].init?.headers).get('range')).toBe('bytes=0-2')
+    expect(r.status).toBe(206)
+    expect(r.headers.get('content-range')).toBe('bytes 0-2/8')
+    expect(r.headers.get('content-type')).toBe('application/pdf')
+    const completo = await files.respuestaDesdeUrl('https://storage.test/abc', { nombre: 'viejo.pdf', mimeType: 'application/pdf' })
+    expect(completo.status).toBe(200)
+    expect(await completo.text()).toBe('her')
+  })
+
+  test('URL heredada: 416 conserva Content-Range; 404 del almacén es 404; otro fallo, 502', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 416, headers: { 'content-range': 'bytes */8' } })))
+    await expect(files.respuestaDesdeUrl('https://storage.test/abc', { nombre: 'a', mimeType: 'application/pdf' }, { range: 'bytes=99-100' })).rejects.toMatchObject({
+      status: 416,
+      headers: { 'Content-Range': 'bytes */8' },
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('no', { status: 404 })))
+    await expect(files.respuestaDesdeUrl('https://storage.test/abc', { nombre: 'a', mimeType: 'application/pdf' })).rejects.toMatchObject({ status: 404 })
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('red') }))
+    await expect(files.respuestaDesdeUrl('https://storage.test/abc', { nombre: 'a', mimeType: 'application/pdf' })).rejects.toMatchObject({ status: 502 })
   })
 })
 

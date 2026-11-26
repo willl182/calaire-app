@@ -4,6 +4,7 @@ import { convexTest } from 'convex-test'
 import { describe, expect, test } from 'vitest'
 import { api } from './_generated/api'
 import schema from './schema'
+import { collectEstadosNativosExpediente } from './sgc/expediente'
 
 const modules = import.meta.glob('./**/*.ts')
 delete modules['./sgc-expediente.test.ts']
@@ -128,5 +129,27 @@ describe('sincronizacion del expediente (B1.3)', () => {
     await expect(
       t.withIdentity({ subject: 'p', email: 'p@lab.test' }).query(api.sgc.index.getSincronizacionExpediente, { rondaId })
     ).rejects.toThrow()
+  })
+})
+
+// Ola F: publicar un informe nuevo deja `informeStorageId` en null y llena `informeArchivoId`.
+describe('informe PT publicado en el expediente (EVID-ENVIO)', () => {
+  test('reconoce el informe en Drive y el heredado de Storage', async () => {
+    const t = convexTest(schema, modules)
+    const rondaId = await seedRonda(t)
+    const nativos = await t.run(async (ctx) => {
+      const archivoId = await ctx.db.insert('archivos', { proveedor: 'drive', driveFileId: 'drive-informe-01', nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 10, rondaId, visibilidad: 'participante', estado: 'activo', subidoPor: 'admin-sgc', subidoAt: Date.now() })
+      const evaluacionId = await ctx.db.insert('ptEvaluaciones', { rondaId, estado: 'publicada', informeStorageId: null, informeArchivoId: archivoId, informeNombreArchivo: 'informe.pdf', updatedAt: Date.now(), updatedBy: 'admin-sgc' })
+      const drive = await collectEstadosNativosExpediente(ctx, rondaId)
+      const storageId = await ctx.storage.store(new Blob(['%PDF']))
+      await ctx.db.patch(evaluacionId, { informeArchivoId: null, informeStorageId: storageId })
+      const heredado = await collectEstadosNativosExpediente(ctx, rondaId)
+      await ctx.db.patch(evaluacionId, { informeStorageId: null })
+      const sinInforme = await collectEstadosNativosExpediente(ctx, rondaId)
+      return { drive, heredado, sinInforme }
+    })
+    expect(nativos.drive.informePublicado).toBe(true)
+    expect(nativos.heredado.informePublicado).toBe(true)
+    expect(nativos.sinInforme.informePublicado).toBe(false)
   })
 })

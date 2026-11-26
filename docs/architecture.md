@@ -5,9 +5,9 @@
 Estas fachadas preservan las rutas e imports publicos mientras la implementacion vive en modulos internos:
 
 - `lib/rondas.ts`: fachada de cliente para imports `@/lib/rondas`.
-- `convex/rondas.ts`: fachada Convex para `api.rondas.*`.
-- `convex/sgc.ts`: fachada Convex para `api.sgc.*`.
-- `convex/agent.ts`: fachada Convex para `api.agent.*`.
+- `convex/rondas/index.ts`: fachada Convex para `api.rondas.index.*`.
+- `convex/sgc/index.ts`: fachada Convex para `api.sgc.index.*`.
+- `convex/agent/index.ts`: fachada Convex para `api.agent.index.*` (y `convex/agent/auth.ts` para `api.agent.auth.*`).
 
 No se deben renombrar exports publicos de estas fachadas sin una migracion explicita.
 
@@ -36,4 +36,4 @@ No se deben renombrar exports publicos de estas fachadas sin una migracion expli
 - Ejecutar `pnpm exec convex codegen` cuando se agreguen o muevan modulos Convex.
 - Ejecutar Playwright relevante cuando Convex local o el entorno de prueba este disponible.
 - Adjuntar o actualizar capturas si se toca UI.
-- Confirmar que `api.rondas.*`, `api.sgc.*` y `api.agent.*` no cambiaron de nombre.
+- Confirmar que `api.rondas.index.*`, `api.sgc.index.*`, `api.agent.index.*` y `api.agent.auth.*` no cambiaron de nombre.

@@ -13,6 +13,7 @@ import {
   type EstadosNativosExpediente,
 } from '../_lib/sgc/expediente'
 import { detectarCodigosProvisionales } from '../_lib/sgc/checklist'
+import { tieneArchivo } from '../archivos/vinculo'
 import { getNivelesPTDescuadres } from '../rondas/ptLevels'
 import { collectAutomaticos } from './autollenado'
 import { inicializarDriveRondaConfig } from './drive'
@@ -55,7 +56,8 @@ export async function collectEstadosNativosExpediente(
     fichasEnviadas: coverage.fichasEnviadas,
     actaInicioEstado: acta?.estado ?? null,
     relacionInstrumentosEstado: relacion?.estado ?? null,
-    informePublicado: evaluacion?.estado === 'publicada' && Boolean(evaluacion.informeStorageId),
+    // Ola F: el informe nuevo vive en Drive (`informeArchivoId`); el heredado, en Storage.
+    informePublicado: evaluacion?.estado === 'publicada' && tieneArchivo({ archivoId: evaluacion.informeArchivoId, storageId: evaluacion.informeStorageId }),
     bloqueantesCierre: collectChecklistFaltantes(coverage).length + bloqueantesDrive.length,
     // B2: cumplidos automaticos (F-PSEA-03, F-PSEA-04).
     automaticos,

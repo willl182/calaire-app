@@ -15,7 +15,8 @@ import { getConvex } from './index'
 //        `X-Nombre-Archivo` (codificado con encodeURIComponent). Máx. 4 MB (cuerpo de Vercel).
 //   GET  /agent/v1/sgc/evidencias/:evidenciaVersionId/archivo   descarga (reenvía `Range`).
 
-const agentApi = anyApi.agent as unknown as Record<string, FunctionReference<'query'> | FunctionReference<'mutation'>>
+// Módulo `convex/agent/index.ts` ⇒ nombre canónico `agent/index:<fn>`.
+const agentApi = anyApi.agent.index as unknown as Record<string, FunctionReference<'query'> | FunctionReference<'mutation'>>
 /** Límite del cuerpo en Vercel (4,5 MB) con margen; la evidencia admite hasta 10 MB en la app. */
 export const MAXIMO_CUERPO_AGENTE = 4 * 1024 * 1024
 

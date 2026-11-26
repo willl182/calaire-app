@@ -14,14 +14,17 @@ vi.mock('./index', () => ({
     mutation: vi.fn(async (ref: unknown, args: Record<string, unknown>) => {
       const nombre = getFunctionName(ref as never)
       estado.llamadas.push({ nombre, args })
-      if (nombre.endsWith('crearArchivoEvidencia')) return { archivoId: 'arch-ag', rondaCodigo: 'R-AG' }
-      if (nombre.endsWith('registrarEvidenciaArchivo')) {
+      if (nombre === 'agent/index:crearArchivoEvidencia') return { archivoId: 'arch-ag', rondaCodigo: 'R-AG' }
+      if (nombre === 'agent/index:registrarEvidenciaArchivo') {
         if (estado.fallarRegistro) throw new Error('Serie de evidencia no encontrada.')
         return 'version-1'
       }
       return null
     }),
-    query: vi.fn(async () => null),
+    query: vi.fn(async (ref: unknown, args: Record<string, unknown>) => {
+      estado.llamadas.push({ nombre: getFunctionName(ref as never), args })
+      return null
+    }),
   }),
 }))
 vi.mock('@/server/files', async (original) => ({
@@ -31,7 +34,7 @@ vi.mock('@/server/files', async (original) => ({
 }))
 vi.mock('@/server/google-drive', async (original) => ({ ...(await original<typeof import('@/server/google-drive')>()), trashGoogleDriveFile }))
 
-const { rutaArchivoAgente, subirEvidenciaAgente, MAXIMO_CUERPO_AGENTE } = await import('./archivos')
+const { rutaArchivoAgente, subirEvidenciaAgente, descargarEvidenciaAgente, MAXIMO_CUERPO_AGENTE } = await import('./archivos')
 
 beforeEach(() => {
   llamadas.length = 0
@@ -55,7 +58,8 @@ describe('API de agentes: archivos', () => {
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
     expect(r.status).toBe(201)
     expect(await r.json()).toMatchObject({ evidenciaVersionId: 'version-1', nombre: 'Acta N.º 3.pdf', mimeType: 'application/pdf', tamano: 5 })
-    expect(llamadas.map((l) => l.nombre.split(':').pop())).toEqual(['crearArchivoEvidencia', 'registrarEvidenciaArchivo'])
+    // Nombre completo: las funciones se exportan en `convex/agent/index.ts`.
+    expect(llamadas.map((l) => l.nombre)).toEqual(['agent/index:crearArchivoEvidencia', 'agent/index:registrarEvidenciaArchivo'])
     expect(llamadas.every((l) => l.args.servidor === process.env.ARCHIVOS_SERVER_SECRET && l.args.apiKey === 'k'.repeat(40))).toBe(true)
     expect(subirBytesADrive).toHaveBeenCalledWith(expect.objectContaining({ archivoId: 'arch-ag', carpeta: 'carpeta-evidencias' }))
   })
@@ -71,8 +75,14 @@ describe('API de agentes: archivos', () => {
     estado.fallarRegistro = true
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
     expect(r.status).toBe(400)
-    expect(llamadas.map((l) => l.nombre.split(':').pop())).toContain('descartarArchivoEvidencia')
+    expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
     expect(trashGoogleDriveFile).toHaveBeenCalledWith('drive-evidencia-01')
+  })
+
+  test('descarga: consulta `agent/index:accesoEvidencia`; sin acceso, 404', async () => {
+    const r = await descargarEvidenciaAgente('k'.repeat(40), 'version-1', new Request('https://app.test/agent/v1/sgc/evidencias/version-1/archivo'))
+    expect(llamadas.map((l) => l.nombre)).toEqual(['agent/index:accesoEvidencia'])
+    expect(r.status).toBe(404)
   })
 
   test('sin nombre de archivo: 400', async () => {

@@ -8,7 +8,7 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "convex/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "convex/**/*.test.ts", "scripts/**/*.test.mjs"],
     exclude: ["tests/e2e/**", "node_modules/**"],
     passWithNoTests: true,
     // F4: secreto compartido Next↔Convex de `archivos` (solo para tests).

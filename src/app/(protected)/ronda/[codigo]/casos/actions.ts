@@ -58,16 +58,19 @@ export async function iniciarSubidaCasoAction(codigo: string, casoId: string, me
 
 export async function uploadCaseDocumentAction(codigo: string, casoId: string, data: FormData) {
   const categoria = text(data, 'categoria')
-  if (!(CATEGORIAS_CASO as readonly string[]).includes(categoria)) throw new Error('Categoría inválida.')
-  await casoParaSubida(codigo, casoId)
   // El archivo ya está en Drive (subido por trozos); nombre, tipo y tamaño salen de Convex.
-  const archivo = await infoArchivoSubido(text(data, 'archivo_id'))
+  const archivoId = text(data, 'archivo_id')
   try {
+    if (!(CATEGORIAS_CASO as readonly string[]).includes(categoria)) throw new Error('Categoría inválida.')
+    // El caso puede haberse cerrado entre la subida y el envío: se vuelve a validar aquí dentro.
+    await casoParaSubida(codigo, casoId)
+    const archivo = await infoArchivoSubido(archivoId)
     if (!TIPOS_CASO.includes(archivo.mimeType) || archivo.tamano > TAMANO_MAXIMO_CASO) throw new Error('Solo se admiten PDF, imágenes, CSV y hojas de cálculo de hasta 15 MB.')
     await addPtCaseDocument({ casoId, categoria: categoria as CategoriaCaso, archivoId: archivo.archivoId, nombreArchivo: archivo.nombre, contentType: archivo.mimeType })
   } catch (error) {
-    // F4 (#8): el archivo aún no está vinculado: se retira para no dejarlo huérfano en Drive.
-    await retirar(archivo.archivoId).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivo.archivoId, e))
+    // F4 (#8): el archivo aún no está vinculado: se retira (solo si es propio y sin vincular)
+    // para no dejarlo huérfano en Drive.
+    if (archivoId) await retirar(archivoId, { soloSinVincular: true }).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivoId, e))
     throw error
   }
   revalidatePath(`/ronda/${codigo}/casos/${casoId}`)

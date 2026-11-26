@@ -2,7 +2,7 @@
 
 // Acciones de evidencias y justificaciones.
 import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
+import { redirect, unstable_rethrow } from 'next/navigation'
 import { rutaDeRonda } from '@/server/archivos-rutas'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
 import { TIPOS_PERMITIDOS_POR_DEFECTO } from '@/lib/archivos'
@@ -34,6 +34,7 @@ export async function subirEvidenciaAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Evidencia registrada.', formatoFocus)
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la evidencia.', formatoFocus)
   }
 }
@@ -60,6 +61,7 @@ export async function retirarEvidenciaAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Evidencia retirada.', formatoFocus)
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible retirar la evidencia.', formatoFocus)
   }
 }
@@ -78,6 +80,7 @@ export async function guardarJustificacionAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Justificacion SGC registrada.', formatoFocus)
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la justificacion.', formatoFocus)
   }
 }
@@ -91,6 +94,7 @@ export async function retirarJustificacionAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Justificacion SGC retirada.', formatoFocus)
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible retirar la justificacion.', formatoFocus)
   }
 }
@@ -108,6 +112,7 @@ export async function descargarEvidenciaAction(formData: FormData) {
       redirectWith(rondaId, 'error', 'No fue posible generar la URL de descarga.', formatoFocus)
     }
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible generar la URL de descarga.', formatoFocus)
   }
   redirect(url)

@@ -2,6 +2,7 @@
 
 // Acciones de resultados PT en la app y casos SGC.
 import { revalidatePath } from 'next/cache'
+import { unstable_rethrow } from 'next/navigation'
 import { actualizarCasoSgc, crearCasoSgc, upsertResultadoPtApp } from '@/server/sgc'
 import { pageUrl, parseCasoEstado, parseCasoSeveridad, parseCasoTipo, parseText, redirectWith, requireAdmin } from './comunes'
 
@@ -27,6 +28,7 @@ export async function guardarResultadoPtAppAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Resultado pt_app actualizado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible actualizar el resultado pt_app.')
   }
 }
@@ -50,6 +52,7 @@ export async function crearCasoSgcAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Caso SGC creado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible crear el caso SGC.')
   }
 }
@@ -69,6 +72,7 @@ export async function actualizarCasoSgcAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Caso SGC actualizado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible actualizar el caso SGC.')
   }
 }

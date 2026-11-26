@@ -36,10 +36,21 @@ export class ArchivoError extends Error {
     public readonly status: number,
     message: string,
     public readonly extra: Record<string, unknown> = {},
+    public readonly headers?: Record<string, string>,
   ) {
     super(message)
     this.name = 'ArchivoError'
   }
+}
+
+function errorRangoInvalido(upstream: Response): ArchivoError {
+  const contentRange = upstream.headers.get('content-range')
+  return new ArchivoError(
+    416,
+    'Rango de bytes no válido.',
+    {},
+    contentRange ? { 'Content-Range': contentRange } : undefined,
+  )
 }
 
 export type DestinoArchivo = {
@@ -402,7 +413,7 @@ export async function servirAcceso(
     throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
   }
   const almacenMs = performance.now() - tInicio
-  if (upstream.status === 416) throw new ArchivoError(416, 'Rango de bytes no válido.')
+  if (upstream.status === 416) throw errorRangoInvalido(upstream)
   if (!upstream.ok || !upstream.body) {
     console.error('[archivos] el almacén respondió', upstream.status)
     throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
@@ -493,20 +504,37 @@ export async function leerContenidoDeUrl(url: string): Promise<Uint8Array> {
 /**
  * Respuesta de descarga a partir de la URL que devuelve un dominio: archivo propio
  * (`/api/archivos/<id>`, con permiso de Convex) o URL firmada heredada de Convex Storage.
+ * Reenvía `Range` en ambos casos (el visor de PDF del navegador lo usa).
  */
-export async function respuestaDesdeUrl(url: string, heredado: { nombre: string; mimeType: string }): Promise<Response> {
+export async function respuestaDesdeUrl(
+  url: string,
+  heredado: { nombre: string; mimeType: string },
+  options: { range?: string | null } = {},
+): Promise<Response> {
   const propio = url.match(/^\/api\/archivos\/([^/?#]+)/)
-  if (propio) return abrirDescarga(decodeURIComponent(propio[1]))
-  const upstream = await fetch(url)
+  if (propio) return abrirDescarga(decodeURIComponent(propio[1]), options)
+  let upstream: Response
+  try {
+    upstream = await fetch(url, { headers: options.range ? { Range: options.range } : {} })
+  } catch (error) {
+    console.error('[archivos] error al leer el almacén heredado', error)
+    throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+  }
+  if (upstream.status === 404) throw new ArchivoError(404, 'Archivo no encontrado.')
+  if (upstream.status === 416) throw errorRangoInvalido(upstream)
   if (!upstream.ok || !upstream.body) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
-  return new Response(upstream.body, {
-    headers: {
-      'Content-Type': heredado.mimeType,
-      'Content-Disposition': contentDisposition(heredado.nombre),
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff',
-    },
+  const headers = new Headers({
+    'Content-Type': heredado.mimeType,
+    'Content-Disposition': contentDisposition(heredado.nombre),
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
   })
+  for (const nombre of ['content-length', 'content-range']) {
+    const valor = upstream.headers.get(nombre)
+    if (valor) headers.set(nombre, valor)
+  }
+  return new Response(upstream.body, { status: upstream.status === 206 ? 206 : 200, headers })
 }
 
 /** Sube bytes ya validados a una sesión resumable propia, ligados a su registro `archivos`. */

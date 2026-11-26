@@ -8,7 +8,7 @@ const m = vi.hoisted(() => ({
   caso: null as null | { admin: boolean; caso: { rondaId: string; estado: string; codigo: string } },
   iniciarSubidaSegura: vi.fn<(args: Inicio) => Promise<{ uploadId: string; tamanoTrozo: number }>>(async () => ({ uploadId: 'up-1', tamanoTrozo: 4 })),
   infoArchivoSubido: vi.fn<(id: string) => Promise<{ archivoId: string; nombre: string; mimeType: string; tamano: number }>>(async (id) => ({ archivoId: id, nombre: 'plan.pdf', mimeType: 'application/pdf', tamano: 3 })),
-  retirar: vi.fn<(id: string) => Promise<undefined>>(async () => undefined),
+  retirar: vi.fn<(id: string, opciones?: { soloSinVincular?: boolean }) => Promise<undefined>>(async () => undefined),
   addPtCaseDocument: vi.fn<(args: unknown) => Promise<string>>(async () => 'version-1'),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -30,9 +30,9 @@ vi.mock('@/server/rondas', () => ({
 const { iniciarSubidaCasoAction, uploadCaseDocumentAction } = await import('./actions')
 const meta = { nombre: 'plan.pdf', mimeType: 'application/pdf', tamano: 3 }
 
-function datos(archivoId = 'archivo1234567890') {
+function datos(archivoId = 'archivo1234567890', categoria = 'plan_accion') {
   const f = new FormData()
-  f.set('categoria', 'plan_accion')
+  f.set('categoria', categoria)
   f.set('archivo_id', archivoId)
   return f
 }
@@ -72,15 +72,28 @@ describe('uploadCaseDocumentAction', () => {
     expect(m.retirar).not.toHaveBeenCalled()
   })
 
-  test('caso no editable: no registra', async () => {
+  test('categoría inválida con archivo ya confirmado: no registra y retira el archivo sin vincular', async () => {
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos('archivo1234567890', 'inventada'))).rejects.toThrow(/Categoría inválida/)
+    expect(m.addPtCaseDocument).not.toHaveBeenCalled()
+    expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
+  })
+
+  test('caso cerrado entre la subida y el envío: no registra y retira el archivo ya confirmado', async () => {
     m.caso = { admin: false, caso: { rondaId: 'ronda-1', estado: 'cerrado', codigo: 'X' } }
     await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/no admite documentos/)
     expect(m.addPtCaseDocument).not.toHaveBeenCalled()
+    expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
+  })
+
+  test('sin acceso al caso al enviar: retira el archivo propio sin vincular', async () => {
+    m.caso = null
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/No tiene acceso/)
+    expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 
   test('si el registro falla, retira el archivo subido', async () => {
     m.addPtCaseDocument.mockRejectedValue(new Error('El archivo no pertenece a este caso.'))
     await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/no pertenece/)
-    expect(m.retirar).toHaveBeenCalledWith('archivo1234567890')
+    expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 })

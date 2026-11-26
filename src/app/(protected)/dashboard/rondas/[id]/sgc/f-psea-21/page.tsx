@@ -3,6 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { canEditSgcMaestro, isAdmin, requireAuth } from '@/server/auth'
 import { getExportacionInstrumentosUrl, getRelacionInstrumentosRonda, inicializarRelacionInstrumentos } from '@/server/sgc'
+import { exportacionVigente } from '@/lib/archivos'
 import InstrumentosEditor from './InstrumentosEditor'
 import type { Metadata } from 'next'
 
@@ -49,8 +50,8 @@ export default async function InstrumentosRondaPage({ params }: { params: Promis
             coordinadorNombre={relacion.coordinadorNombre}
             observacionDevolucion={relacion.observacionDevolucion}
             canValidate={isAdmin(auth)}
-            hasPdf={Boolean(relacion.pdfStorageId && relacion.pdfRevision === relacion.revision)}
-            hasXlsx={Boolean(relacion.xlsxStorageId && relacion.xlsxRevision === relacion.revision)}
+            hasPdf={exportacionVigente({ archivoId: relacion.pdfArchivoId, storageId: relacion.pdfStorageId, revision: relacion.pdfRevision }, relacion.revision)}
+            hasXlsx={exportacionVigente({ archivoId: relacion.xlsxArchivoId, storageId: relacion.xlsxStorageId, revision: relacion.xlsxRevision }, relacion.revision)}
             pdfUrl={pdfUrl}
             xlsxUrl={xlsxUrl}
           />

@@ -107,3 +107,19 @@ export function formatearTamano(bytes: number) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace('.', ',')} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`
 }
+
+/**
+ * Ola F: un campo de archivo de dominio está lleno si tiene la referencia nueva
+ * (`...ArchivoId`, Drive) o la heredada (`...StorageId`, Convex Storage).
+ */
+export function tieneArchivoRef(ref: { archivoId?: string | null; storageId?: string | null } | null | undefined): boolean {
+  return Boolean(ref && (ref.archivoId || ref.storageId))
+}
+
+/** Exportación generada vigente: hay archivo (Drive o heredado) y corresponde a la revisión actual. */
+export function exportacionVigente(
+  ref: { archivoId?: string | null; storageId?: string | null; revision?: number | null },
+  revisionActual: number | null | undefined,
+): boolean {
+  return tieneArchivoRef(ref) && ref.revision != null && ref.revision === revisionActual
+}

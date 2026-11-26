@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { carpetaArchivosDrive, driveConfigurado, subirArchivoDrive } from './driveNode'
+import { carpetaArchivosDrive, driveConfigurado, moverAPapeleraDrive, subirArchivoDrive } from './driveNode'
 
 const env = {
   GOOGLE_DRIVE_AUTH_MODE: 'oauth',
@@ -85,5 +85,19 @@ describe('driveNode (Convex)', () => {
     expect(creadas).toEqual(['R-1-2'])
     expect(busquedas.every((b) => b.searchParams.get('orderBy') === 'createdTime' && b.searchParams.get('driveId') === 'unidad' && b.searchParams.get('corpora') === 'drive')).toBe(true)
   })
-})
 
+  test('moverAPapeleraDrive: PATCH trashed sin borrar; error si Drive lo rechaza', async () => {
+    const llamadas: Array<{ url: string; init?: RequestInit }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      llamadas.push({ url: u, init })
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      return u.includes('/files/malo') ? new Response('no', { status: 404 }) : Response.json({ id: 'f1' })
+    }))
+    await moverAPapeleraDrive('f1', env)
+    const patch = llamadas.find((l) => l.init?.method === 'PATCH')!
+    expect(patch.url).toContain('/drive/v3/files/f1?supportsAllDrives=true')
+    expect(JSON.parse(String(patch.init?.body))).toEqual({ trashed: true })
+    await expect(moverAPapeleraDrive('malo', env)).rejects.toThrow('(404)')
+  })
+})

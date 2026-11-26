@@ -69,6 +69,7 @@ export async function transicionSgcAction(formData: FormData) {
     revalidatePath(pageUrl(rondaId))
     redirectWith(rondaId, 'success', 'Estado SGC actualizado.')
   } catch (error) {
+    unstable_rethrow(error)
     redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible actualizar el estado.')
   }
 }

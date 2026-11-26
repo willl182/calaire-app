@@ -15,7 +15,9 @@ export function getConvex(): ConvexHttpClient {
 
 type AgentFunctionReference = FunctionReference<'query'> | FunctionReference<'mutation'>
 
-const agentApi = anyApi.agent as unknown as Record<string, AgentFunctionReference>
+// Las funciones viven en `convex/agent/index.ts`: su nombre canónico es `agent/index:<fn>`
+// (`anyApi.agent.<fn>` resolvería `agent:<fn>`, un módulo que ya no existe).
+const agentApi = anyApi.agent.index as unknown as Record<string, AgentFunctionReference>
 
 export type RouteDef = {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
