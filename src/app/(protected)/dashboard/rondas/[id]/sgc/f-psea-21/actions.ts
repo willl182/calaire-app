@@ -1,5 +1,6 @@
 'use server'
 
+import { resolverDescargaSgc } from '@/server/sgc/descargas'
 import { revalidatePath } from 'next/cache'
 import { canEditSgcMaestro, isAdmin, requireAuth } from '@/server/auth'
 import {
@@ -113,7 +114,14 @@ async function descargarFoto(url: string | null | undefined, contentType: string
   if (!url || !['image/jpeg', 'image/png'].includes(contentType ?? '')) {
     throw new Error('Cada instrumento debe tener fotos JPEG o PNG disponibles para exportar.')
   }
-  const bytes = await leerContenidoDeUrl(url).catch(() => {
+  const bytes = await (async () => {
+    const fotoHeredada = url.match(/^\/api\/sgc\/archivos\/foto\/([^/]+)\/(general|placa_serial)$/)
+    if (!fotoHeredada) return leerContenidoDeUrl(url)
+    const foto = await resolverDescargaSgc('foto', fotoHeredada[1], fotoHeredada[2])
+    const origen = foto?.archivoId ? `/api/archivos/${foto.archivoId}` : foto?.storageUrl
+    if (!origen || foto?.mimeType !== contentType) throw new Error('La foto cambió durante la exportación.')
+    return leerContenidoDeUrl(origen)
+  })().catch(() => {
     throw new Error('No fue posible descargar una foto de instrumento.')
   })
   return {

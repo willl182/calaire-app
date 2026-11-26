@@ -56,7 +56,7 @@ describe('informe general PT en Drive', () => {
     await a.mutation(api.pt.scores.registrarInformeGeneral, { rondaId, archivoId, nombreArchivo: 'informe.pdf', contentType: 'application/pdf', size: 50 })
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
     await a.mutation(api.pt.scores.publicarResultados, { rondaId })
-    expect(await userA.query(api.pt.scores.getMiInformeUrl, { rondaId })).toMatchObject({ url: `/api/archivos/${archivoId}` })
+    expect(await userA.query(api.pt.scores.getMiInformeUrl, { servidor: SERVIDOR, rondaId })).toMatchObject({ url: `/api/archivos/${archivoId}` })
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toMatchObject({ nombre: 'informe.pdf' })
   })
 

@@ -1,7 +1,9 @@
-import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlDeRef, vincularArchivo } from '../archivos/vinculo'
-import { v } from 'convex/values'
+import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
+import { v, type Infer } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
+import { esActaInicioVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
 import {
   requireParticipanteOAdmin,
   requireSgcAdmin,
@@ -273,20 +275,58 @@ export const cambiarPublicacionActaInicioConfig = {
 } satisfies SgcMutationConfig<typeof publicacionArgs>
 
 const downloadArgs = { rondaId: v.id('rondas'), tipo: v.union(v.literal('docx'), v.literal('pdf_firmado'), v.literal('pdf_firmado_interno')) }
+async function referenciaActaDescargable(ctx: QueryCtx, rondaId: Id<'rondas'>, tipo: Infer<typeof downloadArgs.tipo>) {
+  const acta = await getActa(ctx, rondaId)
+  if (!acta) return null
+  if (tipo === 'pdf_firmado') {
+    await requireParticipanteOAdmin(ctx, rondaId)
+    const recursoF19 = await getRecurso(ctx, rondaId)
+    if (!esActaInicioVisibleParaParticipante({ acta, recursoF19 })) return null
+  } else {
+    await requireSgcManage(ctx)
+  }
+
+  return tipo === 'docx' ? {
+    archivoId: acta.docxArchivoId ?? null,
+    storageId: acta.docxStorageId,
+    nombre: acta.docxFileName ?? 'F-PSEA-19-acta-inicio.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  } : {
+    archivoId: acta.pdfArchivoId ?? null,
+    storageId: acta.pdfStorageId,
+    nombre: acta.pdfFileName ?? 'F-PSEA-19-acta-inicio.pdf',
+    mimeType: 'application/pdf',
+  }
+}
+
 export const getActaInicioDownloadUrlConfig = {
   args: downloadArgs,
   returns: v.union(v.string(), v.null()),
-  handler: async (ctx, args) => {
-    const acta = await getActa(ctx, args.rondaId)
-    if (!acta) return null
-    if (args.tipo === 'docx' || args.tipo === 'pdf_firmado_interno') {
-      await requireSgcManage(ctx)
-      return args.tipo === 'docx'
-        ? urlDeRef(ctx, { storageId: acta.docxStorageId, archivoId: acta.docxArchivoId })
-        : urlDeRef(ctx, { storageId: acta.pdfStorageId, archivoId: acta.pdfArchivoId })
-    }
-    await requireParticipanteOAdmin(ctx, args.rondaId)
-    if (!acta.publicaParticipante) return null
-    return urlDeRef(ctx, { storageId: acta.pdfStorageId, archivoId: acta.pdfArchivoId })
+  handler: async (ctx, { rondaId, tipo }) => {
+    const referencia = await referenciaActaDescargable(ctx, rondaId, tipo)
+    if (referencia?.archivoId) return urlArchivoApp(referencia.archivoId)
+    return referencia?.storageId ? `/api/sgc/archivos/acta/${rondaId}/${tipo}` : null
   },
 } satisfies SgcQueryConfig<typeof downloadArgs>
+
+export const getActaInicioArchivoDescargaConfig = {
+  args: { ...servidorArg, ...downloadArgs },
+  returns: v.union(
+    v.object({
+      archivoId: v.union(v.id('archivos'), v.null()),
+      storageUrl: v.union(v.string(), v.null()),
+      nombre: v.string(),
+      mimeType: v.string(),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, { servidor, rondaId, tipo }) => {
+    await exigirServidor(servidor)
+    const referencia = await referenciaActaDescargable(ctx, rondaId, tipo)
+    if (!referencia) return null
+    const { archivoId, storageId, nombre, mimeType } = referencia
+    const storageUrl = !archivoId && storageId ? await ctx.storage.getUrl(storageId) : null
+    if (!archivoId && !storageUrl) return null
+    return { archivoId, storageUrl, nombre, mimeType }
+  },
+} satisfies SgcQueryConfig<typeof servidorArg & typeof downloadArgs>

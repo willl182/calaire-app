@@ -1,4 +1,5 @@
-import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, urlDeRef, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
+import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { exigirArchivoNuevo, exigirMetadatos, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -29,17 +30,14 @@ async function getRecurso(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>) {
     .first()
 }
 
-async function getFoto(ctx: QueryCtx, storageId?: Id<'_storage'> | null, archivoId?: Id<'archivos'> | null) {
+async function getFoto(ctx: QueryCtx, ruta: string, storageId?: Id<'_storage'> | null, archivoId?: Id<'archivos'> | null) {
   if (archivoId) {
     const archivo = await ctx.db.get(archivoId)
     return { url: urlArchivoApp(archivoId), contentType: archivo?.mimeType ?? null }
   }
   if (!storageId) return { url: null, contentType: null }
-  const [url, metadata] = await Promise.all([
-    ctx.storage.getUrl(storageId),
-    ctx.db.system.get(storageId),
-  ])
-  return { url, contentType: metadata?.contentType ?? null }
+  const metadata = await ctx.db.system.get(storageId)
+  return { url: metadata ? ruta : null, contentType: metadata?.contentType ?? null }
 }
 
 function evaluar(items: Array<{
@@ -123,8 +121,8 @@ export const getRelacionInstrumentosRondaConfig = {
     const items = (await getItems(ctx, relacion._id)).sort((a, b) => a.sortOrder - b.sortOrder)
     const itemsConFotos = await Promise.all(items.map(async (item) => {
       const [fotoGeneral, fotoPlaca] = await Promise.all([
-        getFoto(ctx, item.fotoGeneralStorageId, item.fotoGeneralArchivoId),
-        getFoto(ctx, item.fotoPlacaStorageId, item.fotoPlacaArchivoId),
+        getFoto(ctx, `/api/sgc/archivos/foto/${item._id}/general`, item.fotoGeneralStorageId, item.fotoGeneralArchivoId),
+        getFoto(ctx, `/api/sgc/archivos/foto/${item._id}/placa_serial`, item.fotoPlacaStorageId, item.fotoPlacaArchivoId),
       ])
       return {
         ...item,
@@ -211,9 +209,11 @@ export const registrarFotoInstrumentoRondaConfig = {
     if (!['image/jpeg', 'image/png'].includes(args.contentType)) throw new Error('Foto debe ser JPEG o PNG.')
     if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw new Error('Foto vacia o superior a 10 MB.')
     exigirArchivoNuevo(args)
-    const stored = await metadatosArchivo(ctx, args)
-    if (!stored) await exigirNoCaducadoPorCron(ctx, args.archivoId)
-    if (!stored || stored.size !== args.size) throw new Error('Foto no disponible o metadata inconsistente.')
+    // H3 (punto 4b): contrasta también `stored.contentType` contra el registro `archivos` (evita registrar un PDF como foto).
+    const stored = await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
+    if (!stored.contentType || !['image/jpeg', 'image/png'].includes(stored.contentType)) {
+      throw new Error('El objeto almacenado debe ser JPEG o PNG.')
+    }
     const relacion = await invalidar(ctx, item.relacionId, actor)
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id, rondaId: relacion.rondaId })
     const anteriorFoto = args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
@@ -437,8 +437,67 @@ export const getExportacionInstrumentosUrlConfig = {
     await requireSgcManage(ctx)
     const relacion = await getRelacion(ctx, args.rondaId)
     if (!relacion) return null
-    return args.tipo === 'pdf'
-      ? urlDeRef(ctx, { storageId: relacion.pdfStorageId, archivoId: relacion.pdfArchivoId })
-      : urlDeRef(ctx, { storageId: relacion.xlsxStorageId, archivoId: relacion.xlsxArchivoId })
+    const archivoId = args.tipo === 'pdf' ? relacion.pdfArchivoId : relacion.xlsxArchivoId
+    const storageId = args.tipo === 'pdf' ? relacion.pdfStorageId : relacion.xlsxStorageId
+    if (archivoId) return urlArchivoApp(archivoId)
+    return storageId ? `/api/sgc/archivos/instrumentos/${args.rondaId}/${args.tipo}` : null
   },
 } satisfies SgcQueryConfig<typeof downloadArgs>
+
+/** H3 (punto 6): resuelve la exportación F-PSEA-21 solo para la ruta proxy de Next. */
+export const getExportacionInstrumentosDescargaConfig = {
+  args: { ...servidorArg, ...downloadArgs },
+  returns: v.union(
+    v.object({
+      archivoId: v.union(v.id('archivos'), v.null()),
+      storageUrl: v.union(v.string(), v.null()),
+      nombre: v.string(),
+      mimeType: v.string(),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await requireSgcManage(ctx)
+    const relacion = await getRelacion(ctx, args.rondaId)
+    if (!relacion) return null
+    const archivoId = args.tipo === 'pdf' ? relacion.pdfArchivoId : relacion.xlsxArchivoId
+    const storageId = args.tipo === 'pdf' ? relacion.pdfStorageId : relacion.xlsxStorageId
+    if (!archivoId && !storageId) return null
+    const storageUrl = !archivoId && storageId ? await ctx.storage.getUrl(storageId) : null
+    if (!archivoId && !storageUrl) return null
+    return {
+      archivoId: archivoId ?? null,
+      storageUrl,
+      nombre: args.tipo === 'pdf' ? 'F-PSEA-21-instrumentos.pdf' : 'F-PSEA-21-instrumentos.xlsx',
+      mimeType: args.tipo === 'pdf'
+        ? 'application/pdf'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }
+  },
+} satisfies SgcQueryConfig<typeof servidorArg & typeof downloadArgs>
+
+const fotoDescargaArgs = {
+  ...servidorArg,
+  itemId: v.id('sgcInstrumentosRondaItems'),
+  tipo: v.union(v.literal('general'), v.literal('placa_serial')),
+}
+
+export const getFotoInstrumentoDescargaConfig = {
+  args: fotoDescargaArgs,
+  handler: async (ctx, { servidor, itemId, tipo }) => {
+    await exigirServidor(servidor)
+    await requireSgcManage(ctx)
+    const item = await ctx.db.get(itemId)
+    if (!item) return null
+    const archivoId = tipo === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
+    const storageId = tipo === 'general' ? item.fotoGeneralStorageId : item.fotoPlacaStorageId
+    const archivo = archivoId ? await ctx.db.get(archivoId) : null
+    const storageUrl = !archivoId && storageId ? await ctx.storage.getUrl(storageId) : null
+    if (archivo?.estado !== 'activo' && !storageUrl) return null
+    const metadata = storageUrl && storageId ? await ctx.db.system.get(storageId) : null
+    const mimeType = archivo?.mimeType ?? metadata?.contentType ?? 'application/octet-stream'
+    const nombre = archivo?.nombre ?? (mimeType === 'image/png' ? 'instrumento.png' : 'instrumento.jpg')
+    return { archivoId: archivoId ?? null, storageUrl, nombre, mimeType }
+  },
+} satisfies SgcQueryConfig<typeof fotoDescargaArgs>

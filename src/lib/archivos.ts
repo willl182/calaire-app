@@ -127,3 +127,13 @@ export function exportacionVigente(
 ): boolean {
   return tieneArchivoRef(ref) && ref.revision != null && ref.revision === revisionActual
 }
+
+/** Orden compartido por Next y Convex para resolver carpetas homónimas. */
+export function compararCarpetasDrive(a: { id: string; createdTime?: string }, b: { id: string; createdTime?: string }) {
+  if (a.createdTime !== b.createdTime) {
+    if (!a.createdTime) return 1
+    if (!b.createdTime) return -1
+    return a.createdTime < b.createdTime ? -1 : 1
+  }
+  return a.id === b.id ? 0 : a.id < b.id ? -1 : 1
+}

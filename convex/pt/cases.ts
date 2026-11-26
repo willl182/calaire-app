@@ -1,3 +1,4 @@
+import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirMetadatos, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
@@ -257,8 +258,9 @@ export const getCaso = query({
 })
 
 export const getDocumentDownload = query({
-  args: { casoId: v.id('sgcCasos'), versionId: v.id('casoDocumentoVersiones') },
+  args: { ...servidorArg, casoId: v.id('sgcCasos'), versionId: v.id('casoDocumentoVersiones') },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     await caseAccess(ctx, args.casoId)
     const version = await ctx.db.get(args.versionId); if (!version) throw new ConvexError('Versión no encontrada.')
     const document = await ctx.db.get(version.documentoId)
@@ -376,6 +378,26 @@ export const createVoluntaryCase = mutation({
 })
 
 export const getArchiveData = query({
-  args: { casoId: v.id('sgcCasos') },
-  handler: async (ctx, { casoId }) => { const { caso } = await caseAccess(ctx, casoId); if (caso.estado !== 'cerrado') throw new ConvexError('El expediente ZIP solo está disponible al cerrar el caso.'); const detail = await Promise.all((await ctx.db.query('casoDocumentos').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(100)).map(async document => ({ categoria: document.categoria, versions: await Promise.all((await ctx.db.query('casoDocumentoVersiones').withIndex('by_documentoId', q => q.eq('documentoId', document._id)).take(100)).map(async version => ({ nombreArchivo: version.nombreArchivo, version: version.version, url: await urlDeRef(ctx, version), size: (await metadatosArchivo(ctx, version))?.size ?? null }))) }))); const messages = await ctx.db.query('sgcCasoMensajes').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(500); const checks = await ctx.db.query('casoVerificaciones').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(200); return { caso, documents: detail, messages, verifications: checks } },
+  args: { ...servidorArg, casoId: v.id('sgcCasos') },
+  handler: async (ctx, { casoId, servidor }) => {
+    await exigirServidor(servidor)
+    const { caso } = await caseAccess(ctx, casoId)
+    if (caso.estado !== 'cerrado') throw new ConvexError('El expediente ZIP solo está disponible al cerrar el caso.')
+    const documentos = await ctx.db.query('casoDocumentos').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(100)
+    const detail = await Promise.all(documentos.map(async (document) => {
+      const versiones = await ctx.db.query('casoDocumentoVersiones').withIndex('by_documentoId', q => q.eq('documentoId', document._id)).take(100)
+      return {
+        categoria: document.categoria,
+        versions: await Promise.all(versiones.map(async (version) => ({
+          nombreArchivo: version.nombreArchivo,
+          version: version.version,
+          url: await urlDeRef(ctx, version),
+          size: (await metadatosArchivo(ctx, version))?.size ?? null,
+        }))),
+      }
+    }))
+    const messages = await ctx.db.query('sgcCasoMensajes').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(500)
+    const checks = await ctx.db.query('casoVerificaciones').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(200)
+    return { caso, documents: detail, messages, verifications: checks }
+  },
 })

@@ -46,6 +46,38 @@ describe('API de agentes: evidencias en Drive', () => {
     expect(await t.query(api.agent.index.accesoEvidencia, { servidor: SERVIDOR, apiKey, evidenciaVersionId: versionId })).toMatchObject({ archivoId, driveFileId: 'drive-evidencia-01', nombre: 'evidencia.pdf' })
   })
 
+  test('auditoría interna conserva la descarga de evidencias retiradas en Drive y Storage', async () => {
+    const { t, apiKey, serieId, rondaId } = await preparar()
+    const args = { servidor: SERVIDOR, apiKey, serieId }
+    const { archivoId } = await t.mutation(api.agent.index.crearArchivoEvidencia, { ...args, ...meta })
+    const vigente = await t.mutation(api.agent.index.registrarEvidenciaArchivo, {
+      ...args, archivoId, driveFileId: 'drive-evidencia-01', driveFolderId: 'carpeta', tamano: 20, hash: null,
+    })
+    const siguiente = await t.mutation(api.agent.index.crearArchivoEvidencia, { ...args, ...meta })
+    const nueva = await t.mutation(api.agent.index.registrarEvidenciaArchivo, {
+      ...args, archivoId: siguiente.archivoId, driveFileId: 'drive-evidencia-02', driveFolderId: 'carpeta', tamano: 20, hash: null,
+    })
+    expect(await t.run((ctx) => ctx.db.get(vigente))).toMatchObject({ estado: 'reemplazada', version: 1 })
+    expect(await t.run((ctx) => ctx.db.get(nueva))).toMatchObject({ estado: 'vigente', version: 2 })
+    const audit = await t.run((ctx) => ctx.db.query('sgcAuditLog').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).collect())
+    expect(audit.map((row) => [row.evento, row.targetId])).toEqual([
+      ['sgc.evidencia.version_registrada', vigente], ['sgc.evidencia.version_registrada', nueva],
+    ])
+    const heredada = await t.run(async (ctx) => {
+      await ctx.db.patch(vigente, { estado: 'retirada' })
+      const storageId = await ctx.storage.store(new Blob(['%PDF-'], { type: 'application/pdf' }))
+      return ctx.db.insert('sgcEvidenciaVersiones', {
+        serieId, rondaId, storageId, version: 0, estado: 'retirada', fileName: 'vieja.pdf', contentType: 'application/pdf', size: 5,
+        createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
+      })
+    })
+    for (const evidenciaVersionId of [vigente, heredada]) {
+      expect(await t.query(api.agent.index.getDownloadUrl, { apiKey, evidenciaVersionId })).toBe(`/agent/v1/sgc/evidencias/${evidenciaVersionId}/archivo`)
+      const acceso = await t.query(api.agent.index.accesoEvidencia, { servidor: SERVIDOR, apiKey, evidenciaVersionId })
+      expect(acceso?.proveedor).toBe(evidenciaVersionId === vigente ? 'drive' : 'convex')
+    }
+  })
+
   test('con API key pero sin el secreto de servidor: rechazado (no puede registrar un driveFileId arbitrario ni leerlo)', async () => {
     const { t, apiKey, serieId } = await preparar()
     await expect(t.mutation(api.agent.index.crearArchivoEvidencia, { servidor: '', apiKey, serieId, ...meta })).rejects.toThrow(/reservada al servidor/)

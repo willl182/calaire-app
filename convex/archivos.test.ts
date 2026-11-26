@@ -51,6 +51,31 @@ describe('archivos: ciclo de subida', () => {
     await expect(userA.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: id, driveFileId: 'drive-archivo-x', tamano: 1 })).rejects.toThrow(/pendiente/)
   })
 
+  test('avanza con enteros monótonos y permite repetir la misma confirmación', async () => {
+    const { admin } = await preparar()
+    const archivoId = await admin.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, ...datos, visibilidad: 'interna' })
+    const avanzar = (bytesRecibidos: number) => admin.mutation(api.archivos.index.avanzarSubida, { servidor: SERVIDOR, archivoId, bytesRecibidos })
+    await avanzar(5)
+    for (const invalido of [3, 5.5, 11, -1]) await expect(avanzar(invalido)).rejects.toThrow(/inválido/)
+    await avanzar(5)
+    const confirmar = () => admin.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-1', tamano: 10 })
+    await confirmar()
+    await confirmar()
+    await expect(admin.mutation(api.archivos.index.descartarSubidaPendiente, { servidor: SERVIDOR, archivoId })).rejects.toThrow(/pendiente/)
+  })
+
+  test('puede descartar la subida pendiente propia aunque se declarara un destino de dominio', async () => {
+    const { t, admin } = await preparar()
+    const archivoId = await admin.mutation(api.archivos.index.crearArchivoPendiente, {
+      servidor: SERVIDOR, ...datos, visibilidad: 'interna', entidadTipo: 'sgcActasInicio', entidadId: 'destino',
+    })
+    await admin.mutation(api.archivos.index.registrarSesionSubida, {
+      servidor: SERVIDOR, archivoId, driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=sesion',
+    })
+    await admin.mutation(api.archivos.index.descartarSubidaPendiente, { servidor: SERVIDOR, archivoId })
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ estado: 'retirado', driveSesionUrl: null, papeleraPendiente: true })
+  })
+
   test('participante no puede crear archivos internos ni de otro participante', async () => {
     const { userA, ajeno, rondaId, otraRondaId, propio } = await preparar()
     await expect(userA.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, ...datos, visibilidad: 'interna', rondaId })).rejects.toThrow(/Permisos/)
@@ -89,6 +114,16 @@ describe('archivos: permisos de descarga', () => {
     const { userB, externo, id } = await activo('publica')
     expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).not.toBeNull()
     expect(await externo.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+  })
+
+  test('un archivo público sin ronda solo puede leerlo el equipo', async () => {
+    const { t, admin, userA, id } = await activo('publica')
+    await t.run((ctx) => ctx.db.patch(id, { rondaId: null }))
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toMatchObject({ cacheable: true })
+    await expect(admin.mutation(api.archivos.index.crearArchivoPendiente, {
+      servidor: SERVIDOR, ...datos, visibilidad: 'publica',
+    })).rejects.toThrow(/requiere rondaId/)
   })
 
   test('retirado: nadie descarga; solo gestor o subidor retiran', async () => {

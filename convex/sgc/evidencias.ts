@@ -1,7 +1,64 @@
+import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
+import type { Id } from '../_generated/dataModel'
+import type { MutationCtx } from '../_generated/server'
 import { FORMATOS_ARCHIVO_SUBIBLES, formatoValidator, requireSgcManage, requireParticipanteOAdmin, writeAudit, SgcQueryConfig, SgcMutationConfig } from './shared'
-import { exigirArchivoNuevo, exigirMetadatos, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirArchivoNuevo, exigirMetadatos, refArchivoArgs, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
+
+/**
+ * H3 (punto 13a): lógica común entre `registrarEvidenciaVersion` (SGC) y
+ * `registrarEvidenciaArchivo` (agentes) para reemplazar la versión vigente,
+ * insertar la nueva versión y registrar la auditoría.
+ */
+export async function insertarVersionEvidenciaVigente(
+  ctx: MutationCtx,
+  args: {
+    serieId: Id<'sgcEvidenciaSeries'>
+    rondaId: Id<'rondas'>
+    actor: string
+    archivoId: Id<'archivos'> | null
+    fileName: string
+    contentType: string
+    size: number
+    hash: string | null
+    now?: number
+  },
+): Promise<Id<'sgcEvidenciaVersiones'>> {
+  const now = args.now ?? Date.now()
+  const anteriores = await ctx.db
+    .query('sgcEvidenciaVersiones')
+    .withIndex('by_serieId', (q) => q.eq('serieId', args.serieId))
+    .collect()
+  for (const anterior of anteriores.filter((v0) => v0.estado === 'vigente')) {
+    await ctx.db.patch(anterior._id, { estado: 'reemplazada', updatedAt: now, updatedBy: args.actor })
+  }
+  const id = await ctx.db.insert('sgcEvidenciaVersiones', {
+    serieId: args.serieId,
+    rondaId: args.rondaId,
+    storageId: null,
+    archivoId: args.archivoId,
+    version: anteriores.length + 1,
+    estado: 'vigente',
+    fileName: args.fileName,
+    contentType: args.contentType,
+    size: args.size,
+    hash: args.hash,
+    motivoRetiro: null,
+    createdAt: now,
+    createdBy: args.actor,
+    updatedAt: now,
+    updatedBy: args.actor,
+  })
+  await writeAudit(ctx, {
+    rondaId: args.rondaId,
+    actor: args.actor,
+    evento: 'sgc.evidencia.version_registrada',
+    targetTipo: 'sgcEvidenciaVersiones',
+    targetId: id,
+  })
+  return id
+}
 
 const listEvidenciaSeriesArgs = { rondaId: v.id('rondas') }
 
@@ -31,9 +88,44 @@ export const getDownloadUrlConfig = {
     await requireSgcManage(ctx)
     const version = await ctx.db.get(evidenciaVersionId)
     if (!version) return null
-    return urlDeRef(ctx, version)
+    // Contrato intencional (auditoría interna): las versiones retiradas o reemplazadas
+    // siguen siendo descargables para gestores.
+    if (version.archivoId) return urlArchivoApp(version.archivoId)
+    return version.storageId ? `/api/sgc/archivos/evidencia/${evidenciaVersionId}/version` : null
   },
 } satisfies SgcQueryConfig<typeof getDownloadUrlArgs>
+
+/** H3 (punto 6): resuelve la evidencia (Drive o heredada) solo para la ruta proxy de Next. */
+export const getEvidenciaVersionDescargaConfig = {
+  args: { ...servidorArg, ...getDownloadUrlArgs },
+  handler: async (ctx, { servidor, evidenciaVersionId }) => {
+    await exigirServidor(servidor)
+    await requireSgcManage(ctx)
+    const version = await ctx.db.get(evidenciaVersionId)
+    if (!version) return null
+    // Contrato intencional (auditoría interna): las versiones retiradas o reemplazadas
+    // siguen siendo descargables para gestores.
+    if (version.archivoId) {
+      return {
+        archivoId: version.archivoId,
+        storageUrl: null,
+        nombre: version.fileName,
+        mimeType: version.contentType,
+        rondaId: version.rondaId,
+      }
+    }
+    if (!version.storageId) return null
+    const storageUrl = await ctx.storage.getUrl(version.storageId)
+    if (!storageUrl) return null
+    return {
+      archivoId: null,
+      storageUrl,
+      nombre: version.fileName,
+      mimeType: version.contentType,
+      rondaId: version.rondaId,
+    }
+  },
+} satisfies SgcQueryConfig<typeof servidorArg & typeof getDownloadUrlArgs>
 
 const getEvidenciaVersionContextArgs = { evidenciaVersionId: v.id('sgcEvidenciaVersiones') }
 
@@ -105,30 +197,17 @@ export const registrarEvidenciaVersionConfig = {
     exigirArchivoNuevo(args)
     await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
 
-    const anteriores = await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_serieId', (q) => q.eq('serieId', args.serieId)).collect()
-    for (const anterior of anteriores.filter((v0) => v0.estado === 'vigente')) {
-      await ctx.db.patch(anterior._id, { estado: 'reemplazada', updatedAt: Date.now(), updatedBy: actor })
-    }
-    const now = Date.now()
-    const id = await ctx.db.insert('sgcEvidenciaVersiones', {
+    const id = await insertarVersionEvidenciaVigente(ctx, {
       serieId: args.serieId,
       rondaId: serie.rondaId,
-      storageId: null,
+      actor,
       archivoId: args.archivoId ?? null,
-      version: anteriores.length + 1,
-      estado: 'vigente',
       fileName: args.fileName,
       contentType: args.contentType,
       size: args.size,
       hash: args.hash,
-      motivoRetiro: null,
-      createdAt: now,
-      createdBy: actor,
-      updatedAt: now,
-      updatedBy: actor,
     })
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcEvidenciaVersiones', entidadId: id, rondaId: serie.rondaId })
-    await writeAudit(ctx, { rondaId: serie.rondaId, actor, evento: 'sgc.evidencia.version_registrada', targetTipo: 'sgcEvidenciaVersiones', targetId: id })
     return id
   },
 } satisfies SgcMutationConfig<typeof registrarEvidenciaVersionArgs>
@@ -225,4 +304,3 @@ export const getEvidenciasPublicasConfig = {
     return results
   },
 } satisfies SgcQueryConfig<typeof getEvidenciasPublicasArgs>
-

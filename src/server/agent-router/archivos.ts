@@ -2,9 +2,9 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import { anyApi, type FunctionReference } from 'convex/server'
 import { inferirMimeType } from '@/lib/archivos'
-import { ArchivoError, carpetaArchivos, servidor, servirAcceso, subirBytesADrive, type Acceso } from '@/server/files'
+import { ArchivoError, carpetaArchivos, servidor, servirAcceso, subirBytesADrive, validarFirma, type Acceso } from '@/server/files'
 import { leerCuerpoAcotado, respuestaError } from '@/server/files-http'
-import { GoogleDriveHttpError, trashGoogleDriveFile } from '@/server/google-drive'
+import { esTimeoutAlmacen, GoogleDriveHttpError, trashGoogleDriveFile } from '@/server/google-drive'
 import { getConvex } from './index'
 
 // F4 (#6 y punto 3): archivos de la API de agentes con el servicio común de Drive.
@@ -34,6 +34,8 @@ export function rutaArchivoAgente(method: string, segmentos: string[]) {
 
 function errorAgente(error: unknown): Response {
   if (error instanceof ArchivoError) return respuestaError(error)
+  if (esTimeoutAlmacen(error)) return respuestaError(new ArchivoError(504, 'El almacén tardó demasiado en responder. Intente de nuevo.'))
+  if (error instanceof GoogleDriveHttpError) return respuestaError(new ArchivoError(502, 'No fue posible guardar el archivo. Intente de nuevo.'))
   const mensaje = error instanceof Error ? error.message : ''
   if (/API key|Scope|Agent API key/i.test(mensaje)) return Response.json({ error: 'unauthorized', message: mensaje }, { status: 401 })
   if (/Configuración incompleta/.test(mensaje)) {
@@ -58,6 +60,7 @@ export async function subirEvidenciaAgente(apiKey: string, serieId: string, requ
     const bytes = await leerCuerpoAcotado(request, MAXIMO_CUERPO_AGENTE)
     if (bytes.byteLength === 0) throw new ArchivoError(400, 'El archivo está vacío.')
     const mimeType = inferirMimeType(nombre, request.headers.get('content-type')?.split(';')[0])
+    validarFirma(mimeType, bytes)
     const base = { apiKey, servidor: servidor() }
     const creado = await mutacion<{ archivoId: string; rondaCodigo: string }>('crearArchivoEvidencia', { ...base, serieId, nombre, mimeType, tamano: bytes.byteLength })
     pendiente = creado.archivoId

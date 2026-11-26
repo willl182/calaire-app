@@ -46,3 +46,40 @@ describe('sin escrituras nuevas en Convex Storage', () => {
     ).toEqual(['a.ts:1', 'b.ts:1'])
   })
 })
+
+test('los lectores de URLs firmadas de Convex verifican primero el secreto de servidor', async () => {
+  const ts = await import('typescript')
+  const sinSecreto: string[] = []
+  for (const ruta of archivosConvex(join(raiz, 'convex'))) {
+    const relativa = relative(raiz, ruta)
+    // Helper que solo devuelve al consumidor de Convex. Certificados se revisa en su hito.
+    if (relativa === 'convex/archivos/vinculo.ts' || relativa === 'convex/pt/certificates.ts') continue
+    const fuente = ts.createSourceFile(ruta, readFileSync(ruta, 'utf8'), ts.ScriptTarget.Latest, true)
+
+    function revisar(nodo: import('typescript').Node, protegido = false) {
+      if (ts.isPropertyAssignment(nodo) && nodo.name.getText(fuente) === 'handler') {
+        const fn = nodo.initializer
+        if (ts.isArrowFunction(fn) && ts.isBlock(fn.body)) {
+          protegido = /^await exigirServidor\(/.test(fn.body.statements[0]?.getText(fuente) ?? '')
+        }
+      }
+      if (ts.isCallExpression(nodo) && /^(?:urlDeRef|.*\.storage\.getUrl)$/.test(nodo.expression.getText(fuente)) && !protegido) {
+        sinSecreto.push(`${relativa}:${fuente.getLineAndCharacterOfPosition(nodo.getStart()).line + 1}`)
+      }
+      ts.forEachChild(nodo, (hijo) => revisar(hijo, protegido))
+    }
+
+    revisar(fuente)
+  }
+  expect(sinSecreto).toEqual([])
+})
+
+test('el ejemplo de despliegue incluye las variables del servicio de archivos', () => {
+  const entorno = readFileSync(join(raiz, '.env.example'), 'utf8')
+  const fuentes = ['src/server/files.ts', 'src/server/google-drive.ts', 'convex/archivos/servidor.ts', 'convex/_lib/driveNode.ts']
+  const nombres = new Set(fuentes.flatMap((ruta) =>
+    readFileSync(join(raiz, ruta), 'utf8').match(/\b(?:GOOGLE_DRIVE_[A-Z_]+|GOOGLE_APPLICATION_CREDENTIALS|ARCHIVOS_SERVER_SECRET)\b/g) ?? [],
+  ))
+  expect(nombres).toContain('ARCHIVOS_SERVER_SECRET')
+  for (const nombre of nombres) expect(entorno).toMatch(new RegExp(`^${nombre}=`, 'm'))
+})

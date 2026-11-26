@@ -1,3 +1,5 @@
+import { servidor } from '@/server/files'
+
 // Casos PT: consultas, quejas y apelaciones del participante y su revisión.
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -12,7 +14,7 @@ export async function getPtCase(casoId: string) {
 }
 
 export async function getPtCaseDocument(casoId: string, versionId: string) {
-  return fetchQuery(api.pt.cases.getDocumentDownload, { casoId: casoId as Id<'sgcCasos'>, versionId: versionId as Id<'casoDocumentoVersiones'> })
+  return fetchQuery(api.pt.cases.getDocumentDownload, { servidor: servidor(), casoId: casoId as Id<'sgcCasos'>, versionId: versionId as Id<'casoDocumentoVersiones'> })
 }
 
 export async function createPtCase(input: { rondaId: string; tipo: 'consulta' | 'queja' | 'apelacion'; titulo: string; descripcion: string }) {
@@ -36,7 +38,7 @@ export async function addPtCaseMessage(casoId: string, texto: string) {
 }
 
 export async function getPtCaseArchive(casoId: string) {
-  return fetchQuery(api.pt.cases.getArchiveData, { casoId: casoId as Id<'sgcCasos'> })
+  return fetchQuery(api.pt.cases.getArchiveData, { servidor: servidor(), casoId: casoId as Id<'sgcCasos'> })
 }
 
 export async function listPtCasesAdmin(rondaId: string) {

@@ -1,6 +1,7 @@
 'use node'
 
 import { createSign } from 'node:crypto'
+import { compararCarpetasDrive } from '../../src/lib/archivos'
 
 // F3 (DIAG 4.6): cliente mínimo de Google Drive para actions `'use node'` de Convex
 // (p. ej. certificados generados en Convex y papelera en segundo plano). Usa las
@@ -130,19 +131,27 @@ export function nombreCarpetaSeguro(nombre: string) {
 async function buscarCarpeta(accessToken: string, nombre: string, padre: string, env: Env) {
   const q = `'${escapar(padre)}' in parents and name = '${escapar(nombre)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
   // F4 (punto 6 y #12): la más antigua si hay homónimas; unidad compartida si está configurada.
-  const params = new URLSearchParams({ q, fields: 'files(id,createdTime)', orderBy: 'createdTime', pageSize: '10', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' })
+  const params = new URLSearchParams({ q, fields: 'nextPageToken,files(id,createdTime)', orderBy: 'createdTime', pageSize: '100', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' })
   const unidad = valor(env, 'GOOGLE_DRIVE_SHARED_DRIVE_ID')
   if (unidad) {
     params.set('corpora', 'drive')
     params.set('driveId', unidad)
   }
-  const busqueda = await fetch(`${DRIVE}/files?${params}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
-  })
-  // Si la búsqueda falla, no se crea nada (evita duplicar carpetas ante un 429/500).
-  if (!busqueda.ok) throw new Error(`Google Drive no respondió la búsqueda de carpetas (${busqueda.status}).`)
-  return ((await busqueda.json().catch(() => null)) as { files?: Array<{ id: string }> } | null)?.files?.[0]?.id ?? null
+  const carpetas: Array<{ id: string; createdTime?: string }> = []
+  do {
+    const busqueda = await fetch(`${DRIVE}/files?${params}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+    })
+    // Si falla el listado, una creación podría duplicar una carpeta existente.
+    if (!busqueda.ok) throw new Error(`Google Drive no respondió la búsqueda de carpetas (${busqueda.status}).`)
+    const datos = (await busqueda.json()) as { files?: Array<{ id?: string; createdTime?: string }>; nextPageToken?: string }
+    if (!Array.isArray(datos?.files)) throw new Error('Google Drive devolvió una lista de carpetas inválida.')
+    carpetas.push(...datos.files.filter((f): f is { id: string; createdTime?: string } => Boolean(f.id)))
+    if (datos.nextPageToken) params.set('pageToken', datos.nextPageToken)
+    else params.delete('pageToken')
+  } while (params.has('pageToken'))
+  return carpetas.sort(compararCarpetasDrive)[0]?.id ?? null
 }
 
 async function carpeta(accessToken: string, nombreCrudo: string, padre: string, env: Env) {
@@ -157,9 +166,11 @@ async function carpeta(accessToken: string, nombreCrudo: string, padre: string, 
   })
   const id = ((await creada.json().catch(() => null)) as { id?: string } | null)?.id
   if (!creada.ok || !id) throw new Error('Google Drive no creó la carpeta.')
-  // Varias actions del lote de certificados pueden crear la misma carpeta a la vez:
-  // todas terminan usando la más antigua.
-  return (await buscarCarpeta(accessToken, nombre, padre, env).catch(() => null)) ?? id
+  // Drive no ofrece creación atómica por nombre. Se adopta la más antigua que lista,
+  // aunque puede quedar una carpeta homónima.
+  const canonica = await buscarCarpeta(accessToken, nombre, padre, env)
+  if (!canonica) throw new Error('Google Drive aún no muestra la carpeta creada.')
+  return canonica
 }
 
 /** Busca o crea `raíz / Archivos de la aplicación / ...ruta` y devuelve el id de la última carpeta. */

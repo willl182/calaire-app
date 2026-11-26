@@ -107,7 +107,7 @@ describe('GET /api/archivos/[id]', () => {
     expect(r.headers.get('content-disposition')).toContain('informe')
     expect(r.headers.get('x-content-type-options')).toBe('nosniff')
     expect(r.headers.get('cache-control')).toBe('private, no-store')
-    expect(r.headers.get('accept-ranges')).toBe('bytes')
+    expect(r.headers.get('accept-ranges')).toBeNull()
     expect(r.headers.get('content-security-policy')).toBeNull()
     expect(await r.text()).toBe('012345678')
   })

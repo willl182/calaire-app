@@ -3,7 +3,10 @@ import type { Doc, Id } from '../_generated/dataModel'
 import { mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import { isViewerIdentity, requireAdminIdentity, requireIdentity } from '../access'
 import { identityRoles } from '../sgc/shared'
-import { esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
+import {
+  esActaInicioVisibleParaParticipante,
+  esRecursoVisibleParaParticipante,
+} from '../../src/server/sgc/drive-visibility'
 import { esTipoArchivoAdmitido, esUrlSesionDrive, TAMANO_MAXIMO_POR_DEFECTO } from '../../src/lib/archivos'
 import { MAX_INTENTOS_PAPELERA } from './limpieza'
 import { exigirServidor, servidorArg } from './servidor'
@@ -16,6 +19,7 @@ import { esSubidaCaducadaPorCron, requierePapeleraDrive } from './vinculo'
 
 type Ctx = QueryCtx | MutationCtx
 type Identity = NonNullable<Awaited<ReturnType<QueryCtx['auth']['getUserIdentity']>>>
+type OrigenPermisoArchivo = 'estable' | 'publicacion'
 
 const visibilidadValidator = v.union(v.literal('interna'), v.literal('participante'), v.literal('publica'))
 
@@ -25,6 +29,13 @@ async function esParticipanteDeRonda(ctx: Ctx, rondaId: Id<'rondas'>, userId: st
     .withIndex('by_ronda_user', (q) => q.eq('rondaId', rondaId).eq('workosUserId', userId))
     .first()
   return Boolean(fila)
+}
+
+async function recursoF19DeRonda(ctx: Ctx, rondaId: Id<'rondas'>) {
+  return ctx.db
+    .query('sgcDriveRecursos')
+    .withIndex('by_rondaId_and_codigo', (q) => q.eq('rondaId', rondaId).eq('codigo', 'F-PSEA-19'))
+    .first()
 }
 
 /**
@@ -37,6 +48,13 @@ const publicadoPorEntidad: Record<string, (ctx: Ctx, archivo: Doc<'archivos'>) =
     const recurso = await ctx.db.get(archivo.entidadId as Id<'sgcDriveRecursos'>)
     const definitivo = recurso?.definitivo
     if (!recurso || !definitivo || !('archivoId' in definitivo) || definitivo.archivoId !== archivo._id) return false
+    if (recurso.codigo === 'F-PSEA-19') {
+      const acta = await ctx.db
+        .query('sgcActasInicio')
+        .withIndex('by_rondaId', (q) => q.eq('rondaId', recurso.rondaId))
+        .first()
+      if (acta) return esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso, archivoId: archivo._id })
+    }
     return esRecursoVisibleParaParticipante(recurso)
   },
   // F3: informe general PT, visible al publicar los resultados.
@@ -44,9 +62,12 @@ const publicadoPorEntidad: Record<string, (ctx: Ctx, archivo: Doc<'archivos'>) =
     const evaluacion = await ctx.db.get(archivo.entidadId as Id<'ptEvaluaciones'>)
     return Boolean(evaluacion?.estado === 'publicada' && evaluacion.informeArchivoId === archivo._id)
   },
+  // H3 (punto 3): misma condición única que el listado y `getActaInicioDownloadUrl`.
   sgcActasInicio: async (ctx, archivo) => {
     const acta = await ctx.db.get(archivo.entidadId as Id<'sgcActasInicio'>)
-    return Boolean(acta?.publicaParticipante && acta.pdfArchivoId === archivo._id)
+    if (!acta) return false
+    const recursoF19 = await recursoF19DeRonda(ctx, acta.rondaId)
+    return esActaInicioVisibleParaParticipante({ acta, recursoF19, archivoId: archivo._id })
   },
 }
 
@@ -78,18 +99,35 @@ async function documentoSgcPublicoParaConsulta(ctx: Ctx, identity: Identity, arc
   }
 }
 
+/**
+ * H3 (puntos 2 y 5): evalúa el acceso y clasifica si es estable (gestor/equipo o dueño
+ * directo del archivo, apto para caché corta de ráfagas Range en Next) o dependiente de
+ * publicación/membresía mutable (NO cacheable entre peticiones).
+ */
+async function evaluarAccesoArchivo(
+  ctx: Ctx,
+  identity: Identity,
+  archivo: Doc<'archivos'>,
+): Promise<OrigenPermisoArchivo | null> {
+  if (archivo.estado !== 'activo') return null
+  if (isViewerIdentity(identity)) return 'estable'
+  if (archivo.visibilidad === 'participante') {
+    if (!archivo.rondaParticipanteId) return null
+    const participante = await ctx.db.get(archivo.rondaParticipanteId)
+    return participante?.workosUserId === identity.subject ? 'estable' : null
+  }
+  if (archivo.visibilidad === 'publica') {
+    // H3 (punto 5): `publica` exige `rondaId` y pertenencia a esa ronda; sin ronda, solo gestores.
+    if (!archivo.rondaId) return null
+    return (await esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject)) ? 'publicacion' : null
+  }
+  if (await documentoSgcPublicoParaConsulta(ctx, identity, archivo)) return 'publicacion'
+  return (await publicadoParaParticipantes(ctx, identity, archivo)) ? 'publicacion' : null
+}
+
 /** Regla de lectura: gestor (admin/staff) todo; participante solo lo suyo, lo público de su ronda o lo que su dominio publicó. */
 export async function puedeVerArchivo(ctx: Ctx, identity: Identity, archivo: Doc<'archivos'>) {
-  if (archivo.estado !== 'activo') return false
-  if (isViewerIdentity(identity)) return true
-  if (await documentoSgcPublicoParaConsulta(ctx, identity, archivo)) return true
-  if (archivo.visibilidad === 'interna') return publicadoParaParticipantes(ctx, identity, archivo)
-  if (archivo.visibilidad === 'publica') {
-    return archivo.rondaId ? esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject) : true
-  }
-  if (!archivo.rondaParticipanteId) return false
-  const participante = await ctx.db.get(archivo.rondaParticipanteId)
-  return participante?.workosUserId === identity.subject
+  return (await evaluarAccesoArchivo(ctx, identity, archivo)) !== null
 }
 
 async function archivoDelSubidor(ctx: Ctx, archivoId: Id<'archivos'>) {
@@ -138,6 +176,9 @@ export const crearArchivoPendiente = mutation({
     if (args.visibilidad === 'participante' && !args.rondaParticipanteId) {
       throw new Error('Un archivo de participante requiere rondaParticipanteId.')
     }
+    if (args.visibilidad === 'publica' && !rondaId) {
+      throw new Error('Un archivo público de ronda requiere rondaId.')
+    }
     if (!isViewerIdentity(identity)) {
       // Un participante solo sube archivos propios (visibles para él y el equipo).
       if (args.visibilidad !== 'participante' || !args.rondaParticipanteId) {
@@ -173,13 +214,22 @@ export const crearArchivoPendiente = mutation({
 })
 
 export const registrarSesionSubida = mutation({
-  args: { ...servidorArg, archivoId: v.id('archivos'), driveSesionUrl: v.string() },
+  args: {
+    ...servidorArg,
+    archivoId: v.id('archivos'),
+    driveSesionUrl: v.string(),
+    driveFolderId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
     const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
     // F4 (#2): solo URL de sesión de la API de subida de Google Drive (evita SSRF).
     if (!esUrlSesionDrive(args.driveSesionUrl)) throw new Error('La URL de sesión de subida no es válida.')
-    await ctx.db.patch(archivo._id, { driveSesionUrl: args.driveSesionUrl, bytesRecibidos: 0 })
+    await ctx.db.patch(archivo._id, {
+      driveSesionUrl: args.driveSesionUrl,
+      bytesRecibidos: 0,
+      ...(args.driveFolderId ? { driveFolderId: args.driveFolderId } : {}),
+    })
   },
 })
 
@@ -210,8 +260,33 @@ export const avanzarSubida = mutation({
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
     const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
-    if (args.bytesRecibidos < 0 || args.bytesRecibidos > archivo.tamano) throw new Error('Progreso de subida inválido.')
+    // H3 (punto 10): entero no negativo, monótono respecto al avance guardado y <= tamaño.
+    const actual = archivo.bytesRecibidos ?? 0
+    if (
+      !Number.isInteger(args.bytesRecibidos) ||
+      args.bytesRecibidos < 0 ||
+      args.bytesRecibidos < actual ||
+      args.bytesRecibidos > archivo.tamano
+    ) {
+      throw new Error('Progreso de subida inválido.')
+    }
     await ctx.db.patch(archivo._id, { bytesRecibidos: args.bytesRecibidos })
+  },
+})
+
+/** Descarta una subida propia todavía pendiente, aunque tenga un destino de dominio. */
+export const descartarSubidaPendiente = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos') },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const { identity, archivo } = await archivoDelSubidor(ctx, args.archivoId)
+    await ctx.db.patch(archivo._id, {
+      estado: 'retirado',
+      driveSesionUrl: null,
+      retiradoAt: Date.now(),
+      retiradoPor: identity.subject,
+      ...(requierePapeleraDrive(archivo) ? { papeleraPendiente: true, papeleraIntentos: 0, papeleraError: null } : {}),
+    })
   },
 })
 
@@ -219,7 +294,11 @@ export const confirmarArchivo = mutation({
   args: { ...servidorArg, archivoId: v.id('archivos'), driveFileId: v.string(), tamano: v.number() },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
-    const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
+    const identity = await requireIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.subidoPor !== identity.subject) throw new Error('Subida no encontrada.')
+    if (archivo.estado === 'activo' && archivo.driveFileId === args.driveFileId && archivo.tamano === args.tamano) return
+    if (archivo.estado !== 'pendiente') throw new Error('La subida ya no está pendiente.')
     if (!/^[A-Za-z0-9_-]{10,200}$/.test(args.driveFileId)) throw new Error('Identificador de Drive no válido.')
     if (args.tamano !== archivo.tamano) throw new Error('El tamaño subido no coincide con el declarado.')
     await ctx.db.patch(archivo._id, {
@@ -341,7 +420,9 @@ export const accesoArchivo = query({
     const identity = await ctx.auth.getUserIdentity()
     if (!identity) return null
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || !(await puedeVerArchivo(ctx, identity, archivo))) return null
+    if (!archivo) return null
+    const origen = await evaluarAccesoArchivo(ctx, identity, archivo)
+    if (!origen) return null
     return {
       proveedor: archivo.proveedor,
       driveFileId: archivo.driveFileId ?? null,
@@ -349,6 +430,8 @@ export const accesoArchivo = query({
       nombre: archivo.nombre,
       mimeType: archivo.mimeType,
       tamano: archivo.tamano,
+      // H3 (punto 2): solo permisos estables (gestor o dueño directo) son cacheables en Next.
+      cacheable: origen === 'estable',
     }
   },
 })

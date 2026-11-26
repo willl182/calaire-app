@@ -150,7 +150,11 @@ export async function subirArchivoEnTrozos(archivo: Blob & { name?: string; type
     try {
       respuesta = await fetchImpl(urlSubidaArchivo(uploadId), {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Inicio-Trozo': String(enviados) },
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Inicio-Trozo': String(enviados),
+          ...(fallos > 0 ? { 'X-Reintento-Trozo': '1' } : {}),
+        },
         body: trozo,
         signal: opciones.signal,
       })

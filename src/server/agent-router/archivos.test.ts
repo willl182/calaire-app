@@ -66,13 +66,27 @@ describe('API de agentes: archivos', () => {
   })
 
   test('sube a Drive con el secreto de servidor y registra la versión', async () => {
-    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
     expect(r.status).toBe(201)
     expect(await r.json()).toMatchObject({ evidenciaVersionId: 'version-1', nombre: 'Acta N.º 3.pdf', mimeType: 'application/pdf', tamano: 5 })
     // Nombre completo: las funciones se exportan en `convex/agent/index.ts`.
     expect(llamadas.map((l) => l.nombre)).toEqual(['agent/index:crearArchivoEvidencia', 'agent/index:registrarEvidenciaArchivo'])
     expect(llamadas.every((l) => l.args.servidor === process.env.ARCHIVOS_SERVER_SECRET && l.args.apiKey === 'k'.repeat(40))).toBe(true)
     expect(subirBytesADrive).toHaveBeenCalledWith(expect.objectContaining({ archivoId: 'arch-ag', carpeta: 'carpeta-evidencias' }))
+  })
+
+  test('firma de PDF incorrecta: 415 antes de crear el pendiente', async () => {
+    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('texto'))
+    expect(r.status).toBe(415)
+    expect(llamadas).toHaveLength(0)
+    expect(subirBytesADrive).not.toHaveBeenCalled()
+  })
+
+  test('un plazo agotado en Drive devuelve 504 y descarta el pendiente', async () => {
+    subirBytesADrive.mockRejectedValueOnce(new DOMException('plazo agotado', 'TimeoutError'))
+    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
+    expect(r.status).toBe(504)
+    expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
   })
 
   test('cuerpo mayor que el límite: 413 sin tocar Convex ni Drive', async () => {
@@ -84,7 +98,7 @@ describe('API de agentes: archivos', () => {
 
   test('si el registro falla y el descarte se confirma: manda el binario a la papelera y confirma', async () => {
     estado.fallarRegistro = true
-    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
     expect(r.status).toBe(400)
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:confirmarPapeleraEvidencia')
@@ -94,7 +108,7 @@ describe('API de agentes: archivos', () => {
   test('H2 punto 7: si registrarEvidenciaArchivo ya aplicó (descarte devuelve ya_activo), conserva el binario en Drive', async () => {
     estado.fallarRegistro = true
     estado.respuestaDescarte = { descartado: false, motivo: 'ya_activo' }
-    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
     expect(r.status).toBe(400)
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
     expect(trashGoogleDriveFile).not.toHaveBeenCalled()
@@ -103,12 +117,12 @@ describe('API de agentes: archivos', () => {
   test('H2 punto 7: si descartarArchivoEvidencia falla o devuelve resultado incierto, no toca la papelera', async () => {
     estado.fallarRegistro = true
     estado.fallarDescarte = true
-    await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
     expect(trashGoogleDriveFile).not.toHaveBeenCalled()
 
     estado.fallarDescarte = false
     estado.respuestaDescarte = null
-    await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1, 2, 3, 4, 5])))
+    await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
     expect(trashGoogleDriveFile).not.toHaveBeenCalled()
   })
 

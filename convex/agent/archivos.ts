@@ -1,8 +1,9 @@
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import { defineAgentMutation, defineAgentQuery } from './definitions'
-import { requireAgentAdmin, writeAudit } from './shared'
+import { requireAgentAdmin } from './shared'
 import { FORMATOS_ARCHIVO_SUBIBLES } from '../sgc/shared'
+import { insertarVersionEvidenciaVigente } from '../sgc/evidencias'
 import { exigirServidor, servidorArg } from '../archivos/servidor'
 
 // F4 (#6 y punto 3): evidencias SGC de la API de agentes en Google Drive.
@@ -70,19 +71,20 @@ export const registrarEvidenciaArchivoDefinition = defineAgentMutation({
     if (archivo.tamano !== args.tamano) throw new Error('El tamaño subido no coincide con el declarado.')
     if (!/^[A-Za-z0-9_-]{10,200}$/.test(args.driveFileId)) throw new Error('Identificador de Drive no válido.')
     const now = Date.now()
-    const anteriores = await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_serieId', (q) => q.eq('serieId', args.serieId)).collect()
-    for (const anterior of anteriores.filter((v0) => v0.estado === 'vigente')) {
-      await ctx.db.patch(anterior._id, { estado: 'reemplazada', updatedAt: now, updatedBy: actor })
-    }
-    const id = await ctx.db.insert('sgcEvidenciaVersiones', {
-      serieId: args.serieId, rondaId: serie.rondaId, storageId: null, archivoId: args.archivoId, version: anteriores.length + 1, estado: 'vigente',
-      fileName: archivo.nombre, contentType: archivo.mimeType, size: archivo.tamano, hash: args.hash, motivoRetiro: null,
-      createdAt: now, createdBy: actor, updatedAt: now, updatedBy: actor,
+    const id = await insertarVersionEvidenciaVigente(ctx, {
+      serieId: args.serieId,
+      rondaId: serie.rondaId,
+      actor,
+      archivoId: args.archivoId,
+      fileName: archivo.nombre,
+      contentType: archivo.mimeType,
+      size: archivo.tamano,
+      hash: args.hash,
+      now,
     })
     await ctx.db.patch(args.archivoId, {
       driveFileId: args.driveFileId, driveFolderId: args.driveFolderId, bytesRecibidos: args.tamano, estado: 'activo', confirmadoAt: now, entidadId: id,
     })
-    await writeAudit(ctx, { rondaId: serie.rondaId, actor, evento: 'sgc.evidencia.version_registrada', targetTipo: 'sgcEvidenciaVersiones', targetId: id })
     return id
   },
 })
@@ -145,7 +147,12 @@ export const confirmarPapeleraEvidenciaDefinition = defineAgentMutation({
   },
 })
 
-/** Descarga (punto 3): mismos scopes que `getDownloadUrl` (admin de agente); el binario lo sirve Next. */
+/**
+ * Descarga (punto 3): mismos scopes que `getDownloadUrl` (admin de agente); el binario lo sirve Next.
+ * Contrato intencional (H3 punto 13b, auditoría interna): las versiones de evidencia
+ * retiradas o reemplazadas conservan su archivo `activo` y siguen siendo descargables por
+ * agentes admin, igual que en el panel SGC.
+ */
 export const accesoEvidenciaDefinition = defineAgentQuery({
   args: { ...servidorArg, apiKey: v.string(), evidenciaVersionId: v.id('sgcEvidenciaVersiones') },
   handler: async (ctx, args) => {

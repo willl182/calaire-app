@@ -1,14 +1,16 @@
+import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { v, type GenericValidator, type ObjectType, type PropertyValidators } from 'convex/values'
 
 import { SGC_FORMATOS_FASE_1, SGC_RONDA_ETAPAS } from '../_lib/sgc/catalog'
 import { enriquecerRecursoConCatalogo } from '../_lib/sgc/expediente'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { normalizeCodigoDocumento, requireParticipanteOAdmin, requireSgcManage, requireSgcViewer, writeAudit } from './shared'
-import { esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
-import { MENSAJE_STORAGE_RECHAZADO, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
+import { identityRoles, isManagerRole, normalizeCodigoDocumento, requireParticipanteOAdmin, requireSgcManage, requireSgcViewer, writeAudit } from './shared'
+import { esActaInicioVisibleParaParticipante, esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
+import { exigirMetadatos, MENSAJE_STORAGE_RECHAZADO, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
 
 const DRIVE_ROOT_CODIGO = 'DRIVE_ROOT'
+const CODIGOS_PARTICIPANTE_DRIVE = new Set(['I-PSEA-02', 'F-PSEA-01', 'F-PSEA-02', 'F-PSEA-19'])
 
 const driveTipoValidator = v.union(
   v.literal('carpeta'),
@@ -184,8 +186,8 @@ function toParticipanteDto(recurso: {
   definitivo?: { driveFileId?: string | null; webUrl: string; tipo?: string | null } | null
   updatedAt: number
 }) {
-  // El participante nunca recibe el enlace de trabajo editable (`webUrl`). Solo se le entrega el
-  // archivo que el admin subio a la app, ya resuelto a URL de descarga firmada en `definitivo`.
+  // El participante nunca recibe el enlace de trabajo editable (`webUrl`) ni URLs firmadas
+  // de almacenamiento. Solo se le entrega la ruta proxy propia de la app en `definitivo`.
   return {
     _id: recurso._id,
     codigo: recurso.codigo,
@@ -199,21 +201,41 @@ function toParticipanteDto(recurso: {
   }
 }
 
-// El participante nunca recibe permisos, IDs ni enlaces de Drive. Solo se resuelve el archivo que
-// el admin subio a la app (Convex storage) como URL de descarga firmada. Un definitivo que sea
-// enlace externo de Drive no se expone (devuelve null): el participante no debe ver el Drive.
-async function resolveDefinitivoParticipante(
-  ctx: QueryCtx,
+function urlDefinitivoDriveRecurso(recursoId: Id<'sgcDriveRecursos'>) {
+  return `/api/sgc/archivos/recurso/${encodeURIComponent(String(recursoId))}/definitivo`
+}
+
+// H3 (punto 6): el participante nunca recibe enlaces de Drive ni URLs firmadas de Storage.
+// Drive usa `/api/archivos/<id>`; heredados usan la ruta proxy autorizada por recurso.
+function resolveDefinitivoParticipante(
+  recursoId: Id<'sgcDriveRecursos'>,
   definitivo: DefinitivoDoc
-): Promise<{ webUrl: string; tipo?: string | null } | null> {
+): { webUrl: string; tipo?: string | null } | null {
   if (!definitivo) return null
   if ('archivoId' in definitivo) return { webUrl: urlArchivoApp(definitivo.archivoId), tipo: definitivo.tipo ?? null }
-  if ('storageId' in definitivo) {
-    const url = await ctx.storage.getUrl(definitivo.storageId)
-    if (!url) return null
-    return { webUrl: url, tipo: definitivo.tipo ?? null }
-  }
+  if ('storageId' in definitivo) return { webUrl: urlDefinitivoDriveRecurso(recursoId), tipo: definitivo.tipo ?? null }
   return null
+}
+
+/** H3 (punto 3): unifica la comprobación de visibilidad para F-PSEA-19 entre listado, proxy y `/api/archivos`. */
+async function recursoF19VisibleConActa(
+  ctx: QueryCtx,
+  recurso: {
+    rondaId: Id<'rondas'>
+    codigo: string
+    tipo: string
+    estado: string
+    publicaParticipante?: boolean | null
+    definitivo?: DefinitivoDoc
+  }
+) {
+  if (!esRecursoVisibleParaParticipante(recurso)) return false
+  if (recurso.codigo !== 'F-PSEA-19') return true
+  const acta = await ctx.db
+    .query('sgcActasInicio')
+    .withIndex('by_rondaId', (q) => q.eq('rondaId', recurso.rondaId))
+    .first()
+  return !acta || esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso })
 }
 
 const listDriveRecursosArgs = { rondaId: v.id('rondas') }
@@ -536,10 +558,31 @@ export const upsertDriveRecursoConfig = {
       throw new Error(MENSAJE_STORAGE_RECHAZADO)
     }
     const definitivo: DefinitivoDoc = args.definitivo === undefined ? existing?.definitivo ?? null : args.definitivo
-    const definitivoNormalizado: DefinitivoDoc =
-      definitivo && 'webUrl' in definitivo
-        ? { ...definitivo, driveFileId: definitivo.driveFileId ?? extractGoogleDriveId(definitivo.webUrl) }
-        : definitivo
+    let definitivoNormalizado: DefinitivoDoc
+    if (definitivo && 'webUrl' in definitivo) {
+      definitivoNormalizado = { ...definitivo, driveFileId: definitivo.driveFileId ?? extractGoogleDriveId(definitivo.webUrl) }
+    } else if (args.definitivo && 'archivoId' in args.definitivo) {
+      // H3 (punto 4a): contrastar tipo y tamaño declarados contra `archivos` y tomar el nombre real del registro.
+      const archivo = await ctx.db.get(args.definitivo.archivoId)
+      const real = await exigirMetadatos(
+        ctx,
+        { archivoId: args.definitivo.archivoId },
+        {
+          contentType: args.definitivo.contentType ?? archivo?.mimeType ?? '',
+          size: args.definitivo.size ?? undefined,
+        },
+      )
+      if (!archivo) throw new Error('El archivo no está disponible.')
+      definitivoNormalizado = {
+        archivoId: args.definitivo.archivoId,
+        fileName: archivo.nombre,
+        contentType: real.contentType ?? archivo.mimeType,
+        size: real.size,
+        tipo: args.definitivo.tipo ?? null,
+      }
+    } else {
+      definitivoNormalizado = definitivo
+    }
     const definitivoChanged =
       args.definitivo !== undefined &&
       (!sameNullableString(definitivoWebUrl(existing?.definitivo), definitivoWebUrl(definitivoNormalizado)) ||
@@ -892,19 +935,73 @@ export const listDriveRecursosParticipanteConfig = {
       .query('sgcDriveRecursos')
       .withIndex('by_rondaId_and_publicaParticipante', (q) => q.eq('rondaId', rondaId).eq('publicaParticipante', true))
       .collect()
-    // Solo se exponen recursos con archivo subido por el admin (definitivo storage). El resolver
-    // devuelve null para cualquier otro caso, asi que se descartan tras resolver.
-    const codigosPermitidos = new Set(['I-PSEA-02', 'F-PSEA-01', 'F-PSEA-02', 'F-PSEA-19'])
-    const publicables = recursos
-      .filter((recurso) => codigosPermitidos.has(recurso.codigo))
-      .filter(esRecursoVisibleParaParticipante)
+    // Solo se exponen recursos con archivo subido por el admin (Drive o heredado proxied).
+    const candidatos = recursos
+      .filter((recurso) => CODIGOS_PARTICIPANTE_DRIVE.has(recurso.codigo))
       .sort((a, b) => a.codigo.localeCompare(b.codigo))
     const resueltos = await Promise.all(
-      publicables.map(async (recurso) => {
-        const definitivo = await resolveDefinitivoParticipante(ctx, recurso.definitivo)
+      candidatos.map(async (recurso) => {
+        if (!(await recursoF19VisibleConActa(ctx, recurso))) return null
+        const definitivo = resolveDefinitivoParticipante(recurso._id, recurso.definitivo)
         return definitivo ? toParticipanteDto({ ...recurso, definitivo }) : null
       })
     )
     return resueltos.filter((dto): dto is NonNullable<typeof dto> => dto !== null)
   },
 } satisfies DriveQueryConfig<typeof listDriveRecursosParticipanteArgs>
+
+const getDriveRecursoDefinitivoDescargaArgs = { recursoId: v.id('sgcDriveRecursos') }
+
+/**
+ * H3 (punto 6): resuelve en el servidor el definitivo de un recurso Drive (Drive o heredado)
+ * para servirlo desde `/api/sgc/archivos/recurso/[id]/definitivo` sin exponer URLs firmadas.
+ */
+export const getDriveRecursoDefinitivoDescargaConfig = {
+  args: { ...servidorArg, ...getDriveRecursoDefinitivoDescargaArgs },
+  returns: v.union(
+    v.object({
+      archivoId: v.union(v.id('archivos'), v.null()),
+      storageUrl: v.union(v.string(), v.null()),
+      nombre: v.string(),
+      mimeType: v.string(),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, { servidor, recursoId }) => {
+    await exigirServidor(servidor)
+    const identity = await ctx.auth.getUserIdentity()
+    if (!identity) throw new Error('Autenticacion requerida.')
+    const recurso = await ctx.db.get(recursoId)
+    if (!recurso || !recurso.definitivo) return null
+    const roles = identityRoles(identity)
+    if (!isManagerRole(roles)) {
+      await requireParticipanteOAdmin(ctx, recurso.rondaId)
+      const ronda = await ctx.db.get(recurso.rondaId)
+      if (!ronda || !['activa', 'documentacion_pendiente', 'cerrada'].includes(ronda.estado)) return null
+      if (!CODIGOS_PARTICIPANTE_DRIVE.has(recurso.codigo)) return null
+      if (!(await recursoF19VisibleConActa(ctx, recurso))) return null
+    }
+    const def = recurso.definitivo
+    if ('archivoId' in def) {
+      const archivo = await ctx.db.get(def.archivoId)
+      if (!archivo || archivo.estado !== 'activo') return null
+      return {
+        archivoId: archivo._id,
+        storageUrl: null,
+        nombre: archivo.nombre,
+        mimeType: archivo.mimeType,
+      }
+    }
+    if ('storageId' in def) {
+      const storageUrl = await ctx.storage.getUrl(def.storageId)
+      if (!storageUrl) return null
+      return {
+        archivoId: null,
+        storageUrl,
+        nombre: def.fileName ?? `${recurso.codigo}.pdf`,
+        mimeType: def.contentType ?? 'application/octet-stream',
+      }
+    }
+    return null
+  },
+} satisfies DriveQueryConfig<typeof servidorArg & typeof getDriveRecursoDefinitivoDescargaArgs>

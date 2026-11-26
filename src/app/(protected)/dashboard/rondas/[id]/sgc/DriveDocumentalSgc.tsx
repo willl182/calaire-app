@@ -122,8 +122,8 @@ function LinkActions({ recurso }: { recurso: SgcDriveRecurso }) {
           Archivo cargado{recurso.definitivo.fileName ? `: ${recurso.definitivo.fileName}` : ''}
         </span>
       )}
-      {recurso.definitivo && 'archivoId' in recurso.definitivo && (
-        <a className="btn-outline px-3 py-1 text-xs" href={`/api/archivos/${encodeURIComponent(recurso.definitivo.archivoId)}`}>
+      {recurso.definitivo && ('archivoId' in recurso.definitivo || 'storageId' in recurso.definitivo) && (
+        <a className="btn-outline px-3 py-1 text-xs" href={`/api/sgc/archivos/recurso/${encodeURIComponent(recurso._id)}/definitivo`}>
           Descargar archivo
         </a>
       )}

@@ -1,7 +1,8 @@
+import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import { canReadDocumentoSgc, DOCUMENTO_SGC_CONTENT_TYPES, requireSgcManage, requireSgcViewerAccess, writeGlobalAudit, normalizeCodigoDocumento, SgcQueryConfig, SgcMutationConfig } from './shared'
-import { exigirMetadatos, MENSAJE_STORAGE_RECHAZADO, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirMetadatos, MENSAJE_STORAGE_RECHAZADO, vincularArchivo } from '../archivos/vinculo'
 
 const listDocumentosSgcArgs = {
     proceso: v.optional(v.union(v.string(), v.null())),
@@ -107,9 +108,39 @@ export const getDocumentoSgcDownloadUrlConfig = {
     const version = await ctx.db.get(versionId)
     if (!version || version.documentoId !== documentoId) return null
     if (!version?.storageId && !version?.archivoId) return null
-    return urlDeRef(ctx, version)
+    return `/dashboard/sgc/documentos/${documentoId}/versiones/${versionId}/download`
   },
 } satisfies SgcQueryConfig<typeof getDocumentoSgcDownloadUrlArgs>
+
+/** H3 (punto 6): resuelve la versión del documento SGC solo para la ruta proxy de Next. */
+export const getDocumentoSgcVersionDescargaConfig = {
+  args: { ...servidorArg, ...getDocumentoSgcDownloadUrlArgs },
+  handler: async (ctx, { servidor, documentoId, versionId }) => {
+    await exigirServidor(servidor)
+    const access = await requireSgcViewerAccess(ctx)
+    const documento = await ctx.db.get(documentoId)
+    if (!documento || !canReadDocumentoSgc(documento, access)) return null
+    const version = await ctx.db.get(versionId)
+    if (!version || version.documentoId !== documentoId) return null
+    if (version.archivoId) {
+      return {
+        archivoId: version.archivoId,
+        storageUrl: null,
+        nombre: version.fileName ?? `${documento.codigo}.pdf`,
+        mimeType: version.contentType ?? 'application/octet-stream',
+      }
+    }
+    if (!version.storageId) return null
+    const storageUrl = await ctx.storage.getUrl(version.storageId)
+    if (!storageUrl) return null
+    return {
+      archivoId: null,
+      storageUrl,
+      nombre: version.fileName ?? `${documento.codigo}.pdf`,
+      mimeType: version.contentType ?? 'application/octet-stream',
+    }
+  },
+} satisfies SgcQueryConfig<typeof servidorArg & typeof getDocumentoSgcDownloadUrlArgs>
 
 const upsertDocumentoSgcArgs = {
     documentoId: v.union(v.id('documentosSgc'), v.null()),

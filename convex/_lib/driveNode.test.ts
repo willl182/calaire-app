@@ -32,6 +32,7 @@ describe('driveNode (Convex)', () => {
   })
 
   test('reutiliza carpetas existentes, crea las faltantes y sube multipart', async () => {
+    const carpetas = new Set<string>()
     const llamadas: Array<{ url: string; init?: RequestInit }> = []
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
       const u = String(url)
@@ -39,10 +40,12 @@ describe('driveNode (Convex)', () => {
       if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
       if (u.includes('/drive/v3/files?q=') || u.includes('/drive/v3/files?') && init?.method === undefined) {
         const q = new URL(u).searchParams.get('q') ?? ''
-        return Response.json({ files: q.includes("name = 'Archivos de la aplicación'") ? [{ id: 'app' }] : [] })
+        const nombre = q.match(/name = '([^']+)'/)?.[1]
+        return Response.json({ files: nombre === 'Archivos de la aplicación' ? [{ id: 'app' }] : nombre && carpetas.has(nombre) ? [{ id: `carpeta-${nombre}` }] : [] })
       }
       if (u.includes('/drive/v3/files?supportsAllDrives=true&fields=id')) {
         const nombre = JSON.parse(String(init?.body)).name as string
+        carpetas.add(nombre)
         return Response.json({ id: `carpeta-${nombre}` })
       }
       if (u.includes('uploadType=multipart')) return Response.json({ id: 'pdf-1', size: '4' })

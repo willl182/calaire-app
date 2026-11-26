@@ -4,8 +4,8 @@ import { getPanelSgcConfig, transitionRondaToDocumentacionPendienteConfig, trans
 import { getPlanRondaConfig, createOrUpdatePlanRondaConfig, finalizarPlanRondaConfig } from './plan'
 import { getRevisionDatosConfig, getRevisionHomogeneidadConfig, createOrUpdateRevisionDatosConfig, finalizarRevisionDatosConfig, createOrUpdateRevisionHomogeneidadConfig, finalizarRevisionHomogeneidadConfig } from './revision'
 import { listHitosRondaConfig, createHitoRondaConfig, updateHitoRondaConfig, getHitosVisibleParticipanteConfig } from './hitos'
-import { listEvidenciaSeriesConfig, listEvidenciaVersionesConfig, getDownloadUrlConfig, getEvidenciaVersionContextConfig, createEvidenciaSeriesConfig, registrarEvidenciaVersionConfig, retirarEvidenciaVersionConfig, upsertJustificacionConfig, retirarJustificacionConfig, getEvidenciasPublicasConfig } from './evidencias'
-import { listDocumentosSgcConfig, listMatrizDocumentalSgcConfig, listDocumentoSgcVersionesConfig, getDocumentoSgcDownloadUrlConfig, upsertDocumentoSgcConfig, registrarDocumentoSgcVersionConfig, retirarDocumentoSgcVersionConfig } from './documentos'
+import { listEvidenciaSeriesConfig, listEvidenciaVersionesConfig, getDownloadUrlConfig, getEvidenciaVersionDescargaConfig, getEvidenciaVersionContextConfig, createEvidenciaSeriesConfig, registrarEvidenciaVersionConfig, retirarEvidenciaVersionConfig, upsertJustificacionConfig, retirarJustificacionConfig, getEvidenciasPublicasConfig } from './evidencias'
+import { listDocumentosSgcConfig, listMatrizDocumentalSgcConfig, listDocumentoSgcVersionesConfig, getDocumentoSgcDownloadUrlConfig, getDocumentoSgcVersionDescargaConfig, upsertDocumentoSgcConfig, registrarDocumentoSgcVersionConfig, retirarDocumentoSgcVersionConfig } from './documentos'
 import { listAuditLogConfig } from './audit'
 import { listSnapshotsConfig } from './snapshots'
 import { listComunicacionesConfig, createComunicacionConfig, updateComunicacionConfig, deleteComunicacionConfig } from './comunicaciones'
@@ -14,11 +14,11 @@ import { listComentariosRondaConfig, listMisComentariosRondaConfig, createComent
 import { crearNotificacionConfig, listMisNotificacionesConfig, marcarNotificacionLeidaConfig } from './notificaciones'
 import { upsertResultadoPtAppConfig, crearCasoSgcConfig, actualizarCasoSgcConfig } from './casos'
 import { crearRegistroSgcConfig, getDocumentoMaestroConfig, importarDocumentosSeedSgcConfig, importarMapaSeedSgcConfig, importarRequisitosSeedSgcConfig, importarSeedSgcConfig, listExpedientesSgcConfig, listMapaSgcConfig, listNormativaSgcConfig, listSgcMaestroConfig, registrarVersionOficialConfig, upsertDocumentoMaestroConfig, upsertDocumentoRequisitoConfig } from './maestro'
-import { actualizarEstadoDriveRecursoConfig, actualizarVisibilidadDriveRecursoConfig, getDriveTreeConfig, inicializarDriveRondaConfig, listDriveRecursosConfig, listDriveRecursosParticipanteConfig, marcarDriveRecursoUsadoConfig, registrarAutomatizacionDriveConfig, reemplazarDriveRecursoConfig, retirarDriveRecursoConfig, upsertDriveRecursoConfig } from './drive'
+import { actualizarEstadoDriveRecursoConfig, actualizarVisibilidadDriveRecursoConfig, getDriveRecursoDefinitivoDescargaConfig, getDriveTreeConfig, inicializarDriveRondaConfig, listDriveRecursosConfig, listDriveRecursosParticipanteConfig, marcarDriveRecursoUsadoConfig, registrarAutomatizacionDriveConfig, reemplazarDriveRecursoConfig, retirarDriveRecursoConfig, upsertDriveRecursoConfig } from './drive'
 import { actualizarExpedienteConfig, aprobarDocumentoExpedienteConfig, getAvanceExpedienteConfig, getEstadoDriveRondaConfig, getSiguientePasoConfig, getSincronizacionExpedienteConfig, marcarAplicaDocumentoConfig } from './expediente'
 import { getEstadoAutomaticoConfig, getEquiposExportConfig, getHitosExportConfig } from './autollenado'
-import { actualizarActaInicioConfig, cambiarPublicacionActaInicioConfig, getActaInicioConfig, getActaInicioDownloadUrlConfig, inicializarActaInicioConfig, registrarDocxActaInicioConfig, registrarPdfFirmadoActaInicioConfig } from './actaInicio'
-import { actualizarInstrumentoRondaConfig, crearInstrumentoRondaConfig, devolverRelacionInstrumentosConfig, eliminarInstrumentoRondaConfig, enviarRelacionInstrumentosAValidacionConfig, getExportacionInstrumentosUrlConfig, getRelacionInstrumentosRondaConfig, inicializarRelacionInstrumentosConfig, registrarExportacionesInstrumentosConfig, registrarFotoInstrumentoRondaConfig, retirarFotoInstrumentoRondaConfig, validarRelacionInstrumentosConfig } from './instrumentosRonda'
+import { actualizarActaInicioConfig, cambiarPublicacionActaInicioConfig, getActaInicioArchivoDescargaConfig, getActaInicioConfig, getActaInicioDownloadUrlConfig, inicializarActaInicioConfig, registrarDocxActaInicioConfig, registrarPdfFirmadoActaInicioConfig } from './actaInicio'
+import { actualizarInstrumentoRondaConfig, crearInstrumentoRondaConfig, devolverRelacionInstrumentosConfig, eliminarInstrumentoRondaConfig, enviarRelacionInstrumentosAValidacionConfig, getExportacionInstrumentosDescargaConfig, getExportacionInstrumentosUrlConfig, getFotoInstrumentoDescargaConfig, getRelacionInstrumentosRondaConfig, inicializarRelacionInstrumentosConfig, registrarExportacionesInstrumentosConfig, registrarFotoInstrumentoRondaConfig, retirarFotoInstrumentoRondaConfig, validarRelacionInstrumentosConfig } from './instrumentosRonda'
 
 export const getPanelSgc = query(getPanelSgcConfig)
 export const getPlanRonda = query(getPlanRondaConfig)
@@ -36,9 +36,11 @@ export const listMapaSgc = query(listMapaSgcConfig)
 export const listExpedientesSgc = query(listExpedientesSgcConfig)
 export const listDocumentoSgcVersiones = query(listDocumentoSgcVersionesConfig)
 export const getDocumentoSgcDownloadUrl = query(getDocumentoSgcDownloadUrlConfig)
+export const getDocumentoSgcVersionDescarga = query(getDocumentoSgcVersionDescargaConfig)
 export const listAuditLog = query(listAuditLogConfig)
 export const listSnapshots = query(listSnapshotsConfig)
 export const getDownloadUrl = query(getDownloadUrlConfig)
+export const getEvidenciaVersionDescarga = query(getEvidenciaVersionDescargaConfig)
 export const getEvidenciaVersionContext = query(getEvidenciaVersionContextConfig)
 export const upsertDocumentoSgc = mutation(upsertDocumentoSgcConfig)
 export const upsertDocumentoMaestro = mutation(upsertDocumentoMaestroConfig)
@@ -78,6 +80,7 @@ export const getEvidenciasPublicas = query(getEvidenciasPublicasConfig)
 export const listDriveRecursos = query(listDriveRecursosConfig)
 export const getDriveTree = query(getDriveTreeConfig)
 export const listDriveRecursosParticipante = query(listDriveRecursosParticipanteConfig)
+export const getDriveRecursoDefinitivoDescarga = query(getDriveRecursoDefinitivoDescargaConfig)
 export const listPublicaciones = query(listPublicacionesConfig)
 export const createPublicacion = mutation(createPublicacionConfig)
 export const deletePublicacion = mutation(deletePublicacionConfig)
@@ -113,6 +116,7 @@ export const getEstadoAutomatico = query(getEstadoAutomaticoConfig)
 
 export const getActaInicio = query(getActaInicioConfig)
 export const getActaInicioDownloadUrl = query(getActaInicioDownloadUrlConfig)
+export const getActaInicioArchivoDescarga = query(getActaInicioArchivoDescargaConfig)
 export const inicializarActaInicio = mutation(inicializarActaInicioConfig)
 export const actualizarActaInicio = mutation(actualizarActaInicioConfig)
 export const registrarDocxActaInicio = mutation(registrarDocxActaInicioConfig)
@@ -121,6 +125,8 @@ export const cambiarPublicacionActaInicio = mutation(cambiarPublicacionActaInici
 
 export const getRelacionInstrumentosRonda = query(getRelacionInstrumentosRondaConfig)
 export const getExportacionInstrumentosUrl = query(getExportacionInstrumentosUrlConfig)
+export const getFotoInstrumentoDescarga = query(getFotoInstrumentoDescargaConfig)
+export const getExportacionInstrumentosDescarga = query(getExportacionInstrumentosDescargaConfig)
 export const inicializarRelacionInstrumentos = mutation(inicializarRelacionInstrumentosConfig)
 export const crearInstrumentoRonda = mutation(crearInstrumentoRondaConfig)
 export const actualizarInstrumentoRonda = mutation(actualizarInstrumentoRondaConfig)

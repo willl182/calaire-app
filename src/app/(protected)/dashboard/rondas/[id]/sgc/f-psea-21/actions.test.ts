@@ -13,6 +13,10 @@ const m = vi.hoisted(() => ({
       { _id: 'it-1', fotoGeneralUrl: '/api/archivos/fg', fotoGeneralContentType: 'image/jpeg', fotoPlacaUrl: '/api/archivos/fp', fotoPlacaContentType: 'image/png' },
     ],
   })),
+  resolverDescargaSgc: vi.fn(async () => ({
+    archivoId: null, storageUrl: 'https://storage.test/foto-firmada', nombre: 'foto.jpg', mimeType: 'image/jpeg',
+  })),
+  leerContenidoDeUrl: vi.fn(async () => new Uint8Array([9, 9])),
   getPanelSgc: vi.fn(async () => ({ ronda: { codigo: 'R-21', nombre: 'Ronda 21' } })),
   registrarFotoInstrumentoRonda: vi.fn<(args: unknown) => Promise<null>>(async () => null),
   registrarExportacionesInstrumentos: vi.fn<(args: unknown) => Promise<null>>(async () => null),
@@ -26,9 +30,10 @@ vi.mock('@/server/sgc/exports', () => ({
   crearInstrumentosPdf: vi.fn(async () => new Uint8Array([1, 2, 3])),
   crearInstrumentosXlsx: vi.fn(async () => new Uint8Array([4, 5, 6])),
 }))
+vi.mock('@/server/sgc/descargas', () => ({ resolverDescargaSgc: m.resolverDescargaSgc }))
 vi.mock('@/server/files', () => ({
   iniciarSubidaSegura: vi.fn(),
-  leerContenidoDeUrl: vi.fn(async () => new Uint8Array([9, 9])),
+  leerContenidoDeUrl: m.leerContenidoDeUrl,
   subirArchivoServidor: m.subirArchivoServidor,
   retirar: m.retirar,
 }))
@@ -96,6 +101,16 @@ describe('F-PSEA-21 actions: compensación de archivos', () => {
     expect(m.retirar).toHaveBeenCalledTimes(2)
     expect(m.retirar).toHaveBeenNthCalledWith(1, 'exp-pdf-1', { soloSinVincular: true })
     expect(m.retirar).toHaveBeenNthCalledWith(2, 'exp-xlsx-1', { soloSinVincular: true })
+  })
+
+  test('la exportación F21 resuelve las fotos heredadas en el servidor a partir del enlace local', async () => {
+    const relacion = await m.getRelacionInstrumentosRonda()
+    relacion.items[0].fotoGeneralUrl = '/api/sgc/archivos/foto/it-1/general'
+    m.getRelacionInstrumentosRonda.mockResolvedValueOnce(relacion)
+    await generarExportacionesF21Action('ronda1')
+    expect(m.resolverDescargaSgc).toHaveBeenCalledWith('foto', 'it-1', 'general')
+    expect(m.leerContenidoDeUrl).toHaveBeenCalledWith('https://storage.test/foto-firmada')
+    expect(m.leerContenidoDeUrl).toHaveBeenCalledWith('/api/archivos/fp')
   })
 
   test('generarExportacionesF21Action: en éxito no retira ningún archivo', async () => {

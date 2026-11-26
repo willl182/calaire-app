@@ -118,8 +118,11 @@ export const getDownloadUrlDefinition = defineAgentQuery({
     await requireAgentAdmin(ctx, apiKey)
     const version = await ctx.db.get(evidenciaVersionId)
     if (!version) return null
-    // F4: las evidencias en Drive se descargan por la propia API de agentes (misma API key).
-    if (version.archivoId) return `/agent/v1/sgc/evidencias/${encodeURIComponent(evidenciaVersionId)}/archivo`
-    return version.storageId ? ctx.storage.getUrl(version.storageId) : null
+    // H3 (punto 6): ni Drive ni heredados exponen URLs firmadas de Storage; ambos pasan
+    // por la propia API de agentes (`/agent/v1/sgc/evidencias/:id/archivo`).
+    if (version.archivoId || version.storageId) {
+      return `/agent/v1/sgc/evidencias/${encodeURIComponent(evidenciaVersionId)}/archivo`
+    }
+    return null
   },
 })

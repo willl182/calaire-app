@@ -81,6 +81,49 @@ describe('F-PSEA-19 en Drive', () => {
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
   })
 
+  test('el PDF F-PSEA-19 vigente comparte visibilidad entre listado, proxy y descarga directa', async () => {
+    const { t, rondaId, staff: s, admin: a, userA } = await preparar()
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-19', nombre: 'Acta', fase: null, tipo: 'pdf',
+      formatoRelacionado: 'F-PSEA-19', webUrl: null, templateUrl: null, notas: null,
+    })
+    const { actaId } = await s.mutation(api.sgc.index.inicializarActaInicio, { rondaId })
+    const original = await subir(s, { nombre: 'acta1.pdf', mimeType: 'application/pdf', tamano: 10, rondaId })
+    const reemplazo = await subir(s, { nombre: 'acta2.pdf', mimeType: 'application/pdf', tamano: 10, rondaId })
+    const registrar = (archivoId: Id<'archivos'>) => s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, {
+      actaId, archivoId, fileName: 'acta.pdf', contentType: 'application/pdf', size: 10,
+    })
+    const publicar = (publicaParticipante: boolean) => a.mutation(api.sgc.index.cambiarPublicacionActaInicio, { actaId, publicaParticipante })
+    const acceso = (archivoId: Id<'archivos'>) => userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })
+    async function verificar(archivoId: Id<'archivos'>, visible: boolean) {
+      const listado = await userA.query(api.sgc.index.listDriveRecursosParticipante, { rondaId })
+      const proxy = await userA.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, { servidor: SERVIDOR, recursoId })
+      const acta = await userA.query(api.sgc.index.getActaInicioDownloadUrl, { rondaId, tipo: 'pdf_firmado' })
+      expect(Boolean(listado.find((recurso) => recurso._id === recursoId))).toBe(visible)
+      expect(proxy?.archivoId ?? null).toBe(visible ? archivoId : null)
+      expect(acta).toBe(visible ? `/api/archivos/${archivoId}` : null)
+      if (visible) expect(await acceso(archivoId)).toMatchObject({ cacheable: false })
+      else expect(await acceso(archivoId)).toBeNull()
+    }
+
+    await registrar(original)
+    await publicar(true)
+    await verificar(original, true)
+    await s.mutation(api.sgc.index.retirarDriveRecurso, { recursoId, motivo: 'Retirado' })
+    await verificar(original, false)
+    await s.mutation(api.sgc.index.actualizarEstadoDriveRecurso, { recursoId, estado: 'no_aplica', notas: 'No aplica' })
+    await verificar(original, false)
+    await s.mutation(api.sgc.index.actualizarEstadoDriveRecurso, { recursoId, estado: 'diligenciado', notas: null })
+    await verificar(original, true)
+    await publicar(false)
+    await verificar(original, false)
+    await registrar(reemplazo)
+    await publicar(true)
+    await verificar(reemplazo, true)
+    expect(await acceso(original)).toBeNull()
+    expect(await t.run((ctx) => ctx.db.get(original))).toMatchObject({ estado: 'activo' })
+  })
+
   test('no se puede usar el archivo de otro usuario ni moverlo a otro registro', async () => {
     const { t, rondaId, staff: s, admin: a } = await preparar()
     const { actaId } = await s.mutation(api.sgc.index.inicializarActaInicio, { rondaId })
@@ -179,7 +222,7 @@ describe('evidencias SGC y documentos SGC (historial conservado)', () => {
     const nueva = await t.run((ctx) => ctx.db.query('sgcEvidenciaVersiones').withIndex('by_serieId_and_estado', (q) => q.eq('serieId', serieId).eq('estado', 'vigente')).first())
     expect(nueva).toMatchObject({ archivoId, storageId: null })
     expect(await s.query(api.sgc.index.getDownloadUrl, { evidenciaVersionId: nueva!._id })).toBe(`/api/archivos/${archivoId}`)
-    expect(await s.query(api.sgc.index.getDownloadUrl, { evidenciaVersionId: heredada })).toMatch(/^https?:\/\//)
+    expect(await s.query(api.sgc.index.getDownloadUrl, { evidenciaVersionId: heredada })).toBe(`/api/sgc/archivos/evidencia/${heredada}/version`)
 
     // Subir v3 reemplaza a v2 como vigente, pero v2 permanece activo como historial.
     const archivoV3 = await subir(s, { nombre: 'v3.pdf', mimeType: 'application/pdf', tamano: 25, rondaId })
@@ -220,6 +263,52 @@ describe('evidencias SGC y documentos SGC (historial conservado)', () => {
 })
 
 describe('H2 (punto 3) + B1: recurso definitivo Drive SGC y F-PSEA-21', () => {
+  test.each(['F-PSEA-01', 'F-PSEA-20'])('%s contrasta los metadatos del definitivo y guarda el nombre de archivos', async (codigo) => {
+    const { t, rondaId, staff: s } = await preparar()
+    const archivoId = await subir(s, { nombre: 'original.pdf', mimeType: 'application/pdf', tamano: 20, rondaId })
+    const args = { rondaId, codigo, nombre: codigo, tipo: 'pdf' as const, fase: null, formatoRelacionado: codigo, webUrl: null, templateUrl: null, notas: null }
+    const definitivo = { archivoId, fileName: 'declarado.pdf', contentType: 'application/pdf', size: 20 }
+    await expect(s.mutation(api.sgc.index.upsertDriveRecurso, { ...args, definitivo: { ...definitivo, contentType: 'image/png' } })).rejects.toThrow(/tipo.*no coincide/)
+    await expect(s.mutation(api.sgc.index.upsertDriveRecurso, { ...args, definitivo: { ...definitivo, size: 21 } })).rejects.toThrow(/tamaño.*no coincide/)
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, { ...args, definitivo })
+    expect(await t.run((ctx) => ctx.db.get(recursoId))).toMatchObject({ definitivo: { ...definitivo, fileName: 'original.pdf' } })
+  })
+
+  test('una foto de instrumento no puede apuntar a un PDF del mismo tamaño', async () => {
+    const { rondaId, staff: s } = await preparar()
+    const { relacionId } = await s.mutation(api.sgc.index.inicializarRelacionInstrumentos, { rondaId })
+    const relacion = await s.query(api.sgc.index.getRelacionInstrumentosRonda, { rondaId })
+    if (!relacion) throw new Error('Relación de instrumentos de prueba ausente.')
+    expect(relacion._id).toBe(relacionId)
+    const archivoId = await subir(s, { nombre: 'original.pdf', mimeType: 'application/pdf', tamano: 20, rondaId })
+    await expect(s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, {
+      itemId: relacion.items[0]._id, tipoFoto: 'general', archivoId, fileName: 'foto.png', contentType: 'image/png', size: 20,
+    })).rejects.toThrow(/tipo.*no coincide/)
+  })
+
+  test('el listado de definitivos heredados SGC nunca resuelve Storage para el cliente', async () => {
+    const { t, rondaId, userA, externo, staff: s } = await preparar()
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-01', nombre: 'Definitivo', tipo: 'pdf', fase: null,
+      formatoRelacionado: 'F-PSEA-01', webUrl: 'https://drive.google.com/privado', templateUrl: null, notas: null,
+    })
+    await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(['%PDF-'], { type: 'application/pdf' }))
+      await ctx.db.patch(recursoId, { definitivo: { storageId }, publicaParticipante: true })
+    })
+    const ruta = `/api/sgc/archivos/recurso/${recursoId}/definitivo`
+    const resultados = await userA.query(api.sgc.index.listDriveRecursosParticipante, { rondaId })
+    expect(resultados).toEqual([expect.objectContaining({ definitivo: { webUrl: ruta, tipo: null } })])
+    expect(JSON.stringify(resultados)).not.toMatch(/https?:/)
+    const args = { servidor: SERVIDOR, recursoId }
+    await expect(userA.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, { ...args, servidor: 'inválido' })).rejects.toThrow(/reservada al servidor/)
+    await expect(externo.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, args)).rejects.toThrow(/acceso/)
+    expect(await userA.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, args)).toMatchObject({ archivoId: null, storageUrl: expect.stringMatching(/^https?:/) })
+    await s.mutation(api.sgc.index.retirarDriveRecurso, { recursoId, motivo: 'Histórico' })
+    expect(await userA.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, args)).toBeNull()
+    expect(await s.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, args)).toMatchObject({ storageUrl: expect.stringMatching(/^https?:/) })
+  })
+
   test('B1 (c, d): definitivo propio del recurso sí se retira al reemplazarlo; reemplazar por el mismo archivo no lo retira', async () => {
     const { t, rondaId, staff: s } = await preparar()
     const def1 = await subir(s, { nombre: 'f20-v1.pdf', mimeType: 'application/pdf', tamano: 50, rondaId })
@@ -464,6 +553,34 @@ describe('ficha: PDF de seguridad social y ARL', () => {
     expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arlA })).toBeNull()
     expect(await a.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: arlA })).not.toBeNull()
     expect(await t.run((ctx) => ctx.db.get(arlA))).toMatchObject({ entidadTipo: 'fichasRegistro', entidadId: fichaA })
+  })
+
+  test('ARL toma metadatos de Drive y conserva el Storage heredado solo para su acompañante', async () => {
+    const { t, rondaId, rpA, userA, userB } = await preparar()
+    const fichaId = await ficha(t, rpA)
+    const { storageId, acompananteId } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(['%PDF-'], { type: 'application/pdf' }))
+      const acompananteId = await ctx.db.insert('fichasAcompanantes', { fichaId, ...acompanante(), seguridadSocialArlStorageId: storageId })
+      return { storageId, acompananteId }
+    })
+    const dto = await userA.query(api.fichas.index.getFichaByRondaParticipante, { rondaParticipanteId: rpA })
+    expect(dto?.acompanantes[0].seguridadSocialArlUrl).toBe(`/api/fichas/${fichaId}/acompanantes/${acompananteId}/arl`)
+    const args = { fichaId, acompananteId, servidor: SERVIDOR }
+    await expect(userB.query(api.fichas.index.getAcompananteArlDescarga, args)).rejects.toThrow(/acceso/)
+    await expect(userA.query(api.fichas.index.getAcompananteArlDescarga, { ...args, servidor: 'inválido' })).rejects.toThrow(/reservada al servidor/)
+    expect(await userA.query(api.fichas.index.getAcompananteArlDescarga, args)).toMatchObject({ storageUrl: expect.stringMatching(/^https?:/) })
+
+    const arl = await subir(userA, { nombre: 'real.pdf', mimeType: 'application/pdf', tamano: 30, rondaId, rondaParticipanteId: rpA, visibilidad: 'participante' })
+    const item = { ...acompanante(arl), seguridadSocialArlStorageId: storageId, seguridadSocialArlContentType: 'image/png' }
+    await expect(userA.mutation(api.fichas.index.replaceAcompanantes, {
+      fichaId, items: [{ ...item, documentoIdentidad: 'otro' }],
+    })).rejects.toThrow(/otro acompañante/)
+    await userA.mutation(api.fichas.index.replaceAcompanantes, { fichaId, items: [item] })
+    const guardada = await userA.query(api.fichas.index.getFichaByRondaParticipante, { rondaParticipanteId: rpA })
+    expect(guardada?.acompanantes[0]).toMatchObject({
+      seguridadSocialArlFileName: 'real.pdf', seguridadSocialArlContentType: 'application/pdf',
+      seguridadSocialArlSize: 30, seguridadSocialArlUrl: `/api/archivos/${arl}`, seguridadSocialArlStorageId: storageId,
+    })
   })
 
   test('H2 (punto 3): reemplazar o quitar ARL/acompañante retira el PDF y revoca su descarga (participante y admin)', async () => {

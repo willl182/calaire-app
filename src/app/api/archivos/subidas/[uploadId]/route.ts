@@ -14,7 +14,8 @@ export async function PUT(request: Request, { params }: { params: Promise<{ uplo
     if (!/^\d{1,15}$/.test(crudo)) throw new ArchivoError(400, 'Falta el inicio del trozo.')
     const inicio = Number(crudo)
     const cuerpo = await leerCuerpoAcotado(request, TAMANO_TROZO)
-    return Response.json(await subirTrozo(uploadId, { inicio, cuerpo }))
+    const reintento = request.headers.get('x-reintento-trozo') === '1'
+    return Response.json(await subirTrozo(uploadId, { inicio, cuerpo, ...(reintento ? { reintento } : {}) }))
   } catch (error) {
     return respuestaError(error)
   }

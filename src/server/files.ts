@@ -19,6 +19,10 @@ import {
   createGoogleDriveResumableSession,
   findGoogleDriveFileByCalaireId,
   findGoogleDriveFolder,
+  esTimeoutAlmacen,
+  fetchCabeceras,
+  getGoogleDriveResumableStatus,
+  type GoogleDriveChunkResult,
   fetchGoogleDriveFileMedia,
   getGoogleDriveFileAppProperties,
   GoogleDriveHttpError,
@@ -124,12 +128,12 @@ async function convex<T>(fn: (token: string) => Promise<T>, token?: string): Pro
 }
 
 // ---------------------------------------------------------------------------
-// F4.1: cachés en memoria de la descarga (por instancia del servidor).
+// Cachés de descarga por instancia.
 // - Permiso: 30 s por (token de sesión, archivo). Un visor de PDF pide varios
 //   rangos seguidos; así solo el primero consulta Convex. Solo se cachean
-//   permisos concedidos; `retirar` lo invalida en esta instancia.
+//   permisos de equipo o dueño directo. Las publicaciones se comprueban en cada petición.
 // - Vínculo binario↔registro: el `appProperties.calaireArchivoId` de Drive no
-//   cambia, así que se verifica una vez por `driveFileId`.
+//   cambia, así que se verifica una vez por par de ids.
 // ---------------------------------------------------------------------------
 
 export type Acceso = { proveedor: 'drive' | 'convex'; driveFileId: string | null; storageUrl: string | null; nombre: string; mimeType: string; tamano: number }
@@ -162,8 +166,8 @@ async function accesoConCache(id: string, token: string): Promise<{ acceso: Acce
   const clave = clavePermiso(token, id)
   const guardado = permisos.get(clave)
   if (guardado && guardado.expira > Date.now()) return { acceso: guardado.acceso, desdeCache: true }
-  const acceso = (await convex((t) => fetchQuery(api.archivos.index.accesoArchivo, { servidor: servidor(), archivoId: archivoId(id) }, { token: t }), token)) as Acceso | null
-  if (acceso && !acceso.storageUrl) {
+  const acceso = (await convex((t) => fetchQuery(api.archivos.index.accesoArchivo, { servidor: servidor(), archivoId: archivoId(id) }, { token: t }), token))
+  if (acceso?.cacheable && !acceso.storageUrl) {
     // Las URL firmadas de Storage caducan: lo heredado no se cachea.
     if (permisos.size >= MAX_ENTRADAS) permisos.delete(permisos.keys().next().value!)
     permisos.set(clave, { acceso, expira: Date.now() + TTL_PERMISO_MS })
@@ -180,29 +184,33 @@ async function accesoConCache(id: string, token: string): Promise<{ acceso: Acce
  */
 async function verificarVinculo(id: string, driveFileId: string) {
   const { vinculos } = cachesDescarga()
-  if (vinculos.has(driveFileId)) return true
+  const clave = `${id}:${driveFileId}`
+  if (vinculos.has(clave)) return true
   const props = await getGoogleDriveFileAppProperties(driveFileId)
   if (props.calaireArchivoId !== id) return false
   if (vinculos.size >= MAX_ENTRADAS * 4) vinculos.clear()
-  vinculos.add(driveFileId)
+  vinculos.add(clave)
   return true
 }
 
 export const CARPETA_ARCHIVOS_APP = 'Archivos de la aplicación'
-const carpetasCache = new Map<string, string>()
+const TTL_CARPETA_MS = 5 * 60_000
+const carpetasCache = new Map<string, { id: string; expira: number }>()
 /** F4 (#12): una sola búsqueda/creación en vuelo por carpeta dentro de esta instancia. */
 const carpetasEnCurso = new Map<string, Promise<string>>()
 
 /**
  * Busca la carpeta y, si no existe, la crea. Tras crear vuelve a buscar: si otra
- * instancia creó una homónima a la vez, todas usan la más antigua (orden por `createdTime`).
+ * instancia creó una homónima a la vez, se adopta la más antigua que Drive lista.
+ * Drive no ofrece creación atómica por nombre y puede quedar una carpeta homónima.
  */
 async function buscarOCrearCarpeta(nombre: string, padre: string) {
   const existente = await findGoogleDriveFolder({ name: nombre, parentId: padre })
   if (existente) return existente.id
-  const creada = await createGoogleDriveFolder({ name: nombre, parentId: padre })
-  const masAntigua = await findGoogleDriveFolder({ name: nombre, parentId: padre }).catch(() => null)
-  return masAntigua?.id ?? creada.id
+  await createGoogleDriveFolder({ name: nombre, parentId: padre })
+  const masAntigua = await findGoogleDriveFolder({ name: nombre, parentId: padre })
+  if (!masAntigua) throw new GoogleDriveHttpError(502, 'Google Drive aún no muestra la carpeta creada.')
+  return masAntigua.id
 }
 
 function nombreCarpetaSeguro(nombre: string) {
@@ -212,25 +220,54 @@ function nombreCarpetaSeguro(nombre: string) {
 /** Busca o crea `raíz / Archivos de la aplicación / ...ruta` y devuelve el id de la última carpeta. */
 export async function carpetaArchivos(ruta: readonly string[]): Promise<string> {
   let padre = googleDriveRootFolderId()
-  const segmentos = [CARPETA_ARCHIVOS_APP, ...ruta.map(nombreCarpetaSeguro)]
-  let clave = padre
-  for (const nombre of segmentos) {
-    clave = `${clave}/${nombre}`
+  for (const { nombre, clave } of clavesCarpeta(ruta)) {
     const cacheada = carpetasCache.get(clave)
-    if (cacheada) {
-      padre = cacheada
+    if (cacheada && cacheada.expira > Date.now()) {
+      padre = cacheada.id
       continue
     }
     let enCurso = carpetasEnCurso.get(clave)
     if (!enCurso) {
-      enCurso = buscarOCrearCarpeta(nombre, padre).finally(() => carpetasEnCurso.delete(clave))
-      carpetasEnCurso.set(clave, enCurso)
+      const resolucion = buscarOCrearCarpeta(nombre, padre).then((id) => {
+        if (carpetasEnCurso.get(clave) === resolucion) {
+          const prefijo = `${clave}/`
+          if (cacheada?.id !== id) {
+            for (const hija of carpetasCache.keys()) if (hija.startsWith(prefijo)) carpetasCache.delete(hija)
+            for (const hija of carpetasEnCurso.keys()) if (hija.startsWith(prefijo)) carpetasEnCurso.delete(hija)
+          }
+          if (carpetasCache.size >= MAX_ENTRADAS) carpetasCache.delete(carpetasCache.keys().next().value!)
+          carpetasCache.set(clave, { id, expira: Date.now() + TTL_CARPETA_MS })
+        }
+        return id
+      }).finally(() => {
+        if (carpetasEnCurso.get(clave) === resolucion) carpetasEnCurso.delete(clave)
+      })
+      carpetasEnCurso.set(clave, resolucion)
+      enCurso = resolucion
     }
-    const id = await enCurso
-    carpetasCache.set(clave, id)
-    padre = id
+    padre = await enCurso
   }
   return padre
+}
+
+function clavesCarpeta(ruta: readonly string[]) {
+  let clave = googleDriveRootFolderId()
+  return [CARPETA_ARCHIVOS_APP, ...ruta.map(nombreCarpetaSeguro)].map((nombre) => {
+    clave = `${clave}/${nombre}`
+    return { nombre, clave }
+  })
+}
+
+function invalidarRuta(ruta: readonly string[]) {
+  for (const { clave } of clavesCarpeta(ruta)) {
+    carpetasCache.delete(clave)
+    carpetasEnCurso.delete(clave)
+  }
+}
+
+function errorAlmacen(error: unknown, mensaje: string) {
+  if (esTimeoutAlmacen(error)) return new ArchivoError(504, 'El almacén tardó demasiado en responder. Intente de nuevo.')
+  return new ArchivoError(502, mensaje)
 }
 
 /** Solo para tests. */
@@ -241,12 +278,7 @@ export function limpiarCacheCarpetas() {
 
 async function resolverCarpeta(destino: DestinoArchivo) {
   if (destino.carpetaDriveId?.trim()) return destino.carpetaDriveId.trim()
-  try {
-    return destino.ruta?.length ? await carpetaArchivos(destino.ruta) : googleDriveRootFolderId()
-  } catch (error) {
-    console.error('[archivos] no se resolvió la carpeta destino', error)
-    throw new ArchivoError(502, 'No fue posible preparar la carpeta del archivo. Intente de nuevo.')
-  }
+  return destino.ruta?.length ? carpetaArchivos(destino.ruta) : googleDriveRootFolderId()
 }
 
 function archivoId(id: string) {
@@ -263,7 +295,23 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
   if (!Number.isInteger(args.tamano) || args.tamano <= 0) throw new ArchivoError(400, 'El archivo está vacío.')
   if (args.tamano > maximo) throw new ArchivoError(413, 'El archivo supera el tamaño máximo permitido.')
 
-  const carpeta = await resolverCarpeta(args.destino)
+  const ruta = args.destino.carpetaDriveId?.trim() ? undefined : args.destino.ruta
+  let reintentoDisponible = true
+  function invalidarPadreInexistente(error: unknown) {
+    if (!reintentoDisponible || !ruta?.length || !(error instanceof GoogleDriveHttpError) || error.status !== 404) return false
+    reintentoDisponible = false
+    invalidarRuta(ruta)
+    return true
+  }
+  async function resolver(): Promise<string> {
+    try {
+      return await resolverCarpeta(args.destino)
+    } catch (error) {
+      if (invalidarPadreInexistente(error)) return resolver()
+      throw errorAlmacen(error, 'No fue posible preparar la carpeta del archivo. Intente de nuevo.')
+    }
+  }
+  let carpeta = await resolver()
   const id = await convex((token) =>
     fetchMutation(api.archivos.index.crearArchivoPendiente, { servidor: servidor(),
       nombre,
@@ -278,72 +326,128 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
     }, { token }),
   )
 
-  let sesion: string
+  const crearSesion = () => createGoogleDriveResumableSession({
+    name: nombre, mimeType: args.mimeType, size: args.tamano, parentId: carpeta, appProperties: { calaireArchivoId: id },
+  })
   try {
-    sesion = await createGoogleDriveResumableSession({ name: nombre, mimeType: args.mimeType, size: args.tamano, parentId: carpeta, appProperties: { calaireArchivoId: id } })
+    let sesion: string
+    try {
+      sesion = await crearSesion()
+    } catch (error) {
+      if (!invalidarPadreInexistente(error)) throw error
+      carpeta = await resolver()
+      sesion = await crearSesion()
+    }
+    await convex((token) => fetchMutation(api.archivos.index.registrarSesionSubida, {
+      servidor: servidor(), archivoId: id, driveSesionUrl: sesion, driveFolderId: carpeta,
+    }, { token }))
   } catch (error) {
-    console.error('[archivos] no se creó la sesión resumable', error)
-    await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: id }, { token })).catch(() => undefined)
-    throw new ArchivoError(502, 'No fue posible preparar la subida. Intente de nuevo.')
+    await retirarSubida(id)
+    if (error instanceof ArchivoError) throw error
+    throw errorAlmacen(error, 'No fue posible preparar la subida. Intente de nuevo.')
   }
-  await convex((token) => fetchMutation(api.archivos.index.registrarSesionSubida, { servidor: servidor(), archivoId: id, driveSesionUrl: sesion }, { token }))
   return { uploadId: id, tamanoTrozo: TAMANO_TROZO }
 }
 
+const FIRMAS_ARCHIVO: Record<string, readonly number[]> = {
+  'application/pdf': [0x25, 0x50, 0x44, 0x46, 0x2d],
+  'image/png': [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  'image/jpeg': [0xff, 0xd8, 0xff],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': [0x50, 0x4b],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': [0x50, 0x4b],
+}
+
+export function validarFirma(mimeType: string, bytes: Uint8Array) {
+  const firma = Object.hasOwn(FIRMAS_ARCHIVO, mimeType) ? FIRMAS_ARCHIVO[mimeType] : undefined
+  if (firma && !firma.every((byte, indice) => bytes[indice] === byte)) {
+    throw new ArchivoError(415, 'El contenido del archivo no coincide con el tipo declarado.')
+  }
+}
+
+async function retirarSubida(id: Id<'archivos'>) {
+  await convex((token) => fetchMutation(api.archivos.index.descartarSubidaPendiente, {
+    servidor: servidor(), archivoId: id,
+  }, { token })).catch((error) => console.error('[archivos] no se descartó la subida', id, error))
+}
+
 /** Reenvía un trozo a la sesión resumable. Si es el último, confirma el archivo. */
-export async function subirTrozo(uploadId: string, args: { inicio: number; cuerpo: Uint8Array }): Promise<ResultadoTrozo> {
+export async function subirTrozo(uploadId: string, args: { inicio: number; cuerpo: Uint8Array; reintento?: boolean }): Promise<ResultadoTrozo> {
   const id = archivoId(uploadId)
   const sesion = await convex((token) => fetchQuery(api.archivos.index.sesionSubida, { servidor: servidor(), archivoId: id }, { token }))
   if (!sesion) throw new ArchivoError(404, 'La subida no existe o ya terminó.')
   const largo = args.cuerpo.byteLength
-  // F4 (#10): el servidor confirmó el último trozo pero el cliente no recibió la respuesta.
+  const fin = args.inicio + largo
+  const completo = { completo: true, archivoId: uploadId, url: urlDescarga(uploadId) } as const
   if (sesion.completo) {
-    if (args.inicio + largo === sesion.tamano) return { completo: true, archivoId: uploadId, url: urlDescarga(uploadId) }
+    if (fin === sesion.tamano) return completo
     throw new ArchivoError(409, 'La subida ya terminó.', { recibidos: sesion.tamano })
   }
-  if (args.inicio !== sesion.bytesRecibidos) {
-    throw new ArchivoError(409, 'El trozo no corresponde al progreso de la subida.', { recibidos: sesion.bytesRecibidos })
+  if (!Number.isSafeInteger(args.inicio) || args.inicio < 0 || fin > sesion.tamano) {
+    throw new ArchivoError(400, 'El trozo excede el tamaño declarado del archivo.')
   }
   if (largo === 0 || largo > TAMANO_TROZO) throw new ArchivoError(413, 'El trozo de la subida no tiene un tamaño válido.')
-  const fin = args.inicio + largo
-  if (fin > sesion.tamano) throw new ArchivoError(400, 'El trozo excede el tamaño declarado del archivo.')
   if (fin < sesion.tamano && largo % MULTIPLO_TROZO_DRIVE !== 0) {
     throw new ArchivoError(400, 'El trozo de la subida no tiene un tamaño válido.')
   }
 
-  let resultado
+  const consultarEstado = () => getGoogleDriveResumableStatus(sesion.driveSesionUrl, sesion.tamano)
+  let resultado: GoogleDriveChunkResult | undefined
   try {
-    resultado = await uploadGoogleDriveChunk({ sessionUrl: sesion.driveSesionUrl, chunk: args.cuerpo, start: args.inicio, total: sesion.tamano })
-  } catch (error) {
-    if (error instanceof GoogleDriveHttpError && (error.status === 404 || error.status === 410)) {
-      // H2 (punto 6): si era el último trozo, Drive pudo haber finalizado la subida y
-      // haberse perdido la confirmación en Convex. Buscamos el binario por calaireArchivoId.
-      if (fin === sesion.tamano) {
-        const existente = await findGoogleDriveFileByCalaireId(uploadId).catch(() => null)
-        if (existente && existente.size === sesion.tamano) {
-          await confirmarSubida(uploadId, { driveFileId: existente.id, tamano: existente.size })
-          return { completo: true, archivoId: uploadId, url: urlDescarga(uploadId) }
+    const coincide = args.inicio === sesion.bytesRecibidos
+    if (!coincide || args.reintento) resultado = await consultarEstado()
+    if (!resultado || (coincide && !resultado.complete && resultado.received === args.inicio)) {
+      if (args.inicio === 0) {
+        try {
+          validarFirma(sesion.mimeType, args.cuerpo)
+        } catch (error) {
+          await retirarSubida(id)
+          throw error
         }
       }
-      // F4 (#10): la sesión resumable caducó; reintentar es inútil.
-      await convex((token) => fetchMutation(api.archivos.index.retirarArchivo, { servidor: servidor(), archivoId: id }, { token })).catch(() => undefined)
+      try {
+        resultado = await uploadGoogleDriveChunk({ sessionUrl: sesion.driveSesionUrl, chunk: args.cuerpo, start: args.inicio, total: sesion.tamano })
+      } catch (error) {
+        // Un error de red o de desplazamiento puede ocurrir después de que Drive acepte bytes.
+        if (error instanceof GoogleDriveHttpError && ![200, 201, 400, 409, 416, 429].includes(error.status) && error.status < 500) throw error
+        resultado = await consultarEstado()
+        if (!resultado.complete && resultado.received === args.inicio) throw error
+      }
+    }
+  } catch (error) {
+    if (error instanceof GoogleDriveHttpError && (error.status === 404 || error.status === 410)) {
+      // Una sesión finalizada puede haber desaparecido antes de confirmar en Convex.
+      let existente: Awaited<ReturnType<typeof findGoogleDriveFileByCalaireId>>
+      try {
+        existente = await findGoogleDriveFileByCalaireId(uploadId)
+      } catch (errorBusqueda) {
+        throw errorAlmacen(errorBusqueda, 'No fue posible comprobar si la subida terminó. Intente de nuevo.')
+      }
+      if (existente && existente.size === sesion.tamano) {
+        await confirmarSubida(uploadId, { driveFileId: existente.id, tamano: existente.size })
+        return completo
+      }
+      await retirarSubida(id)
       throw new ArchivoError(410, 'La sesión de subida caducó. Seleccione el archivo de nuevo.')
     }
-    console.error('[archivos] Drive rechazó el trozo', error)
-    throw new ArchivoError(502, 'No fue posible guardar el archivo. Intente de nuevo.')
+    if (error instanceof ArchivoError) throw error
+    throw errorAlmacen(error, 'No fue posible guardar el archivo. Intente de nuevo.')
   }
-  if (!resultado.complete) {
-    const recibidos = resultado.received
-    // F4 (#9): un 308 sin avance (o con menos bytes) no debe repetirse sin fin.
-    if (recibidos <= args.inicio || recibidos >= sesion.tamano) {
-      console.error('[archivos] Drive no confirmó el avance del trozo', { inicio: args.inicio, recibidos })
-      throw new ArchivoError(502, 'Google Drive no confirmó el trozo. Intente de nuevo.')
-    }
+  if (resultado.complete) {
+    await confirmarSubida(uploadId, { driveFileId: resultado.fileId, tamano: resultado.size })
+    return completo
+  }
+  const recibidos = resultado.received
+  if (!Number.isSafeInteger(recibidos) || recibidos < sesion.bytesRecibidos || recibidos >= sesion.tamano) {
+    throw new ArchivoError(502, 'Google Drive devolvió un progreso de subida inválido.')
+  }
+  if (recibidos > sesion.bytesRecibidos) {
     await convex((token) => fetchMutation(api.archivos.index.avanzarSubida, { servidor: servidor(), archivoId: id, bytesRecibidos: recibidos }, { token }))
-    return { completo: false, recibidos }
   }
-  await confirmarSubida(uploadId, { driveFileId: resultado.fileId, tamano: resultado.size })
-  return { completo: true, archivoId: uploadId, url: urlDescarga(uploadId) }
+  if (args.inicio !== sesion.bytesRecibidos) {
+    throw new ArchivoError(409, 'El trozo no corresponde al progreso de la subida.', { recibidos })
+  }
+  if (recibidos === args.inicio) throw new ArchivoError(502, 'Google Drive no confirmó el trozo. Intente de nuevo.')
+  return { completo: false, recibidos }
 }
 
 /** Marca el archivo como `activo` con su id de Drive y tamaño final. */
@@ -390,7 +494,7 @@ export async function retirar(id: string, opciones: { soloSinVincular?: boolean 
         token,
       ).catch(() => undefined)
       console.error('[archivos] no se pudo mandar a la papelera', resultado.driveFileId, error)
-      throw new ArchivoError(502, 'El archivo se retiró de la aplicación, pero no se pudo mover a la papelera de Drive.')
+      throw new ArchivoError(esTimeoutAlmacen(error) ? 504 : 502, 'El archivo se retiró de la aplicación, pero no se pudo mover a la papelera de Drive.')
     }
   }
 }
@@ -398,7 +502,7 @@ export async function retirar(id: string, opciones: { soloSinVincular?: boolean 
 /**
  * Respuesta en streaming con el contenido, tras comprobar el permiso en Convex.
  * F4.1: una sola ida a Convex (cacheada 30 s para ráfagas de `Range`), token de Drive
- * cacheado, verificación del vínculo en paralelo con la descarga y cuerpo reenviado
+ * cacheado, verificación del vínculo antes de descargar y cuerpo reenviado
  * sin leerlo en memoria. `Server-Timing` informa dónde se va el tiempo.
  */
 export async function abrirDescarga(id: string, options: { range?: string | null; inline?: boolean } = {}): Promise<Response> {
@@ -422,25 +526,20 @@ export async function servirAcceso(
   let upstream: Response
   try {
     if (acceso.proveedor === 'drive' && acceso.driveFileId && id) {
-      const [media, vinculado] = await Promise.all([
-        fetchGoogleDriveFileMedia(acceso.driveFileId, { range: options.range }),
-        verificarVinculo(id, acceso.driveFileId),
-      ])
-      if (!vinculado) {
-        await media.body?.cancel().catch(() => undefined)
+      if (!(await verificarVinculo(id, acceso.driveFileId))) {
         console.error('[archivos] el binario de Drive no corresponde al registro', id)
         throw new ArchivoError(404, 'Archivo no encontrado.')
       }
-      upstream = media
+      upstream = await fetchGoogleDriveFileMedia(acceso.driveFileId, { range: options.range })
     } else if (acceso.storageUrl) {
-      upstream = await fetch(acceso.storageUrl, { headers: options.range ? { Range: options.range } : {} })
+      upstream = await fetchCabeceras(acceso.storageUrl, { headers: options.range ? { Range: options.range } : {} })
     } else {
       throw new ArchivoError(404, 'Archivo no encontrado.')
     }
   } catch (error) {
     if (error instanceof ArchivoError) throw error
     console.error('[archivos] error al leer el almacén', error)
-    throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+    throw errorAlmacen(error, 'No fue posible leer el archivo. Intente de nuevo.')
   }
   const almacenMs = performance.now() - tInicio
   if (upstream.status === 416) throw errorRangoInvalido(upstream)
@@ -457,15 +556,10 @@ export async function servirAcceso(
     'Content-Disposition': contentDisposition(acceso.nombre, enLinea ? 'inline' : 'attachment'),
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Accept-Ranges': 'bytes',
     ...(enLinea ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
     'Server-Timing': `permiso;dur=${(options.permisoMs ?? 0).toFixed(0)};desc="${options.permisoDesde ?? 'convex'}", almacen;dur=${almacenMs.toFixed(0)};desc="${acceso.proveedor}"`,
   })
-  for (const nombre of ['content-length', 'content-range']) {
-    const valor = upstream.headers.get(nombre)
-    if (valor) headers.set(nombre, valor)
-  }
-  return new Response(upstream.body, { status: upstream.status === 206 ? 206 : 200, headers })
+  return respuestaEnStreaming(upstream, headers)
 }
 
 /**
@@ -508,6 +602,7 @@ export async function subirArchivoServidor(args: Omit<IniciarSubidaArgs, 'tamano
     args.contenido instanceof Uint8Array
       ? args.contenido
       : new Uint8Array(args.contenido instanceof Blob ? await args.contenido.arrayBuffer() : args.contenido)
+  if (bytes.byteLength) validarFirma(args.mimeType, bytes)
   const { uploadId } = await iniciarSubida({ ...args, tamano: bytes.byteLength })
   let inicio = 0
   // F4 (#9): `subirTrozo` exige avance estricto; además, tope de vueltas.
@@ -535,7 +630,9 @@ export async function leerArchivo(id: string): Promise<Uint8Array> {
 export async function leerContenidoDeUrl(url: string): Promise<Uint8Array> {
   const propio = url.match(/^\/api\/archivos\/([^/?#]+)/)
   if (propio) return leerArchivo(decodeURIComponent(propio[1]))
-  const respuesta = await fetch(url)
+  const respuesta = await fetchCabeceras(url).catch((error) => {
+    throw errorAlmacen(error, 'No fue posible leer el archivo. Intente de nuevo.')
+  })
   if (!respuesta.ok) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
   return new Uint8Array(await respuesta.arrayBuffer())
 }
@@ -554,10 +651,10 @@ export async function respuestaDesdeUrl(
   if (propio) return abrirDescarga(decodeURIComponent(propio[1]), options)
   let upstream: Response
   try {
-    upstream = await fetch(url, { headers: options.range ? { Range: options.range } : {} })
+    upstream = await fetchCabeceras(url, { headers: options.range ? { Range: options.range } : {} })
   } catch (error) {
     console.error('[archivos] error al leer el almacén heredado', error)
-    throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
+    throw errorAlmacen(error, 'No fue posible leer el archivo. Intente de nuevo.')
   }
   if (upstream.status === 404) throw new ArchivoError(404, 'Archivo no encontrado.')
   if (upstream.status === 416) throw errorRangoInvalido(upstream)
@@ -567,13 +664,32 @@ export async function respuestaDesdeUrl(
     'Content-Disposition': contentDisposition(heredado.nombre),
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Accept-Ranges': 'bytes',
   })
+  return respuestaEnStreaming(upstream, headers)
+}
+
+function respuestaEnStreaming(upstream: Response, headers: Headers) {
   for (const nombre of ['content-length', 'content-range']) {
     const valor = upstream.headers.get(nombre)
     if (valor) headers.set(nombre, valor)
   }
+  if (upstream.headers.get('accept-ranges')?.toLowerCase() === 'bytes') headers.set('Accept-Ranges', 'bytes')
   return new Response(upstream.body, { status: upstream.status === 206 ? 206 : 200, headers })
+}
+
+type ReferenciaDescarga = { archivoId: string | null; storageUrl: string | null; nombre: string; mimeType: string }
+
+export function consultarDescarga<T>(consulta: (token: string, secreto: string) => Promise<T>) {
+  return convex((token) => consulta(token, servidor()))
+}
+
+export function responderDescarga(
+  referencia: ReferenciaDescarga | null,
+  request: Request,
+) {
+  const url = referencia?.archivoId ? urlDescarga(referencia.archivoId) : referencia?.storageUrl
+  if (!url || !referencia) throw new ArchivoError(404, 'Archivo no encontrado.')
+  return respuestaDesdeUrl(url, referencia, { range: request.headers.get('range') })
 }
 
 /** Sube bytes ya validados a una sesión resumable propia, ligados a su registro `archivos`. */

@@ -1,3 +1,4 @@
+import { servidor } from '@/server/files'
 // Resultados: envíos regulares, resultados por ronda y evaluación PT (scores).
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -44,7 +45,7 @@ export async function getMyPtPerformance() {
 }
 
 export async function getMyPtReport(rondaId: string) {
-  return fetchQuery(api.pt.scores.getMiInformeUrl, { rondaId: rondaId as Id<'rondas'> })
+  return fetchQuery(api.pt.scores.getMiInformeUrl, { servidor: servidor(), rondaId: rondaId as Id<'rondas'> })
 }
 
 export async function listEnvios(rondaId: string): Promise<Envio[]> {

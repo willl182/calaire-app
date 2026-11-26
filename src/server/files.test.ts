@@ -8,6 +8,16 @@ type Fila = Record<string, unknown>
 const db = new Map<string, Fila>()
 let siguiente = 0
 let acceso: Fila | null = null
+let referencia: Fila | null = null
+let denegarReferencia = false
+let fallarAvance = false
+const carpetasDrive = new Set<string>()
+
+function pdfBytes(tamano: number) {
+  const bytes = new Uint8Array(tamano)
+  bytes.set(new TextEncoder().encode('%PDF-'))
+  return bytes
+}
 let heredados: Fila[] = []
 const copiasMarcadas: Fila[] = []
 
@@ -25,7 +35,12 @@ vi.mock('convex/nextjs', () => ({
     }
     const fila = db.get(String(args.archivoId))
     if (!fila) throw new Error('Archivo no encontrado.')
-    if (nombre.endsWith('registrarSesionSubida')) fila.driveSesionUrl = args.driveSesionUrl
+    if (nombre.endsWith('registrarSesionSubida')) Object.assign(fila, {
+      driveSesionUrl: args.driveSesionUrl,
+      driveFolderId: args.driveFolderId,
+    })
+    if (nombre.endsWith('descartarSubidaPendiente') && fila.estado === 'pendiente') fila.estado = 'retirado'
+    if (nombre.endsWith('avanzarSubida') && fallarAvance) throw new Error('Convex temporalmente indisponible')
     if (nombre.endsWith('avanzarSubida')) fila.bytesRecibidos = args.bytesRecibidos
     if (nombre.endsWith('confirmarArchivo')) Object.assign(fila, { estado: 'activo', driveFileId: args.driveFileId, driveSesionUrl: null })
     if (nombre.endsWith('retirarArchivo')) {
@@ -68,6 +83,10 @@ vi.mock('convex/nextjs', () => ({
       return { completo: false, driveSesionUrl: fila.driveSesionUrl, tamano: fila.tamano, mimeType: fila.mimeType, bytesRecibidos: fila.bytesRecibidos }
     }
     if (nombre.endsWith('accesoArchivo')) return acceso
+    if (nombre.endsWith('Descarga')) {
+      if (denegarReferencia) throw new Error('No tiene acceso al recurso.')
+      return referencia
+    }
     if (nombre.endsWith('estadoArchivoSubido')) {
       if (!fila) return null
       const caducado =
@@ -93,7 +112,13 @@ function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
   if (u.startsWith('https://oauth2.googleapis.com/token')) return Promise.resolve(Response.json({ access_token: 'at', expires_in: 3600 }))
   if (u.includes('uploadType=resumable')) return Promise.resolve(new Response(null, { status: 200, headers: { location: SESION } }))
   if (u === SESION) {
+    expect(init?.redirect).toBe('manual')
     const rango = new Headers(init?.headers).get('content-range') ?? ''
+    if (rango.startsWith('bytes */')) {
+      const total = Number(rango.slice('bytes */'.length))
+      if (recibidosDrive === total) return Promise.resolve(Response.json({ id: 'drive-file-1', size: total }))
+      return Promise.resolve(new Response(null, { status: 308, headers: recibidosDrive ? { range: `bytes=0-${recibidosDrive - 1}` } : {} }))
+    }
     const [, ini, fin, total] = rango.match(/bytes (\d+)-(\d+)\/(\d+)/) ?? []
     if (Number(ini) !== recibidosDrive) return Promise.resolve(new Response('mal', { status: 400 }))
     recibidosDrive = Number(fin) + 1
@@ -109,8 +134,15 @@ function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
   }
   if (init?.method === 'PATCH') return Promise.resolve(Response.json({ id: 'drive-file-1', trashed: true }))
   if (u.startsWith('https://storage.test/')) return Promise.resolve(new Response('heredado', { status: 200 }))
-  if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) return Promise.resolve(Response.json({ files: [] }))
-  if (u.includes('/drive/v3/files') && init?.method === 'POST') return Promise.resolve(Response.json({ id: `carpeta-${JSON.parse(String(init.body)).name}` }))
+  if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) {
+    const nombre = new URL(u).searchParams.get('q')?.match(/name = '([^']+)'/)?.[1]
+    return Promise.resolve(Response.json({ files: nombre && carpetasDrive.has(nombre) ? [{ id: `carpeta-${nombre}` }] : [] }))
+  }
+  if (u.includes('/drive/v3/files') && init?.method === 'POST') {
+    const nombre = JSON.parse(String(init.body)).name
+    carpetasDrive.add(nombre)
+    return Promise.resolve(Response.json({ id: `carpeta-${nombre}` }))
+  }
   return Promise.resolve(new Response('no', { status: 404 }))
 }
 
@@ -120,6 +152,10 @@ beforeEach(() => {
   llamadas = []
   recibidosDrive = 0
   acceso = null
+  referencia = null
+  denegarReferencia = false
+  fallarAvance = false
+  carpetasDrive.clear()
   heredados = []
   copiasMarcadas.length = 0
   vinculoDrive = 'arch1'
@@ -173,7 +209,7 @@ describe('subirTrozo', () => {
   test('9 MiB en trozos de 4 MiB con Content-Range; el último confirma', async () => {
     const total = 9 * MiB
     const { uploadId } = await files.iniciarSubida({ nombre: 'grande.pdf', mimeType: 'application/pdf', tamano: total, destino: { visibilidad: 'interna' } })
-    const r1 = await files.subirTrozo(uploadId, { inicio: 0, cuerpo: new Uint8Array(4 * MiB) })
+    const r1 = await files.subirTrozo(uploadId, { inicio: 0, cuerpo: pdfBytes(4 * MiB) })
     expect(r1).toEqual({ completo: false, recibidos: 4 * MiB })
     const r2 = await files.subirTrozo(uploadId, { inicio: 4 * MiB, cuerpo: new Uint8Array(4 * MiB) })
     expect(r2).toEqual({ completo: false, recibidos: 8 * MiB })
@@ -209,7 +245,7 @@ describe('subirTrozo', () => {
       }),
     )
 
-    const res = await files.subirTrozo('arch-rec', { inicio: 0, cuerpo: new Uint8Array(9) })
+    const res = await files.subirTrozo('arch-rec', { inicio: 0, cuerpo: pdfBytes(9) })
     expect(res).toEqual({ completo: true, archivoId: 'arch-rec', url: '/api/archivos/arch-rec' })
     expect(db.get('arch-rec')).toMatchObject({ estado: 'activo', driveFileId: 'drive-ya-creado', driveSesionUrl: null })
   })
@@ -228,7 +264,7 @@ describe('subirTrozo', () => {
       }),
     )
 
-    await expect(files.subirTrozo('arch-mismatch', { inicio: 0, cuerpo: new Uint8Array(9) })).rejects.toMatchObject({
+    await expect(files.subirTrozo('arch-mismatch', { inicio: 0, cuerpo: pdfBytes(9) })).rejects.toMatchObject({
       status: 410,
       message: expect.stringMatching(/caducó/),
     })
@@ -270,7 +306,7 @@ describe('abrirDescarga', () => {
   })
 
   test('F4.1: el token de Drive y el permiso se reutilizan en una ráfaga de rangos', async () => {
-    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 9 }
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 9, cacheable: true }
     const consultasAntes = vi.mocked(fetchQuery).mock.calls.length
     const respuestas = await Promise.all([files.abrirDescarga('arch1', { range: 'bytes=0-8' }), files.abrirDescarga('arch1', { range: 'bytes=0-8' })])
     await files.abrirDescarga('arch1', { range: 'bytes=0-8' })
@@ -284,7 +320,7 @@ describe('abrirDescarga', () => {
   })
 
   test('F4.1: retirar invalida el permiso cacheado', async () => {
-    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
+    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9, cacheable: true }
     db.set('arch1', { estado: 'activo', driveFileId: 'drive-file-1' })
     await files.abrirDescarga('arch1')
     await files.retirar('arch1')
@@ -391,12 +427,13 @@ describe('F4 crítico #2: URL de sesión resumable', () => {
   test('nunca se envía un trozo fuera de la API de subida de Google Drive', async () => {
     for (const sessionUrl of ['https://atacante.example/hook', 'http://169.254.169.254/x', 'https://www.googleapis.com.evil.test/upload/drive/v3/files']) {
       await expect(drive.uploadGoogleDriveChunk({ sessionUrl, chunk: new Uint8Array(1), start: 0, total: 1 })).rejects.toThrow(/no es de Google Drive/)
+      await expect(drive.getGoogleDriveResumableStatus(sessionUrl, 1)).rejects.toThrow(/no es de Google Drive/)
     }
     expect(llamadas).toHaveLength(0)
   })
 
   test('una sesión guardada con URL ajena no se usa (subirTrozo responde 502 sin hacer fetch)', async () => {
-    db.set('arch9', { estado: 'pendiente', tamano: 1, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: 'https://atacante.example/hook' })
+    db.set('arch9', { estado: 'pendiente', tamano: 1, mimeType: 'text/plain', bytesRecibidos: 0, driveSesionUrl: 'https://atacante.example/hook' })
     await expect(files.subirTrozo('arch9', { inicio: 0, cuerpo: new Uint8Array(1) })).rejects.toMatchObject({ status: 502 })
     expect(llamadas.some((l) => l.url.includes('atacante'))).toBe(false)
   })
@@ -405,7 +442,7 @@ describe('F4 crítico #2: URL de sesión resumable', () => {
 describe('F4 robustez de la subida (#9, #10, #12)', () => {
   test('#10: reintento del último trozo ya confirmado devuelve completo (idempotente)', async () => {
     db.set('arch5', { estado: 'activo', tamano: 9 })
-    expect(await files.subirTrozo('arch5', { inicio: 0, cuerpo: new Uint8Array(9) })).toMatchObject({ completo: true, archivoId: 'arch5' })
+    expect(await files.subirTrozo('arch5', { inicio: 0, cuerpo: pdfBytes(9) })).toMatchObject({ completo: true, archivoId: 'arch5' })
     await expect(files.subirTrozo('arch5', { inicio: 0, cuerpo: new Uint8Array(4) })).rejects.toMatchObject({ status: 409 })
     expect(llamadas.some((l) => l.url === SESION)).toBe(false)
   })
@@ -414,7 +451,7 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
     for (const status of [404, 410]) {
       db.set('arch6', { estado: 'pendiente', tamano: 9, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: SESION })
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url) === SESION ? Response.json({ error: { message: 'gone' } }, { status }) : fetchDrive(url, init))))
-      await expect(files.subirTrozo('arch6', { inicio: 0, cuerpo: new Uint8Array(9) })).rejects.toMatchObject({ status: 410, message: expect.stringMatching(/caducó/) })
+      await expect(files.subirTrozo('arch6', { inicio: 0, cuerpo: pdfBytes(9) })).rejects.toMatchObject({ status: 410, message: expect.stringMatching(/caducó/) })
       expect(db.get('arch6')?.estado).toBe('retirado')
     }
   })
@@ -422,7 +459,7 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
   test('#9: un 308 sin avance no se toma como progreso', async () => {
     db.set('arch7', { estado: 'pendiente', tamano: 8 * MiB, mimeType: 'application/pdf', bytesRecibidos: 0, driveSesionUrl: SESION })
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url) === SESION ? new Response(null, { status: 308 }) : fetchDrive(url, init))))
-    await expect(files.subirTrozo('arch7', { inicio: 0, cuerpo: new Uint8Array(4 * MiB) })).rejects.toMatchObject({ status: 502 })
+    await expect(files.subirTrozo('arch7', { inicio: 0, cuerpo: pdfBytes(4 * MiB) })).rejects.toMatchObject({ status: 502 })
     expect(db.get('arch7')?.bytesRecibidos).toBe(0)
   })
 
@@ -448,7 +485,7 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
       if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at', expires_in: 3600 })
       if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) {
         // Antes de crear no hay nada; después, otra instancia ya había creado una más antigua.
-        return Response.json({ files: creadas ? [{ id: 'carpeta-antigua' }, { id: `carpeta-${creadas}` }] : [] })
+        return Response.json({ files: creadas ? [{ id: 'carpeta-antigua', createdTime: '2020-01-01' }, { id: `carpeta-${creadas}`, createdTime: '2020-01-02' }] : [] })
       }
       if (u.includes('/drive/v3/files') && init?.method === 'POST') return Response.json({ id: `carpeta-${++creadas}` })
       return new Response('no', { status: 404 })
@@ -464,7 +501,7 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
 describe('retirar', () => {
   test('manda a la papelera de Drive (PATCH trashed), no DELETE, y confirma papelera', async () => {
     const { uploadId } = await files.iniciarSubida({ nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 10, destino: { visibilidad: 'interna' } })
-    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: new Uint8Array(10) })
+    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: pdfBytes(10) })
     await files.retirar(uploadId)
     const patch = llamadas.find((l) => l.init?.method === 'PATCH')!
     expect(patch.url).toContain('/files/drive-file-1')
@@ -475,7 +512,7 @@ describe('retirar', () => {
 
   test('H2 (punto 4): si Drive falla con 500 deja papelera pendiente y un segundo retirar logra completarla', async () => {
     const { uploadId } = await files.iniciarSubida({ nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 10, destino: { visibilidad: 'interna' } })
-    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: new Uint8Array(10) })
+    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: pdfBytes(10) })
 
     let fallarPatch = true
     vi.stubGlobal(
@@ -505,7 +542,7 @@ describe('retirar', () => {
 
   test('H2 (punto 4): 404 en Drive al mover a papelera se trata como resuelto', async () => {
     const { uploadId } = await files.iniciarSubida({ nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 10, destino: { visibilidad: 'interna' } })
-    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: new Uint8Array(10) })
+    await files.subirTrozo(uploadId, { inicio: 0, cuerpo: pdfBytes(10) })
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -550,4 +587,237 @@ describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
     expect(r.fallidos).toEqual([{ archivoId: 'h2', error: 'El tamaño descargado no coincide.' }])
     expect(copiasMarcadas).toEqual([{ servidor: process.env.ARCHIVOS_SERVER_SECRET, archivoId: 'h1', driveFileId: 'drive-file-1', driveFolderId: 'carpeta-sgcEvidenciaVersiones', tamano: 8 }])
   })
+})
+
+describe('seguridad y consistencia de archivos', () => {
+  const drivePdf = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'acta.pdf', mimeType: 'application/pdf', tamano: 9 }
+  const destino = { visibilidad: 'interna' as const }
+
+  test('un vínculo verificado para A no autoriza el mismo binario para B', async () => {
+    acceso = { ...drivePdf, cacheable: true }
+    await expect(files.abrirDescarga('arch1')).resolves.toMatchObject({ status: 200 })
+    await expect(files.abrirDescarga('arch2')).rejects.toMatchObject({ status: 404 })
+    expect(llamadas.filter((l) => l.url.includes('fields=appProperties'))).toHaveLength(2)
+    expect(llamadas.filter((l) => l.url.includes('alt=media'))).toHaveLength(1)
+  })
+
+  test('la despublicación se aplica en la siguiente descarga con el vínculo de Drive caliente', async () => {
+    acceso = { ...drivePdf, cacheable: false }
+    await expect(files.abrirDescarga('arch1')).resolves.toMatchObject({ status: 200 })
+    await expect(files.abrirDescarga('arch1')).resolves.toMatchObject({ status: 200 })
+    expect(llamadas.filter((l) => l.url.includes('fields=appProperties'))).toHaveLength(1)
+    acceso = null
+    await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 404 })
+  })
+
+  test('el 404 del padre invalida la ruta y reintenta una vez con el mismo registro', async () => {
+    let padre = 'padre-viejo'
+    const padresSesion: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.includes('uploadType=resumable')) {
+        const [id] = JSON.parse(String(init?.body)).parents as string[]
+        padresSesion.push(id)
+        if (id !== padre) return Response.json({ error: { message: 'File not found' } }, { status: 404 })
+      }
+      if (u.includes('/drive/v3/files?') && init?.method === 'GET') {
+        const q = new URL(u).searchParams.get('q')
+        return Response.json({ files: [{ id: q?.includes(files.CARPETA_ARCHIVOS_APP) ? 'app' : padre }] })
+      }
+      return fetchDrive(url, init)
+    }))
+    await files.carpetaArchivos(['ronda'])
+    padre = 'padre-nuevo'
+    const { uploadId } = await files.iniciarSubida({ nombre: 'acta.pdf', mimeType: 'application/pdf', tamano: 9, destino: { ...destino, ruta: ['ronda'] } })
+    expect(padresSesion).toEqual(['padre-viejo', 'padre-nuevo'])
+    expect(db.size).toBe(1)
+    expect(db.get(uploadId)?.driveFolderId).toBe('padre-nuevo')
+  })
+
+  test('una carpeta expira y un listado posterior a crear que falla no deja un id provisional', async () => {
+    const ahora = vi.spyOn(Date, 'now')
+    try {
+      let segundoListado = false
+      vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const u = String(url)
+        if (init?.method === 'GET' && segundoListado) return new Response(null, { status: 500 })
+        if (init?.method === 'POST' && u.includes('/drive/v3/files')) segundoListado = true
+        return fetchDrive(url, init)
+      }))
+      await expect(files.carpetaArchivos([])).rejects.toMatchObject({ status: 500 })
+      vi.stubGlobal('fetch', vi.fn(fetchDrive))
+      await expect(files.carpetaArchivos([])).resolves.toBe(`carpeta-${files.CARPETA_ARCHIVOS_APP}`)
+      ahora.mockReturnValue(Date.now() + 6 * 60_000)
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ files: [{ id: 'nueva' }] })))
+      await expect(files.carpetaArchivos([])).resolves.toBe('nueva')
+    } finally {
+      ahora.mockRestore()
+    }
+  })
+
+  test('resolutores independientes Next y Convex adoptan el mismo id entre homónimas', async () => {
+    const { carpetaArchivosDrive } = await import('../../convex/_lib/driveNode')
+    const fecha = '2026-01-01T00:00:00.000Z'
+    let creaciones = 0
+    let liberar: () => void = () => undefined
+    const ambasCreadas = new Promise<void>((resolve) => { liberar = resolve })
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(url)
+      if (u.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'at' })
+      if (init?.method === 'POST') {
+        const id = ++creaciones === 1 ? 'z' : 'a'
+        if (creaciones === 2) liberar()
+        await ambasCreadas
+        return Response.json({ id })
+      }
+      if (creaciones < 2) return Response.json({ files: [] })
+      return Response.json({ files: [
+        { id: '0', createdTime: '2026-01-02T00:00:00.000Z' },
+        { id: 'z', createdTime: fecha },
+        { id: 'a', createdTime: fecha },
+      ] })
+    }))
+    await expect(Promise.all([files.carpetaArchivos([]), carpetaArchivosDrive([])])).resolves.toEqual(['a', 'a'])
+    expect(creaciones).toBe(2)
+  })
+
+  test('Drive y Storage devuelven 504 si las cabeceras exceden el plazo', async () => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const controlador = new AbortController()
+      queueMicrotask(() => controlador.abort(new DOMException('plazo agotado', 'TimeoutError')))
+      return controlador.signal
+    })
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (!String(url).includes('alt=media') && !String(url).includes('storage.test')) return fetchDrive(url, init)
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
+      }))
+      acceso = drivePdf
+      await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 504, message: expect.stringMatching(/tardó/) })
+      await expect(files.respuestaDesdeUrl('https://storage.test/abc', drivePdf)).rejects.toMatchObject({ status: 504 })
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  test('el plazo de cabeceras no interrumpe el streaming y se conserva Accept-Ranges si el origen lo envía', async () => {
+    const reloj = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(reloj.signal)
+    let senal: AbortSignal | null | undefined
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        senal = init?.signal
+        return new Response('contenido', { headers: { 'accept-ranges': 'bytes' } })
+      }))
+      const res = await files.respuestaDesdeUrl('https://storage.test/abc', drivePdf)
+      reloj.abort()
+      expect(senal?.aborted).toBe(false)
+      expect(res.headers.get('accept-ranges')).toBe('bytes')
+      expect(await res.text()).toBe('contenido')
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  test('tras aceptar un trozo y fallar Convex, el reintento consulta Drive sin reenviarlo', async () => {
+    const { uploadId } = await files.iniciarSubida({ nombre: 'x.pdf', mimeType: 'application/pdf', tamano: 8 * MiB, destino })
+    const trozo = { inicio: 0, cuerpo: pdfBytes(4 * MiB) }
+    fallarAvance = true
+    await expect(files.subirTrozo(uploadId, trozo)).rejects.toMatchObject({ status: 500 })
+    expect(db.get(uploadId)?.bytesRecibidos).toBe(0)
+    fallarAvance = false
+    await expect(files.subirTrozo(uploadId, { ...trozo, reintento: true })).resolves.toEqual({ completo: false, recibidos: 4 * MiB })
+    expect(llamadas.filter((l) => l.url === SESION).map((l) => new Headers(l.init?.headers).get('content-range'))).toEqual([
+      `bytes 0-${4 * MiB - 1}/${8 * MiB}`, `bytes */${8 * MiB}`,
+    ])
+    expect(db.get(uploadId)?.bytesRecibidos).toBe(4 * MiB)
+  })
+
+  test('un error de red tras completar Drive se recupera al consultar el estado', async () => {
+    const { uploadId } = await files.iniciarSubida({ nombre: 'x.pdf', mimeType: 'application/pdf', tamano: 9, destino })
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const respuesta = await fetchDrive(url, init)
+      if (String(url) === SESION && init?.body) throw new TypeError('conexión perdida')
+      return respuesta
+    }))
+    await expect(files.subirTrozo(uploadId, { inicio: 0, cuerpo: pdfBytes(9) })).resolves.toMatchObject({ completo: true })
+    expect(db.get(uploadId)).toMatchObject({ estado: 'activo', driveFileId: 'drive-file-1' })
+  })
+
+  test('un desajuste de offset toma el progreso de Drive y lo devuelve al cliente', async () => {
+    const tamano = 8 * MiB
+    const { uploadId } = await files.iniciarSubida({ nombre: 'x.pdf', mimeType: 'application/pdf', tamano, destino })
+    recibidosDrive = 4 * MiB
+    await expect(files.subirTrozo(uploadId, { inicio: 2 * MiB, cuerpo: new Uint8Array(4 * MiB) })).rejects.toMatchObject({
+      status: 409, extra: { recibidos: 4 * MiB },
+    })
+    expect(db.get(uploadId)?.bytesRecibidos).toBe(4 * MiB)
+    expect(llamadas.filter((l) => l.url === SESION)).toHaveLength(1)
+  })
+
+  test.each([
+    ['application/pdf', [0x25, 0x50, 0x44, 0x46, 0x2d]],
+    ['image/png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+    ['image/jpeg', [0xff, 0xd8, 0xff]],
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', [0x50, 0x4b]],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', [0x50, 0x4b]],
+  ])('valida la firma de %s en servidor y descarta una subida pendiente inválida', async (mimeType, firma) => {
+    const contenido = new Uint8Array(firma.length)
+    const args = { nombre: 'archivo', mimeType, destino: { ...destino, entidadId: 'entidad' } }
+    await expect(files.subirArchivoServidor({ ...args, contenido })).rejects.toMatchObject({ status: 415 })
+    expect(llamadas).toHaveLength(0)
+    const { uploadId } = await files.iniciarSubida({ ...args, tamano: contenido.byteLength })
+    await expect(files.subirTrozo(uploadId, { inicio: 0, cuerpo: contenido })).rejects.toMatchObject({ status: 415 })
+    expect(db.get(uploadId)?.estado).toBe('retirado')
+    expect(llamadas.some((l) => l.url === SESION)).toBe(false)
+    await expect(files.subirArchivoServidor({ ...args, contenido: new Uint8Array(firma) })).resolves.toMatchObject({ mimeType })
+  })
+
+  test('las rutas SGC y ARL validan el recurso y sirven heredados o Drive con Range', async () => {
+    const sgc = await import('@/app/api/sgc/archivos/[tipo]/[id]/[archivo]/route')
+    const arl = await import('@/app/api/fichas/[fichaId]/acompanantes/[acompananteId]/arl/route')
+    const request = new Request('https://app.test/archivo', { headers: { range: 'bytes=0-3' } })
+    const rutas = [
+      () => sgc.GET(request, { params: Promise.resolve({ tipo: 'recurso', id: 'recurso1', archivo: 'definitivo' }) }),
+      () => arl.GET(request, { params: Promise.resolve({ fichaId: 'ficha1', acompananteId: 'persona1' }) }),
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes('storage.test')) {
+        expect(new Headers(init?.headers).get('range')).toBe('bytes=0-3')
+        return new Response('here', { status: 206, headers: { 'content-range': 'bytes 0-3/8' } })
+      }
+      return fetchDrive(url, init)
+    }))
+    for (const descargar of rutas) {
+      denegarReferencia = true
+      expect((await descargar()).status).toBe(403)
+      denegarReferencia = false
+      referencia = { archivoId: null, storageUrl: 'https://storage.test/firmada', nombre: 'antiguo.pdf', mimeType: 'application/pdf' }
+      const heredado = await descargar()
+      expect(heredado.status).toBe(206)
+      expect(heredado.headers.get('content-range')).toBe('bytes 0-3/8')
+      expect(heredado.headers.get('location')).toBeNull()
+      expect(await heredado.text()).toBe('here')
+      referencia = { ...referencia, archivoId: 'arch1', storageUrl: null }
+      acceso = drivePdf
+      expect((await descargar()).status).toBe(206)
+      expect(new Headers(llamadas.findLast((l) => l.url.includes('alt=media'))?.init?.headers).get('range')).toBe('bytes=0-3')
+    }
+  })
+})
+
+test('aplica un plazo corto al token y la sesión y uno mayor a los bytes de subida', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  try {
+    const { uploadId } = await files.iniciarSubida({
+      nombre: 'x.csv', mimeType: 'text/csv', tamano: 3, destino: { visibilidad: 'interna' },
+    })
+    await expect(files.subirTrozo(uploadId, { inicio: 0, cuerpo: new TextEncoder().encode('a,b') })).resolves.toMatchObject({ completo: true })
+    expect(timeout.mock.calls).toEqual([[15_000], [15_000], [90_000]])
+    expect(llamadas.every((l) => l.init?.signal instanceof AbortSignal)).toBe(true)
+  } finally {
+    timeout.mockRestore()
+  }
 })

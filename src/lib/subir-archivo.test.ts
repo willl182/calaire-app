@@ -80,8 +80,9 @@ describe('subirArchivoEnTrozos', () => {
   test('5xx reintenta con espera exponencial acotada y se recupera si el siguiente intento responde 200', async () => {
     const esperas: number[] = []
     let intento = 0
-    const fetchImpl = vi.fn(async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       intento++
+      expect(new Headers(init?.headers).get('x-reintento-trozo')).toBe(intento === 1 ? null : '1')
       if (intento <= 5) return Response.json({ error: 'Temporal' }, { status: 502 })
       return Response.json({ completo: true, archivoId: 'arch123456789', url: '/api/archivos/arch123456789' })
     })

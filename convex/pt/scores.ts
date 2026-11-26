@@ -1,3 +1,4 @@
+import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirMetadatos, refArchivoArgs, retirarArchivoVinculado, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
@@ -69,7 +70,7 @@ export const getEstadoEvaluacionAdmin = query({
     await requireAdminIdentity(ctx)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).unique()
     if (!evaluation) return null
-    return { ...evaluation, informeUrl: await urlDeRef(ctx, { storageId: evaluation.informeStorageId, archivoId: evaluation.informeArchivoId }) }
+    return evaluation
   },
 })
 
@@ -300,8 +301,9 @@ export const getMiDesempeno = query({
 })
 
 export const getMiInformeUrl = query({
-  args: { rondaId: v.id('rondas') },
-  handler: async (ctx, { rondaId }) => {
+  args: { ...servidorArg, rondaId: v.id('rondas') },
+  handler: async (ctx, { rondaId, servidor }) => {
+    await exigirServidor(servidor)
     await requireParticipantForRonda(ctx, rondaId)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).unique()
     if (!evaluation || evaluation.estado !== 'publicada' || (!evaluation.informeStorageId && !evaluation.informeArchivoId)) return null
