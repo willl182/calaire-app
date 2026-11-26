@@ -18,6 +18,7 @@ import { getNombresUsuarios } from '../sgc/textos'
 import { FileInput } from '@/components/ui/FileInput'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import { Alert } from '@/components/ui/Alert'
+import { TAMANO_MAXIMO_CSV_PUNTAJES } from '@/lib/archivos'
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = { title: 'Resultados de la ronda' }
@@ -283,8 +284,8 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
           {evaluacion?.estado !== 'publicada' ? <div className="grid gap-5 lg:grid-cols-3">
             <form action={importPtScoresAction} className="rounded-xl border border-[var(--border-soft)] p-4">
               <input type="hidden" name="ronda_id" value={rondaId} />
-              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-scores-csv">1. Puntajes CSV</label>
-              <FileInput id="pt-scores-csv" required name="csv" accept=".csv,text/csv" />
+              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-scores-csv">1. Puntajes CSV (máximo 3 MB)</label>
+              <FileInput id="pt-scores-csv" required name="csv" accept=".csv,text/csv" maxSizeBytes={TAMANO_MAXIMO_CSV_PUNTAJES} />
               <SubmitButton className="btn-outline mt-4" pendingLabel="Validando…">Validar e importar borrador</SubmitButton>
             </form>
             <form action={uploadPtReportAction} className="rounded-xl border border-[var(--border-soft)] p-4">
