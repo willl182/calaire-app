@@ -5,6 +5,18 @@ import { requireAdminIdentity, requireParticipantForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
 import { urlDeRef } from '../archivos/vinculo'
 
+/** Caducidad de una generación en curso antes de permitir un nuevo intento (trabajos muertos). */
+export const GENERACION_TTL_MS = 10 * 60 * 1000
+
+function generacionVigente(
+  row: { estado: string; generandoDesde?: number | null; updatedAt: number },
+  now: number,
+) {
+  if (row.estado !== 'generando') return false
+  const inicio = row.generandoDesde ?? row.updatedAt
+  return now - inicio < GENERACION_TTL_MS
+}
+
 export const getGenerationData = internalQuery({
   args: { certificateId: v.id('ptCertificados') },
   handler: async (ctx, { certificateId }) => {
@@ -16,38 +28,190 @@ export const getGenerationData = internalQuery({
     const scores = await ctx.db.query('ptScores').withIndex('by_rondaParticipanteId', (q) => q.eq('rondaParticipanteId', participant._id)).take(2000)
     const pollutants = new Set<string>()
     for (const score of scores.filter((row) => row.rondaId === ronda._id)) { const item = await ctx.db.get(score.ptItemId); if (item) pollutants.add(item.contaminante) }
-    return { certificate, ronda: { codigo: ronda.codigo, nombre: ronda.nombre }, participantCode: participant.participantCode ?? 'Sin código', laboratory: directory?.nombreLaboratorio ?? participant.email, pollutants: [...pollutants] }
+    return {
+      certificate,
+      ronda: {
+        id: ronda._id,
+        codigo: ronda.codigo,
+        nombre: ronda.nombre,
+        certificadosDriveFolderId: ronda.certificadosDriveFolderId ?? null,
+      },
+      participantCode: participant.participantCode ?? 'Sin código',
+      laboratory: directory?.nombreLaboratorio ?? participant.email,
+      pollutants: [...pollutants],
+    }
   },
 })
 
-export const markGenerating = internalMutation({
-  args: { certificateId: v.id('ptCertificados') },
-  handler: async (ctx, { certificateId }) => {
-    const row = await ctx.db.get(certificateId)
-    if (!row || row.estado === 'generado') return false
-    await ctx.db.patch(certificateId, { estado: 'generando', intentos: row.intentos + 1, error: null, updatedAt: Date.now() })
-    return true
+export const getRondaFolderInfo = internalQuery({
+  args: { rondaId: v.id('rondas') },
+  handler: async (ctx, { rondaId }) => {
+    const ronda = await ctx.db.get(rondaId)
+    if (!ronda) return null
+    return { codigo: ronda.codigo, certificadosDriveFolderId: ronda.certificadosDriveFolderId ?? null }
   },
 })
 
-/** F4: solo registra fallos; el certificado generado se guarda en Drive con `markResultDrive`. */
-export const markFailed = internalMutation({
-  args: { certificateId: v.id('ptCertificados'), error: v.string() },
+export const saveRondaCertificatesFolder = internalMutation({
+  args: { rondaId: v.id('rondas'), driveFolderId: v.string() },
+  handler: async (ctx, { rondaId, driveFolderId }) => {
+    const ronda = await ctx.db.get(rondaId)
+    if (!ronda) return null
+    if (!ronda.certificadosDriveFolderId) {
+      await ctx.db.patch(rondaId, { certificadosDriveFolderId: driveFolderId })
+      return driveFolderId
+    }
+    return ronda.certificadosDriveFolderId
+  },
+})
+
+/**
+ * Programa un lote de certificados ya creados usando una carpeta de Drive resuelta
+ * una sola vez (sin retrasos arbitrarios ni carreras de carpetas), o los marca fallidos
+ * si la resolución de carpeta o la configuración de Drive falló.
+ */
+export const scheduleCertificatesBatch = internalMutation({
+  args: {
+    certificateIds: v.array(v.id('ptCertificados')),
+    driveFolderId: v.optional(v.string()),
+    errorCarpeta: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.certificateId, { estado: 'fallido', error: args.error, updatedAt: Date.now() })
+    const now = Date.now()
+    if (args.errorCarpeta) {
+      let fallidos = 0
+      for (const certificateId of args.certificateIds) {
+        const row = await ctx.db.get(certificateId)
+        if (!row || row.estado !== 'pendiente') continue
+        await ctx.db.patch(certificateId, {
+          estado: 'fallido',
+          intentoActivo: null,
+          generandoDesde: null,
+          error: args.errorCarpeta.slice(0, 500),
+          updatedAt: now,
+        })
+        fallidos += 1
+      }
+      return { programados: 0, fallidos }
+    }
+    let programados = 0
+    for (const certificateId of args.certificateIds) {
+      const row = await ctx.db.get(certificateId)
+      if (!row || row.estado !== 'pendiente') continue
+      const intento = row.intentos + 1
+      await ctx.db.patch(certificateId, {
+        estado: 'generando',
+        intentos: intento,
+        intentoActivo: intento,
+        generandoDesde: now,
+        error: null,
+        updatedAt: now,
+      })
+      await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, {
+        certificateId,
+        intento,
+        ...(args.driveFolderId ? { driveFolderId: args.driveFolderId } : {}),
+      })
+      programados += 1
+    }
+    return { programados, fallidos: 0 }
+  },
+})
+
+/**
+ * Reserva o valida el intento de generación.
+ * - Si viene `intento` (pre-reservado por `retry` o `scheduleCertificatesBatch`), solo acepta si coincide con `intentoActivo`.
+ * - Si no viene `intento`, rechaza cuando ya hay una generación en curso vigente (`GENERACION_TTL_MS`).
+ * Devuelve el número de intento reservado o `null` si este trabajo debe abortar.
+ */
+export const markGenerating = internalMutation({
+  args: {
+    certificateId: v.id('ptCertificados'),
+    intento: v.optional(v.number()),
+    ahora: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.certificateId)
+    if (!row || row.estado === 'generado') return null
+    const now = args.ahora ?? Date.now()
+    if (args.intento !== undefined) {
+      if (row.estado !== 'generando' || row.intentoActivo !== args.intento) return null
+      await ctx.db.patch(args.certificateId, { generandoDesde: now, updatedAt: now })
+      return args.intento
+    }
+    if (generacionVigente(row, now)) return null
+    const intento = row.intentos + 1
+    await ctx.db.patch(args.certificateId, {
+      estado: 'generando',
+      intentos: intento,
+      intentoActivo: intento,
+      generandoDesde: now,
+      error: null,
+      updatedAt: now,
+    })
+    return intento
+  },
+})
+
+/**
+ * F4: solo registra fallos; el certificado generado se guarda en Drive con `markResultDrive`.
+ * Nunca sobrescribe un certificado ya `generado` ni un intento distinto al `intento` indicado.
+ */
+export const markFailed = internalMutation({
+  args: {
+    certificateId: v.id('ptCertificados'),
+    error: v.string(),
+    intento: v.optional(v.number()),
+    archivoId: v.optional(v.id('archivos')),
+    driveFileId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    if (args.archivoId) {
+      const archivo = await ctx.db.get(args.archivoId)
+      if (archivo && archivo.estado !== 'activo') {
+        await ctx.db.patch(args.archivoId, {
+          estado: 'retirado',
+          driveSesionUrl: null,
+          ...(args.driveFileId ? { driveFileId: args.driveFileId } : {}),
+          retiradoAt: now,
+          retiradoPor: 'sistema:certificado-fallido',
+        })
+      }
+    }
+    const row = await ctx.db.get(args.certificateId)
+    if (!row || row.estado === 'generado') return false
+    if (args.intento !== undefined && row.intentoActivo !== args.intento) return false
+    await ctx.db.patch(args.certificateId, {
+      estado: 'fallido',
+      intentoActivo: null,
+      generandoDesde: null,
+      error: args.error,
+      updatedAt: now,
+    })
+    return true
   },
 })
 
 /**
  * F4: registro `pendiente` del certificado antes de subirlo, para que el binario de
- * Drive lleve `appProperties.calaireArchivoId`. Si la subida falla, el cron de
- * subidas abandonadas lo marca como fallido.
+ * Drive lleve `appProperties.calaireArchivoId`. Si `intento` ya no es el activo, devuelve
+ * `null` para evitar subir un binario huérfano.
  */
 export const crearArchivoCertificado = internalMutation({
-  args: { certificateId: v.id('ptCertificados'), nombre: v.string(), tamano: v.number(), driveFolderId: v.string() },
+  args: {
+    certificateId: v.id('ptCertificados'),
+    nombre: v.string(),
+    tamano: v.number(),
+    driveFolderId: v.string(),
+    intento: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.certificateId)
     if (!row) throw new Error('Certificado no encontrado.')
+    if (args.intento !== undefined && (row.estado !== 'generando' || row.intentoActivo !== args.intento)) {
+      return null
+    }
     return ctx.db.insert('archivos', {
       proveedor: 'drive',
       driveFileId: null,
@@ -70,16 +234,84 @@ export const crearArchivoCertificado = internalMutation({
   },
 })
 
-/** F3/F4: confirma el certificado subido a Drive como `archivo` activo del participante. */
+/**
+ * F3/F4: confirma el certificado subido a Drive como `archivo` activo del participante.
+ * - Condicionado al intento activo (si se indica) y sin sobrescribir un certificado ya `generado`.
+ * - Si un intento perdedor intenta confirmar, marca su `archivo` como `retirado` con `driveFileId`
+ *   y devuelve `null` para que la action mande el binario a la papelera de Drive.
+ * - Si el `archivo` pendiente ya no está `pendiente` (p. ej. el cron lo marcó `fallido`),
+ *   pasa el certificado a `fallido` con mensaje claro y devuelve `null` (nunca queda en `generando`).
+ */
 export const markResultDrive = internalMutation({
-  args: { certificateId: v.id('ptCertificados'), archivoId: v.id('archivos'), driveFileId: v.string(), driveFolderId: v.string(), tamano: v.number() },
+  args: {
+    certificateId: v.id('ptCertificados'),
+    archivoId: v.id('archivos'),
+    driveFileId: v.string(),
+    driveFolderId: v.string(),
+    tamano: v.number(),
+    intento: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
-    const row = await ctx.db.get(args.certificateId)
-    const archivo = await ctx.db.get(args.archivoId)
-    if (!row || !archivo || archivo.entidadId !== row._id || archivo.estado !== 'pendiente') return null
     const now = Date.now()
-    await ctx.db.patch(args.archivoId, { driveFileId: args.driveFileId, driveFolderId: args.driveFolderId, tamano: args.tamano, bytesRecibidos: args.tamano, estado: 'activo', confirmadoAt: now })
-    await ctx.db.patch(args.certificateId, { estado: 'generado', archivoId: args.archivoId, error: null, updatedAt: now })
+    const [row, archivo] = await Promise.all([ctx.db.get(args.certificateId), ctx.db.get(args.archivoId)])
+
+    const retirarDescartado = async (motivo: string) => {
+      if (!archivo || archivo.estado === 'activo') return
+      await ctx.db.patch(args.archivoId, {
+        estado: 'retirado',
+        driveFileId: args.driveFileId,
+        driveFolderId: args.driveFolderId,
+        driveSesionUrl: null,
+        retiradoAt: now,
+        retiradoPor: motivo,
+      })
+    }
+
+    if (!row) {
+      await retirarDescartado('sistema:certificado-inexistente')
+      return null
+    }
+
+    const intentoValido =
+      args.intento !== undefined
+        ? row.estado === 'generando' && row.intentoActivo === args.intento
+        : row.estado !== 'generado' && (row.intentoActivo == null || row.intentoActivo === row.intentos)
+
+    if (!intentoValido) {
+      await retirarDescartado('sistema:certificado-intento-perdedor')
+      return null
+    }
+
+    if (!archivo || archivo.entidadId !== row._id || archivo.estado !== 'pendiente') {
+      if (archivo && archivo.entidadId === row._id) {
+        await retirarDescartado('sistema:certificado-archivo-no-pendiente')
+      }
+      await ctx.db.patch(args.certificateId, {
+        estado: 'fallido',
+        intentoActivo: null,
+        generandoDesde: null,
+        error: 'El registro pendiente del certificado ya no estaba disponible al confirmar la subida en Drive.',
+        updatedAt: now,
+      })
+      return null
+    }
+
+    await ctx.db.patch(args.archivoId, {
+      driveFileId: args.driveFileId,
+      driveFolderId: args.driveFolderId,
+      tamano: args.tamano,
+      bytesRecibidos: args.tamano,
+      estado: 'activo',
+      confirmadoAt: now,
+    })
+    await ctx.db.patch(args.certificateId, {
+      estado: 'generado',
+      archivoId: args.archivoId,
+      intentoActivo: null,
+      generandoDesde: null,
+      error: null,
+      updatedAt: now,
+    })
     return args.archivoId
   },
 })
@@ -89,8 +321,28 @@ export const retry = mutation({
   handler: async (ctx, { certificateId }) => {
     await requireAdminIdentity(ctx)
     const row = await ctx.db.get(certificateId)
-    if (!row || !['pendiente', 'fallido'].includes(row.estado)) throw new Error('El certificado no está disponible para reintento.')
-    await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, { certificateId })
+    const now = Date.now()
+    const disponible =
+      row &&
+      (row.estado === 'pendiente' ||
+        row.estado === 'fallido' ||
+        (row.estado === 'generando' && !generacionVigente(row, now)))
+    if (!disponible) throw new Error('El certificado no está disponible para reintento.')
+    const intento = row.intentos + 1
+    await ctx.db.patch(certificateId, {
+      estado: 'generando',
+      intentos: intento,
+      intentoActivo: intento,
+      generandoDesde: now,
+      error: null,
+      updatedAt: now,
+    })
+    const ronda = await ctx.db.get(row.rondaId)
+    await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, {
+      certificateId,
+      intento,
+      ...(ronda?.certificadosDriveFolderId ? { driveFolderId: ronda.certificadosDriveFolderId } : {}),
+    })
     return null
   },
 })

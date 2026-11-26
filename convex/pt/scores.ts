@@ -176,19 +176,35 @@ export const publicarResultados = mutation({
 export const prepareCertificates = internalMutation({
   args: { rondaId: v.id('rondas'), actor: v.string() },
   handler: async (ctx, args) => {
-    const participants = await ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', args.rondaId)).take(5000)
-    // F4 (#12): el primer certificado crea las carpetas de Drive; el resto arranca después
-    // y de forma escalonada para no crear carpetas homónimas en paralelo.
-    let programados = 0
+    const [ronda, participants] = await Promise.all([
+      ctx.db.get(args.rondaId),
+      ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', args.rondaId)).take(5000),
+    ])
+    if (!ronda) return
+    const now = Date.now()
+    const certificateIds: Array<Id<'ptCertificados'>> = []
     for (const participant of participants) {
       const submissions = await ctx.db.query('enviosPt').withIndex('by_participante', (q) => q.eq('rondaParticipanteId', participant._id)).take(5000)
       if (!submissions.some((row) => row.rondaId === args.rondaId && row.finalSubmittedAt)) continue
       const existing = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', args.rondaId).eq('rondaParticipanteId', participant._id)).unique()
       if (!existing) {
-        const certificateId = await ctx.db.insert('ptCertificados', { rondaId: args.rondaId, rondaParticipanteId: participant._id, estado: 'pendiente', storageId: null, error: null, intentos: 0, createdAt: Date.now(), createdBy: args.actor, updatedAt: Date.now() })
-        await ctx.scheduler.runAfter(programados === 0 ? 0 : 5_000 + programados * 500, internal.pt.certificate_generation.generate, { certificateId })
-        programados += 1
+        const certificateId = await ctx.db.insert('ptCertificados', { rondaId: args.rondaId, rondaParticipanteId: participant._id, estado: 'pendiente', storageId: null, error: null, intentos: 0, createdAt: now, createdBy: args.actor, updatedAt: now })
+        certificateIds.push(certificateId)
       }
+    }
+    if (!certificateIds.length) return
+    // Hito 4: resuelve/reutiliza la carpeta de Drive una sola vez antes del lote
+    // en lugar de depender de un retraso arbitrario entre certificados.
+    if (ronda.certificadosDriveFolderId) {
+      await ctx.scheduler.runAfter(0, internal.pt.certificates.scheduleCertificatesBatch, {
+        certificateIds,
+        driveFolderId: ronda.certificadosDriveFolderId,
+      })
+    } else {
+      await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.prepareBatch, {
+        rondaId: args.rondaId,
+        certificateIds,
+      })
     }
   },
 })

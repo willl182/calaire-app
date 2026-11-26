@@ -45,6 +45,7 @@ export default defineSchema({
       v.literal('documentacion_pendiente'),
       v.literal('cerrada')
     ),
+    certificadosDriveFolderId: v.optional(v.union(v.string(), v.null())),
     createdAt: v.number(), // Unix ms
   })
     .index('by_codigo', ['codigo']),
@@ -139,6 +140,7 @@ export default defineSchema({
     filasEsperadas: v.optional(v.union(v.number(), v.null())),
     filasImportadas: v.optional(v.union(v.number(), v.null())),
     csvStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    csvArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     informeStorageId: v.optional(v.union(v.id('_storage'), v.null())),
     informeArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     informeNombreArchivo: v.optional(v.union(v.string(), v.null())),
@@ -182,7 +184,8 @@ export default defineSchema({
     rondaId: v.id('rondas'), rondaParticipanteId: v.id('rondaParticipantes'),
     estado: v.union(v.literal('pendiente'), v.literal('generando'), v.literal('generado'), v.literal('fallido')),
     storageId: v.optional(v.union(v.id('_storage'), v.null())), archivoId: v.optional(v.union(v.id('archivos'), v.null())), error: v.optional(v.union(v.string(), v.null())),
-    intentos: v.number(), createdAt: v.number(), createdBy: v.string(), updatedAt: v.number(),
+    intentos: v.number(), intentoActivo: v.optional(v.union(v.number(), v.null())), generandoDesde: v.optional(v.union(v.number(), v.null())),
+    createdAt: v.number(), createdBy: v.string(), updatedAt: v.number(),
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_rondaParticipanteId', ['rondaParticipanteId'])
@@ -1033,9 +1036,18 @@ export default defineSchema({
     confirmadoAt: v.optional(v.number()),
     retiradoAt: v.optional(v.number()),
     retiradoPor: v.optional(v.string()),
+    // Hito 4: reserva de copia fase 2, verificación de integridad y depuración fase 3.
+    copiaReclamadaAt: v.optional(v.union(v.number(), v.null())),
+    copiaReclamadaPor: v.optional(v.union(v.string(), v.null())),
+    copiadoADriveAt: v.optional(v.union(v.number(), v.null())),
+    md5: v.optional(v.union(v.string(), v.null())),
+    sha256: v.optional(v.union(v.string(), v.null())),
+    storageBorradoAt: v.optional(v.union(v.number(), v.null())),
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_entidad', ['entidadTipo', 'entidadId'])
     .index('by_rondaParticipanteId', ['rondaParticipanteId'])
-    .index('by_estado_and_subidoAt', ['estado', 'subidoAt']),
+    .index('by_estado_and_subidoAt', ['estado', 'subidoAt'])
+    .index('by_storageId', ['storageId'])
+    .index('by_proveedor_estado_subidoAt', ['proveedor', 'estado', 'subidoAt']),
 })

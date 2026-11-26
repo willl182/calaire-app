@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -9,13 +10,33 @@ const db = new Map<string, Fila>()
 let siguiente = 0
 let acceso: Fila | null = null
 let heredados: Fila[] = []
+let heredadosSinBinario: Fila[] = []
+let reclamos = new Map<string, string>()
+let errorMarcarCopiado: Error | null = null
 const copiasMarcadas: Fila[] = []
+const reclamosLiberados: Fila[] = []
 
 vi.mock('convex/nextjs', () => ({
   fetchMutation: vi.fn(async (ref: never, args: Fila) => {
     const nombre = getFunctionName(ref)
+    if (nombre.endsWith('reclamarCopiaADrive')) {
+      const id = String(args.archivoId)
+      const ejecucionId = String(args.ejecucionId)
+      const actual = reclamos.get(id)
+      if (actual && actual !== ejecucionId) return { reclamado: false, motivo: 'en_curso' }
+      reclamos.set(id, ejecucionId)
+      return { reclamado: true, motivo: null }
+    }
+    if (nombre.endsWith('liberarReclamoCopia')) {
+      const id = String(args.archivoId)
+      if (reclamos.get(id) === String(args.ejecucionId)) reclamos.delete(id)
+      reclamosLiberados.push(args)
+      return null
+    }
     if (nombre.endsWith('marcarCopiadoADrive')) {
+      if (errorMarcarCopiado) throw errorMarcarCopiado
       copiasMarcadas.push(args)
+      reclamos.delete(String(args.archivoId))
       return null
     }
     if (nombre.endsWith('crearArchivoPendiente')) {
@@ -43,7 +64,15 @@ vi.mock('convex/nextjs', () => ({
       return { completo: false, driveSesionUrl: fila.driveSesionUrl, tamano: fila.tamano, mimeType: fila.mimeType, bytesRecibidos: fila.bytesRecibidos }
     }
     if (nombre.endsWith('accesoArchivo')) return acceso
-    if (nombre.endsWith('heredadosPendientesDeCopia')) return { pendientes: heredados, revisados: heredados.length, cursor: null }
+    if (nombre.endsWith('heredadosPendientesDeCopia')) {
+      return {
+        pendientes: heredados,
+        sinBinario: heredadosSinBinario,
+        revisados: heredados.length + heredadosSinBinario.length,
+        cursor: null,
+        detenidoPorBytes: false,
+      }
+    }
     return null
   }),
 }))
@@ -53,20 +82,34 @@ const MiB = 1024 * 1024
 type Llamada = { url: string; init?: RequestInit }
 let llamadas: Llamada[] = []
 let recibidosDrive = 0
+let partesSubidas: Uint8Array[] = []
 let vinculoDrive = 'arch1'
+let driveChecksumOverride: { md5Checksum?: string | null; sha256Checksum?: string | null } | null = null
 
 function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
   const u = String(url)
   llamadas.push({ url: u, init })
   if (u.startsWith('https://oauth2.googleapis.com/token')) return Promise.resolve(Response.json({ access_token: 'at', expires_in: 3600 }))
-  if (u.includes('uploadType=resumable')) return Promise.resolve(new Response(null, { status: 200, headers: { location: SESION } }))
+  if (u.includes('uploadType=resumable')) {
+    recibidosDrive = 0
+    partesSubidas = []
+    return Promise.resolve(new Response(null, { status: 200, headers: { location: SESION } }))
+  }
   if (u === SESION) {
     const rango = new Headers(init?.headers).get('content-range') ?? ''
     const [, ini, fin, total] = rango.match(/bytes (\d+)-(\d+)\/(\d+)/) ?? []
     if (Number(ini) !== recibidosDrive) return Promise.resolve(new Response('mal', { status: 400 }))
+    if (init?.body instanceof Uint8Array) partesSubidas.push(init.body)
     recibidosDrive = Number(fin) + 1
     if (recibidosDrive < Number(total)) return Promise.resolve(new Response(null, { status: 308, headers: { range: `bytes=0-${fin}` } }))
-    return Promise.resolve(Response.json({ id: 'drive-file-1', size: total }))
+    const completo = Buffer.concat(partesSubidas.map((p) => Buffer.from(p)))
+    const md5Checksum = driveChecksumOverride !== null
+      ? driveChecksumOverride.md5Checksum
+      : createHash('md5').update(completo).digest('hex')
+    const sha256Checksum = driveChecksumOverride !== null
+      ? driveChecksumOverride.sha256Checksum
+      : createHash('sha256').update(completo).digest('hex')
+    return Promise.resolve(Response.json({ id: 'drive-file-1', size: total, md5Checksum, sha256Checksum }))
   }
   if (/\/drive\/v3\/files\/[^/?]+\?/.test(u) && u.includes('fields=appProperties')) {
     return Promise.resolve(Response.json({ appProperties: { calaireArchivoId: vinculoDrive } }))
@@ -87,9 +130,15 @@ beforeEach(() => {
   siguiente = 0
   llamadas = []
   recibidosDrive = 0
+  partesSubidas = []
   acceso = null
   heredados = []
+  heredadosSinBinario = []
+  reclamos = new Map()
+  errorMarcarCopiado = null
+  driveChecksumOverride = null
   copiasMarcadas.length = 0
+  reclamosLiberados.length = 0
   vinculoDrive = 'arch1'
   files.limpiarCacheCarpetas()
   files.limpiarCachesDescarga()
@@ -338,14 +387,14 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
   })
 
   test('#9: subida desde el servidor con 308 sin avance termina (sin bucle infinito)', async () => {
-    heredados = [{ archivoId: 'h9', nombre: 'n.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h9' }]
+    heredados = [{ archivoId: 'h9', nombre: 'n.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: null, storageUrl: 'https://storage.test/h9' }]
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url) === SESION ? new Response(null, { status: 308 }) : fetchDrive(url, init))))
     const r = await files.copiarHeredadosADrive({ dryRun: false })
     expect(r.fallidos).toEqual([{ archivoId: 'h9', error: 'Google Drive no confirmó el avance de la subida.' }])
   })
 
   test('#9: un heredado de 0 bytes no se intenta copiar', async () => {
-    heredados = [{ archivoId: 'h0', nombre: 'vacio.pdf', mimeType: 'application/pdf', tamano: 0, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h0' }]
+    heredados = [{ archivoId: 'h0', nombre: 'vacio.pdf', mimeType: 'application/pdf', tamano: 0, rondaId: null, rondaCodigo: null, entidadTipo: null, storageUrl: 'https://storage.test/h0' }]
     const r = await files.copiarHeredadosADrive({ dryRun: false })
     expect(r.fallidos).toEqual([{ archivoId: 'h0', error: 'Archivo vacío: no se copia.' }])
     expect(llamadas.some((l) => l.url.includes('storage.test'))).toBe(false)
@@ -393,24 +442,144 @@ describe('contentDisposition', () => {
 })
 
 describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
-  test('dryRun por defecto: lista sin descargar ni subir y sin exponer URLs', async () => {
-    heredados = [{ archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' }]
+  test('dryRun por defecto: inventario accionable por entidad y sinBinario, sin descargar ni exponer URLs', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', rondaCodigo: 'R-2026-01', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' },
+      { archivoId: 'h2', nombre: 'cert.pdf', mimeType: 'application/pdf', tamano: 12, rondaId: 'r1', rondaCodigo: 'R-2026-01', entidadTipo: 'ptCertificados', storageUrl: null },
+    ]
+    heredadosSinBinario = [{ archivoId: 'h3', nombre: 'roto.pdf', entidadTipo: 'sgcEvidenciaVersiones' }]
     const r = await files.copiarHeredadosADrive()
     expect(r.dryRun).toBe(true)
     expect(JSON.stringify(r)).not.toContain('storage.test')
     expect(llamadas.some((l) => l.url.includes('storage.test') || l.url.includes('upload'))).toBe(false)
-    expect(r.resumen).toEqual({ pendientes: 1, bytes: 8, copiados: 0, fallidos: 0 })
+    expect(r.resumen).toEqual({
+      pendientes: 1,
+      bytes: 8,
+      sinBinario: 2,
+      copiados: 0,
+      omitidos: 0,
+      fallidos: 0,
+      porEntidad: {
+        sgcEvidenciaVersiones: { pendientes: 1, bytes: 8, sinBinario: 1 },
+        ptCertificados: { pendientes: 0, bytes: 0, sinBinario: 1 },
+      },
+    })
     expect(r).toMatchObject({ cursor: null, terminado: true })
   })
 
-  test('copia, valida tamaño y marca; los fallos no detienen el lote', async () => {
+  test('copia usando código de ronda en carpeta legible, verifica MD5/SHA-256 y guarda resúmenes', async () => {
     heredados = [
-      { archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' },
-      { archivoId: 'h2', nombre: 'roto.pdf', mimeType: 'application/pdf', tamano: 99, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h2' },
+      { archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', rondaCodigo: 'R-2026-01', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' },
+      { archivoId: 'h2', nombre: 'roto.pdf', mimeType: 'application/pdf', tamano: 99, rondaId: null, rondaCodigo: null, entidadTipo: null, storageUrl: 'https://storage.test/h2' },
     ]
     const r = await files.copiarHeredadosADrive({ dryRun: false })
     expect(r.copiados).toEqual(['h1'])
     expect(r.fallidos).toEqual([{ archivoId: 'h2', error: 'El tamaño descargado no coincide.' }])
-    expect(copiasMarcadas).toEqual([{ servidor: process.env.ARCHIVOS_SERVER_SECRET, archivoId: 'h1', driveFileId: 'drive-file-1', driveFolderId: 'carpeta-sgcEvidenciaVersiones', tamano: 8 }])
+
+    // Verifica que la ruta en Drive usa el código de ronda ('R-2026-01'), no el ID crudo 'r1'.
+    const carpetasCreadas = llamadas
+      .filter((l) => l.url.includes('/drive/v3/files') && l.init?.method === 'POST' && !l.url.includes('upload'))
+      .map((l) => JSON.parse(String(l.init?.body)).name)
+    expect(carpetasCreadas).toEqual(['Archivos de la aplicación', 'Migrados', 'Rondas', 'R-2026-01', 'sgcEvidenciaVersiones'])
+    expect(carpetasCreadas).not.toContain('r1')
+
+    // Verifica que pidió md5Checksum y sha256Checksum a Drive y los guardó al marcar.
+    const sesion = llamadas.find((l) => l.url.includes('uploadType=resumable'))!
+    expect(new URL(sesion.url).searchParams.get('fields')).toContain('md5Checksum')
+    expect(new URL(sesion.url).searchParams.get('fields')).toContain('sha256Checksum')
+
+    const esperadoMd5 = createHash('md5').update('heredado').digest('hex')
+    const esperadoSha256 = createHash('sha256').update('heredado').digest('hex')
+    expect(copiasMarcadas).toEqual([
+      expect.objectContaining({
+        servidor: process.env.ARCHIVOS_SERVER_SECRET,
+        archivoId: 'h1',
+        driveFileId: 'drive-file-1',
+        driveFolderId: 'carpeta-sgcEvidenciaVersiones',
+        tamano: 8,
+        md5: esperadoMd5,
+        sha256: esperadoSha256,
+        ejecucionId: expect.any(String),
+      }),
+    ])
+  })
+
+  test('Hito 4 (#6): dos ejecuciones concurrentes sobre la misma página no duplican la subida en Drive', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'concurrente.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', rondaCodigo: 'R-2026-01', entidadTipo: 'ptCertificados', storageUrl: 'https://storage.test/h1' },
+    ]
+    const [r1, r2] = await Promise.all([
+      files.copiarHeredadosADrive({ dryRun: false }),
+      files.copiarHeredadosADrive({ dryRun: false }),
+    ])
+    const totalCopiados = [...r1.copiados, ...r2.copiados]
+    const totalOmitidos = [...r1.omitidos, ...r2.omitidos]
+    expect(totalCopiados).toEqual(['h1'])
+    expect(totalOmitidos).toEqual(['h1'])
+    expect(llamadas.filter((l) => l.url.includes('uploadType=resumable'))).toHaveLength(1)
+    expect(copiasMarcadas).toHaveLength(1)
+  })
+
+  test('Hito 4 (#6): si marcarCopiadoADrive falla tras subir, manda el binario a la papelera y libera el reclamo', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'fallo-marcado.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+    errorMarcarCopiado = new Error('Fallo transitorio de Convex')
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.copiados).toEqual([])
+    expect(r.fallidos).toEqual([{ archivoId: 'h1', error: expect.stringMatching(/No fue posible completar|Fallo transitorio/i) }])
+    const patch = llamadas.find((l) => l.init?.method === 'PATCH')
+    expect(patch?.url).toContain('/files/drive-file-1')
+    expect(JSON.parse(String(patch?.init?.body))).toEqual({ trashed: true })
+    expect(reclamosLiberados).toHaveLength(1)
+    expect(reclamos.size).toBe(0)
+  })
+
+  test('Hito 4 (#7): si el resumen MD5/SHA-256 de Drive no coincide o falta, rechaza y manda a la papelera', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'corrupto.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+    driveChecksumOverride = { md5Checksum: '0'.repeat(32), sha256Checksum: 'f'.repeat(64) }
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.copiados).toEqual([])
+    expect(r.fallidos).toEqual([{ archivoId: 'h1', error: expect.stringMatching(/resumen (SHA-256|MD5) en Drive no coincide/) }])
+    expect(copiasMarcadas).toHaveLength(0)
+    const patch = llamadas.find((l) => l.init?.method === 'PATCH')
+    expect(patch?.url).toContain('/files/drive-file-1')
+    expect(JSON.parse(String(patch?.init?.body))).toEqual({ trashed: true })
+
+    // También falla si Drive no devuelve ningún checksum.
+    llamadas = []
+    driveChecksumOverride = { md5Checksum: null, sha256Checksum: null }
+    const r2 = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r2.copiados).toEqual([])
+    expect(r2.fallidos).toEqual([{ archivoId: 'h1', error: expect.stringMatching(/no devolvió resumen de integridad/) }])
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(true)
+  })
+
+  test('Hito 4 (#8): limita el lote por bytes acumulados devolviendo cursor para continuar y rechaza archivo individual mayor al tope', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'uno.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1', cursorItem: 'c1' },
+      { archivoId: 'h2', nombre: 'dos.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h2', cursorItem: 'c2' },
+      { archivoId: 'h3', nombre: 'tres.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h3', cursorItem: 'c3' },
+    ]
+    const r = await files.copiarHeredadosADrive({ dryRun: false, maxBytes: 10 })
+    expect(r.copiados).toEqual(['h1'])
+    expect(r.detenidoPorBytes).toBe(true)
+    expect(r.terminado).toBe(false)
+    expect(r.cursor).toBe('c1')
+    expect(r.resumen.bytes).toBe(8)
+    // Solo descargó h1 (nunca cargó h2 ni h3 en memoria).
+    expect(llamadas.filter((l) => l.url.startsWith('https://storage.test/'))).toHaveLength(1)
+
+    // Archivo individual mayor a maxBytes: falla sin descargar con arrayBuffer.
+    llamadas = []
+    heredados = [
+      { archivoId: 'h-big', nombre: 'gigante.pdf', mimeType: 'application/pdf', tamano: 100, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/big', cursorItem: 'cbig' },
+    ]
+    const rBig = await files.copiarHeredadosADrive({ dryRun: false, maxBytes: 10 })
+    expect(rBig.copiados).toEqual([])
+    expect(rBig.fallidos).toEqual([{ archivoId: 'h-big', error: expect.stringMatching(/límite de memoria por lote/) }])
+    expect(llamadas.some((l) => l.url.startsWith('https://storage.test/'))).toBe(false)
   })
 })

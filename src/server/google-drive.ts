@@ -322,7 +322,7 @@ export async function createGoogleDriveResumableSession(args: { name: string; mi
   const url = new URL(`${DRIVE_UPLOAD_BASE}/files`)
   url.searchParams.set('uploadType', 'resumable')
   url.searchParams.set('supportsAllDrives', 'true')
-  url.searchParams.set('fields', 'id,size,mimeType')
+  url.searchParams.set('fields', 'id,size,mimeType,md5Checksum,sha256Checksum')
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -352,7 +352,7 @@ export class GoogleDriveHttpError extends Error {
 
 export type GoogleDriveChunkResult =
   | { complete: false; received: number }
-  | { complete: true; fileId: string; size: number }
+  | { complete: true; fileId: string; size: number; md5Checksum?: string | null; sha256Checksum?: string | null }
 
 /** Envía `chunk` (bytes desde `start`, de un total de `total`) a una sesión resumable. */
 export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: Uint8Array; start: number; total: number }): Promise<GoogleDriveChunkResult> {
@@ -371,9 +371,20 @@ export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: 
     const match = response.headers.get('range')?.match(/bytes=0-(\d+)/)
     return { complete: false, received: match ? Number(match[1]) + 1 : 0 }
   }
-  const body = (await response.json().catch(() => null)) as { id?: string; size?: string } | null
+  const body = (await response.json().catch(() => null)) as {
+    id?: string
+    size?: string
+    md5Checksum?: string
+    sha256Checksum?: string
+  } | null
   if (!response.ok || !body?.id) throw new GoogleDriveHttpError(response.status, driveErrorMessage(body, 'Google Drive rechazó el trozo de la subida.'))
-  return { complete: true, fileId: body.id, size: body.size ? Number(body.size) : args.total }
+  return {
+    complete: true,
+    fileId: body.id,
+    size: body.size ? Number(body.size) : args.total,
+    md5Checksum: body.md5Checksum ?? null,
+    sha256Checksum: body.sha256Checksum ?? null,
+  }
 }
 
 /** Descarga el contenido de un archivo (respuesta en streaming; reenvía `Range`). */

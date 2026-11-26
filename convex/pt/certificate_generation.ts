@@ -5,15 +5,77 @@ import QRCode from 'qrcode'
 import { v } from 'convex/values'
 import { internalAction } from '../_generated/server'
 import { internal } from '../_generated/api'
-import { carpetaArchivosDrive, driveConfigurado, MENSAJE_DRIVE_NO_CONFIGURADO, subirArchivoDrive } from '../_lib/driveNode'
+import type { Id } from '../_generated/dataModel'
+import {
+  carpetaArchivosDrive,
+  driveConfigurado,
+  MENSAJE_DRIVE_NO_CONFIGURADO,
+  moverAPapeleraDrive,
+  subirArchivoDrive,
+} from '../_lib/driveNode'
 
 function ascii(value: string) { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '') }
 
+/**
+ * Resuelve/crea la carpeta de certificados de la ronda UNA sola vez antes de
+ * lanzar el lote, guarda su id en `rondas` y programa cada certificado pasando
+ * ese `driveFolderId` (evita carreras de carpetas y retrasos arbitrarios).
+ */
+export const prepareBatch = internalAction({
+  args: { rondaId: v.id('rondas'), certificateIds: v.array(v.id('ptCertificados')) },
+  handler: async (ctx, { rondaId, certificateIds }): Promise<string | null> => {
+    if (!certificateIds.length) return null
+    const ronda = await ctx.runQuery(internal.pt.certificates.getRondaFolderInfo, { rondaId })
+    if (!ronda) return null
+    let driveFolderId = ronda.certificadosDriveFolderId
+    if (!driveFolderId) {
+      if (!driveConfigurado()) {
+        await ctx.runMutation(internal.pt.certificates.scheduleCertificatesBatch, {
+          certificateIds,
+          errorCarpeta: MENSAJE_DRIVE_NO_CONFIGURADO,
+        })
+        return null
+      }
+      try {
+        const resuelta = await carpetaArchivosDrive(['Rondas', ronda.codigo, 'Certificados'])
+        driveFolderId =
+          (await ctx.runMutation(internal.pt.certificates.saveRondaCertificatesFolder, {
+            rondaId,
+            driveFolderId: resuelta,
+          })) ?? resuelta
+      } catch (error) {
+        await ctx.runMutation(internal.pt.certificates.scheduleCertificatesBatch, {
+          certificateIds,
+          errorCarpeta:
+            error instanceof Error
+              ? error.message.slice(0, 500)
+              : 'No fue posible preparar la carpeta de certificados en Google Drive.',
+        })
+        return null
+      }
+    }
+    await ctx.runMutation(internal.pt.certificates.scheduleCertificatesBatch, {
+      certificateIds,
+      driveFolderId,
+    })
+    return driveFolderId
+  },
+})
+
 export const generate = internalAction({
-  args: { certificateId: v.id('ptCertificados') },
-  handler: async (ctx, { certificateId }) => {
-    const shouldRun = await ctx.runMutation(internal.pt.certificates.markGenerating, { certificateId })
-    if (!shouldRun) return null
+  args: {
+    certificateId: v.id('ptCertificados'),
+    intento: v.optional(v.number()),
+    driveFolderId: v.optional(v.string()),
+  },
+  handler: async (ctx, { certificateId, intento, driveFolderId }): Promise<null> => {
+    const intentoActivo = await ctx.runMutation(internal.pt.certificates.markGenerating, {
+      certificateId,
+      ...(intento !== undefined ? { intento } : {}),
+    })
+    if (!intentoActivo) return null
+    let archivoId: Id<'archivos'> | null = null
+    let subidoDriveFileId: string | null = null
     try {
       const data = await ctx.runQuery(internal.pt.certificates.getGenerationData, { certificateId })
       if (!data) throw new Error('Datos del certificado no disponibles.')
@@ -35,12 +97,53 @@ export const generate = internalAction({
       // `fallido` con un mensaje claro (reintento manual tras configurar); nunca va a Convex Storage.
       if (!driveConfigurado()) throw new Error(MENSAJE_DRIVE_NO_CONFIGURADO)
       const nombre = `certificado-${data.ronda.codigo}-${data.participantCode}.pdf`
-      const carpetaId = await carpetaArchivosDrive(['Rondas', data.ronda.codigo, 'Certificados'])
-      const archivoId = await ctx.runMutation(internal.pt.certificates.crearArchivoCertificado, { certificateId, nombre, tamano: bytes.byteLength, driveFolderId: carpetaId })
-      const subido = await subirArchivoDrive({ nombre, mimeType: 'application/pdf', bytes, carpetaId, appProperties: { calaireArchivoId: archivoId } })
-      await ctx.runMutation(internal.pt.certificates.markResultDrive, { certificateId, archivoId, ...subido })
+      let carpetaId = driveFolderId ?? data.ronda.certificadosDriveFolderId
+      if (!carpetaId) {
+        const resuelta = await carpetaArchivosDrive(['Rondas', data.ronda.codigo, 'Certificados'])
+        carpetaId =
+          (await ctx.runMutation(internal.pt.certificates.saveRondaCertificatesFolder, {
+            rondaId: data.ronda.id,
+            driveFolderId: resuelta,
+          }).catch(() => null)) ?? resuelta
+      }
+      archivoId = await ctx.runMutation(internal.pt.certificates.crearArchivoCertificado, {
+        certificateId,
+        nombre,
+        tamano: bytes.byteLength,
+        driveFolderId: carpetaId,
+        intento: intentoActivo,
+      })
+      if (!archivoId) return null
+      const subido = await subirArchivoDrive({
+        nombre,
+        mimeType: 'application/pdf',
+        bytes,
+        carpetaId,
+        appProperties: { calaireArchivoId: archivoId },
+      })
+      subidoDriveFileId = subido.driveFileId
+      const confirmado = await ctx.runMutation(internal.pt.certificates.markResultDrive, {
+        certificateId,
+        archivoId,
+        ...subido,
+        intento: intentoActivo,
+      })
+      if (!confirmado) {
+        // La confirmación no se aplicó (intento perdedor o archivo pendiente caducado):
+        // mandar a la papelera el binario recién subido para no dejar huérfanos en Drive.
+        await moverAPapeleraDrive(subido.driveFileId).catch(() => {})
+      }
     } catch (error) {
-      await ctx.runMutation(internal.pt.certificates.markFailed, { certificateId, error: error instanceof Error ? error.message.slice(0, 500) : 'Error de generación.' })
+      if (subidoDriveFileId) {
+        await moverAPapeleraDrive(subidoDriveFileId).catch(() => {})
+      }
+      await ctx.runMutation(internal.pt.certificates.markFailed, {
+        certificateId,
+        error: error instanceof Error ? error.message.slice(0, 500) : 'Error de generación.',
+        intento: intentoActivo,
+        ...(archivoId ? { archivoId } : {}),
+        ...(subidoDriveFileId ? { driveFileId: subidoDriveFileId } : {}),
+      })
     }
     return null
   },

@@ -6,6 +6,7 @@ import { identityRoles } from '../sgc/shared'
 import { esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
 import { esTipoArchivoAdmitido, esUrlSesionDrive, TAMANO_MAXIMO_POR_DEFECTO } from '../../src/lib/archivos'
 import { exigirServidor, servidorArg } from './servidor'
+import { limpiarStorageIdDeEntidad, storageCompartidoSinCopiaVerificada, storageIdsUnicoOrigenEnDominio } from './migracion'
 
 // F1 (DIAG 4.6): metadatos del objeto `archivo` común. El binario vive en Drive
 // (o en Convex Storage para lo heredado). Estas funciones las llama SOLO el servidor
@@ -268,49 +269,396 @@ export const accesoArchivo = query({
 })
 
 // ---------------------------------------------------------------------------
-// F3: fase 2 de la migración (copia de Convex Storage a Drive desde Next).
+// F3 / Hito 4: fase 2 (copia a Drive) y fase 3 (borrado verificado de `_storage`).
 // ---------------------------------------------------------------------------
+
+const DRIVE_FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,200}$/
+export const RECLAMO_COPIA_TTL_MS = 10 * 60 * 1000
+export const ANTIGUEDAD_MINIMA_DEPURACION_DIAS = 7
+
+type CursorKeyset = { s: number; c: number; id: string }
+
+function parsearCursorKeyset(cursor: string | null): CursorKeyset | null {
+  if (!cursor) return null
+  try {
+    const parsed = JSON.parse(cursor) as Partial<CursorKeyset>
+    if (typeof parsed.s === 'number' && typeof parsed.c === 'number' && typeof parsed.id === 'string') {
+      return { s: parsed.s, c: parsed.c, id: parsed.id }
+    }
+  } catch {
+    // cursor malformado
+  }
+  throw new Error('Cursor de paginación no válido.')
+}
+
+function serializarCursorKeyset(archivo: { subidoAt: number; _creationTime: number; _id: string }): string {
+  return JSON.stringify({ s: archivo.subidoAt, c: archivo._creationTime, id: archivo._id })
+}
+
+function esPosteriorAlCursor(archivo: { subidoAt: number; _creationTime: number; _id: string }, after: CursorKeyset): boolean {
+  if (archivo.subidoAt !== after.s) return archivo.subidoAt > after.s
+  if (archivo._creationTime !== after.c) return archivo._creationTime > after.c
+  return archivo._id > after.id
+}
 
 /**
  * Archivos heredados (`proveedor: 'convex'`) aún sin copia en Drive. Solo administración.
- * F4 (#13): paginado con `cursor`, para que los fallos permanentes no bloqueen el resto.
+ * Paginado por keyset (`cursor`), con límite opcional de bytes acumulados (`maxBytes`),
+ * resolución de `rondaCodigo`, detección de `sinBinario` y resumen agregado `porEntidad`.
  */
 export const heredadosPendientesDeCopia = query({
-  args: { ...servidorArg, limite: v.optional(v.number()), cursor: v.optional(v.union(v.string(), v.null())) },
-  handler: async (ctx, { limite = 20, cursor = null, servidor }) => {
+  args: {
+    ...servidorArg,
+    limite: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    maxBytes: v.optional(v.number()),
+  },
+  handler: async (ctx, { limite = 20, cursor = null, maxBytes, servidor }) => {
     await exigirServidor(servidor)
     await requireAdminIdentity(ctx)
     const numItems = Math.min(Math.max(Math.trunc(limite), 1), 100)
-    const pagina = await ctx.db
+    const after = parsearCursorKeyset(cursor)
+    const limiteBytes = typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : null
+
+    // Lee un margen extra para saltar empates de `subidoAt` ya visitados y saber si hay página siguiente.
+    const candidatos = await ctx.db
       .query('archivos')
-      .withIndex('by_estado_and_subidoAt', (q) => q.eq('estado', 'activo'))
-      .paginate({ cursor, numItems })
-    const pendientes = []
-    for (const archivo of pagina.page) {
-      if (archivo.proveedor !== 'convex' || !archivo.storageId) continue
+      .withIndex('by_proveedor_estado_subidoAt', (q) =>
+        after
+          ? q.eq('proveedor', 'convex').eq('estado', 'activo').gte('subidoAt', after.s)
+          : q.eq('proveedor', 'convex').eq('estado', 'activo'),
+      )
+      .take(numItems + 150)
+
+    const pendientes: Array<{
+      archivoId: Id<'archivos'>
+      nombre: string
+      mimeType: string
+      tamano: number
+      rondaId: Id<'rondas'> | null
+      rondaCodigo: string | null
+      entidadTipo: string | null
+      storageUrl: string | null
+      cursorItem: string
+    }> = []
+    const sinBinario: Array<{ archivoId: Id<'archivos'>; nombre: string; entidadTipo: string | null }> = []
+    const porEntidad: Record<string, { pendientes: number; bytes: number; sinBinario: number }> = {}
+    const rondasCache = new Map<Id<'rondas'>, string | null>()
+
+    let revisados = 0
+    let bytesAcumulados = 0
+    let detenidoPorBytes = false
+    let hayMas = false
+    let ultimoCursor: string | null = cursor
+
+    for (const archivo of candidatos) {
+      if (after && !esPosteriorAlCursor(archivo, after)) continue
+      if (!archivo.storageId) continue
+      const cursorItem = serializarCursorKeyset(archivo)
+      const meta = await ctx.db.system.get(archivo.storageId)
+      const claveEntidad = archivo.entidadTipo ?? 'sin_entidad'
+
+      if (!meta) {
+        if (pendientes.length + sinBinario.length >= numItems) {
+          hayMas = true
+          break
+        }
+        revisados += 1
+        sinBinario.push({ archivoId: archivo._id, nombre: archivo.nombre, entidadTipo: archivo.entidadTipo ?? null })
+        const bucket = porEntidad[claveEntidad] ?? { pendientes: 0, bytes: 0, sinBinario: 0 }
+        bucket.sinBinario += 1
+        porEntidad[claveEntidad] = bucket
+        ultimoCursor = cursorItem
+        continue
+      }
+
+      if (pendientes.length >= numItems) {
+        hayMas = true
+        break
+      }
+      if (limiteBytes !== null && pendientes.length > 0 && bytesAcumulados + archivo.tamano > limiteBytes) {
+        hayMas = true
+        detenidoPorBytes = true
+        break
+      }
+
+      let rondaCodigo: string | null = null
+      if (archivo.rondaId) {
+        if (rondasCache.has(archivo.rondaId)) {
+          rondaCodigo = rondasCache.get(archivo.rondaId) ?? null
+        } else {
+          const ronda = await ctx.db.get(archivo.rondaId)
+          rondaCodigo = ronda?.codigo ?? null
+          rondasCache.set(archivo.rondaId, rondaCodigo)
+        }
+      }
+
+      revisados += 1
+      bytesAcumulados += archivo.tamano
       pendientes.push({
         archivoId: archivo._id,
         nombre: archivo.nombre,
         mimeType: archivo.mimeType,
         tamano: archivo.tamano,
         rondaId: archivo.rondaId ?? null,
+        rondaCodigo,
         entidadTipo: archivo.entidadTipo ?? null,
         storageUrl: await ctx.storage.getUrl(archivo.storageId),
+        cursorItem,
       })
+      const bucket = porEntidad[claveEntidad] ?? { pendientes: 0, bytes: 0, sinBinario: 0 }
+      bucket.pendientes += 1
+      bucket.bytes += archivo.tamano
+      porEntidad[claveEntidad] = bucket
+      ultimoCursor = cursorItem
     }
-    return { pendientes, revisados: pagina.page.length, cursor: pagina.isDone ? null : pagina.continueCursor }
+
+    return {
+      pendientes,
+      sinBinario,
+      porEntidad,
+      bytesAcumulados,
+      detenidoPorBytes,
+      revisados,
+      cursor: hayMas ? ultimoCursor : null,
+    }
   },
 })
 
-/** Cambia el proveedor a Drive tras copiar el binario. Conserva `storageId` para verificar o revertir. */
-export const marcarCopiadoADrive = mutation({
-  args: { ...servidorArg, archivoId: v.id('archivos'), driveFileId: v.string(), driveFolderId: v.string(), tamano: v.number() },
+/**
+ * Reclama de forma atómica un archivo heredado antes de descargarlo y subirlo a Drive.
+ * Evita que dos ejecuciones concurrentes de fase 2 dupliquen el binario en Drive.
+ */
+export const reclamarCopiaADrive = mutation({
+  args: {
+    ...servidorArg,
+    archivoId: v.id('archivos'),
+    ejecucionId: v.string(),
+    ahora: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
     await requireAdminIdentity(ctx)
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || archivo.proveedor !== 'convex') throw new Error('El archivo no está pendiente de copia.')
+    if (!archivo || archivo.estado !== 'activo' || archivo.proveedor !== 'convex' || !archivo.storageId) {
+      return { reclamado: false as const, motivo: 'no_pendiente' as const }
+    }
+    const now = args.ahora ?? Date.now()
+    if (
+      archivo.copiaReclamadaAt != null &&
+      now - archivo.copiaReclamadaAt < RECLAMO_COPIA_TTL_MS &&
+      archivo.copiaReclamadaPor &&
+      archivo.copiaReclamadaPor !== args.ejecucionId
+    ) {
+      return { reclamado: false as const, motivo: 'en_curso' as const }
+    }
+    await ctx.db.patch(args.archivoId, {
+      copiaReclamadaAt: now,
+      copiaReclamadaPor: args.ejecucionId,
+    })
+    return { reclamado: true as const, motivo: null }
+  },
+})
+
+/** Libera el reclamo si la copia falló antes de confirmar (permite reintento sin esperar TTL). */
+export const liberarReclamoCopia = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), ejecucionId: v.string() },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await requireAdminIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.copiaReclamadaPor !== args.ejecucionId) return null
+    await ctx.db.patch(args.archivoId, { copiaReclamadaAt: null, copiaReclamadaPor: null })
+    return null
+  },
+})
+
+/** Cambia el proveedor a Drive tras copiar y verificar el binario. Conserva `storageId` hasta fase 3. */
+export const marcarCopiadoADrive = mutation({
+  args: {
+    ...servidorArg,
+    archivoId: v.id('archivos'),
+    driveFileId: v.string(),
+    driveFolderId: v.string(),
+    tamano: v.number(),
+    ejecucionId: v.optional(v.string()),
+    md5: v.optional(v.string()),
+    sha256: v.optional(v.string()),
+    ahora: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await requireAdminIdentity(ctx)
+    if (!DRIVE_FILE_ID_REGEX.test(args.driveFileId)) {
+      throw new Error('Identificador de Drive no válido.')
+    }
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.estado !== 'activo' || archivo.proveedor !== 'convex' || !archivo.storageId) {
+      throw new Error('El archivo no está pendiente de copia.')
+    }
+    if (args.ejecucionId !== undefined && archivo.copiaReclamadaPor !== args.ejecucionId) {
+      throw new Error('La copia del archivo ya no pertenece a esta ejecución.')
+    }
     if (archivo.tamano !== args.tamano) throw new Error('El tamaño copiado no coincide con el original.')
-    await ctx.db.patch(args.archivoId, { proveedor: 'drive', driveFileId: args.driveFileId, driveFolderId: args.driveFolderId })
+    const now = args.ahora ?? Date.now()
+    await ctx.db.patch(args.archivoId, {
+      proveedor: 'drive',
+      driveFileId: args.driveFileId,
+      driveFolderId: args.driveFolderId,
+      copiaReclamadaAt: null,
+      copiaReclamadaPor: null,
+      copiadoADriveAt: now,
+      ...(args.md5 ? { md5: args.md5 } : {}),
+      ...(args.sha256 ? { sha256: args.sha256 } : {}),
+    })
+  },
+})
+
+/**
+ * Fase 3 (borrado verificado de `_storage`): solo rol `admin` estricto, en seco por defecto.
+ * Borra con `ctx.storage.delete` únicamente binarios cuyo `archivo` ya está activo en Drive,
+ * cuenta con resumen verificado (MD5/SHA-256), supera la antigüedad mínima desde la copia y
+ * no es referenciado por ningún otro registro como único origen.
+ */
+export const depurarStorageMigrado = mutation({
+  args: {
+    ...servidorArg,
+    dryRun: v.optional(v.boolean()),
+    limite: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    antiguedadMinimaDias: v.optional(v.number()),
+    ahora: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireAdminIdentity(ctx)
+    if (!identityRoles(identity).includes('admin')) {
+      throw new Error('Solo el rol admin puede depurar Convex Storage.')
+    }
+    const dryRun = args.dryRun !== false
+    const antiguedadMinimaDias = args.antiguedadMinimaDias ?? ANTIGUEDAD_MINIMA_DEPURACION_DIAS
+    if (!Number.isFinite(antiguedadMinimaDias) || antiguedadMinimaDias < 0) {
+      throw new Error('antiguedadMinimaDias debe ser un número mayor o igual a 0.')
+    }
+    const antiguedadMinimaMs = antiguedadMinimaDias * 24 * 60 * 60 * 1000
+    const now = args.ahora ?? Date.now()
+    const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 20), 1), 100)
+
+    const pagina = await ctx.db
+      .query('archivos')
+      .withIndex('by_proveedor_estado_subidoAt', (q) => q.eq('proveedor', 'drive').eq('estado', 'activo'))
+      .paginate({ cursor: args.cursor ?? null, numItems })
+
+    const conStoragePendiente = pagina.page.filter((a) => a.storageId && !a.storageBorradoAt)
+    const candidatosStorage = new Set<Id<'_storage'>>()
+    for (const archivo of conStoragePendiente) {
+      if (
+        archivo.storageId &&
+        archivo.driveFileId &&
+        (archivo.md5 || archivo.sha256) &&
+        typeof archivo.copiadoADriveAt === 'number' &&
+        now - archivo.copiadoADriveAt >= antiguedadMinimaMs
+      ) {
+        candidatosStorage.add(archivo.storageId)
+      }
+    }
+
+    const referenciadosEnDominio = await storageIdsUnicoOrigenEnDominio(ctx, candidatosStorage)
+
+    const elegibles: Array<{
+      archivoId: Id<'archivos'>
+      storageId: Id<'_storage'>
+      nombre: string
+      entidadTipo: string | null
+      tamano: number
+      copiadoADriveAt: number
+    }> = []
+    const borrados: Array<Id<'archivos'>> = []
+    const omitidos = {
+      sinVerificacion: 0,
+      antiguedadInsuficiente: 0,
+      referenciadoComoUnicoOrigen: 0,
+      sinBinarioStorage: 0,
+    }
+    const porEntidad: Record<string, { elegibles: number; borrados: number; bytes: number }> = {}
+    let bytesRecuperables = 0
+
+    for (const archivo of conStoragePendiente) {
+      const storageId = archivo.storageId!
+      if (!archivo.driveFileId || !(archivo.md5 || archivo.sha256) || typeof archivo.copiadoADriveAt !== 'number') {
+        omitidos.sinVerificacion += 1
+        continue
+      }
+      if (now - archivo.copiadoADriveAt < antiguedadMinimaMs) {
+        omitidos.antiguedadInsuficiente += 1
+        continue
+      }
+      if (
+        referenciadosEnDominio.has(storageId) ||
+        (await storageCompartidoSinCopiaVerificada(ctx, storageId, archivo._id))
+      ) {
+        omitidos.referenciadoComoUnicoOrigen += 1
+        continue
+      }
+
+      const meta = await ctx.db.system.get(storageId)
+      if (!meta) {
+        omitidos.sinBinarioStorage += 1
+        if (!dryRun) {
+          await ctx.db.patch(archivo._id, { storageBorradoAt: now })
+          await limpiarStorageIdDeEntidad(ctx, archivo)
+        }
+        continue
+      }
+
+      const claveEntidad = archivo.entidadTipo ?? 'sin_entidad'
+      const bucket = porEntidad[claveEntidad] ?? { elegibles: 0, borrados: 0, bytes: 0 }
+      bucket.elegibles += 1
+      bucket.bytes += meta.size
+      bytesRecuperables += meta.size
+
+      if (dryRun) {
+        elegibles.push({
+          archivoId: archivo._id,
+          storageId,
+          nombre: archivo.nombre,
+          entidadTipo: archivo.entidadTipo ?? null,
+          tamano: meta.size,
+          copiadoADriveAt: archivo.copiadoADriveAt,
+        })
+      } else {
+        await ctx.storage.delete(storageId)
+        await ctx.db.patch(archivo._id, { storageBorradoAt: now })
+        await limpiarStorageIdDeEntidad(ctx, archivo)
+        borrados.push(archivo._id)
+        bucket.borrados += 1
+      }
+      porEntidad[claveEntidad] = bucket
+    }
+
+    const totalOmitidos =
+      omitidos.sinVerificacion +
+      omitidos.antiguedadInsuficiente +
+      omitidos.referenciadoComoUnicoOrigen +
+      omitidos.sinBinarioStorage
+
+    return {
+      fase: 3 as const,
+      dryRun,
+      antiguedadMinimaDias,
+      revisados: pagina.page.length,
+      elegibles: dryRun ? elegibles : [],
+      borrados,
+      omitidos,
+      resumen: {
+        elegibles: dryRun ? elegibles.length : borrados.length,
+        borrados: borrados.length,
+        bytesRecuperables,
+        omitidos: totalOmitidos,
+        porEntidad,
+      },
+      cursor: pagina.isDone ? null : pagina.continueCursor,
+      terminado: pagina.isDone,
+    }
   },
 })

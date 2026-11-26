@@ -13,7 +13,7 @@ import {
   type VisibilidadArchivo,
 } from '@/lib/archivos'
 import { withAuth } from '@workos-inc/authkit-nextjs'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   createGoogleDriveFolder,
   createGoogleDriveResumableSession,
@@ -555,40 +555,255 @@ export async function subirBytesADrive(args: { nombre: string; mimeType: string;
   throw new ArchivoError(502, 'La subida no avanzó. Intente de nuevo.')
 }
 
-/**
- * F3, fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
- * (`proveedor: 'convex'`) y cambia su proveedor. `dryRun = true` por defecto: solo lista.
- * Conserva el `storageId` (no borra nada en Convex Storage). Solo administración.
- * F4 (#13 y punto 4): por lotes con `cursor` (los fallos no bloquean el resto),
- * idempotente (lo ya copiado deja de ser `convex`) y con resumen.
- */
-export async function copiarHeredadosADrive(opciones: { dryRun?: boolean; limite?: number; cursor?: string | null } = {}) {
-  const { dryRun = true, limite = 20, cursor = null } = opciones
-  const lote = await convex((token) => fetchQuery(api.archivos.index.heredadosPendientesDeCopia, { servidor: servidor(), limite, cursor }, { token }))
-  const base = { dryRun, revisados: lote.revisados, cursor: lote.cursor, terminado: lote.cursor === null }
-  if (dryRun) {
-    const pendientes = lote.pendientes.map((p) => ({ archivoId: p.archivoId, nombre: p.nombre, mimeType: p.mimeType, tamano: p.tamano, rondaId: p.rondaId, entidadTipo: p.entidadTipo }))
-    return { ...base, pendientes, copiados: [] as string[], fallidos: [] as Array<{ archivoId: string; error: string }>, resumen: { pendientes: pendientes.length, bytes: pendientes.reduce((t, p) => t + p.tamano, 0), copiados: 0, fallidos: 0 } }
+/** Tope de bytes acumulados en memoria por petición de fase 2 (200 MiB). */
+export const MAX_BYTES_LOTE_MIGRACION = 200 * 1024 * 1024
+
+type BucketEntidad = { pendientes: number; bytes: number; sinBinario: number }
+
+function construirPorEntidad(
+  pendientes: ReadonlyArray<{ entidadTipo: string | null; tamano: number }>,
+  sinBinario: ReadonlyArray<{ entidadTipo: string | null }>,
+): Record<string, BucketEntidad> {
+  const porEntidad: Record<string, BucketEntidad> = {}
+  for (const item of pendientes) {
+    const clave = item.entidadTipo ?? 'sin_entidad'
+    const bucket = porEntidad[clave] ?? { pendientes: 0, bytes: 0, sinBinario: 0 }
+    bucket.pendientes += 1
+    bucket.bytes += item.tamano
+    porEntidad[clave] = bucket
   }
+  for (const item of sinBinario) {
+    const clave = item.entidadTipo ?? 'sin_entidad'
+    const bucket = porEntidad[clave] ?? { pendientes: 0, bytes: 0, sinBinario: 0 }
+    bucket.sinBinario += 1
+    porEntidad[clave] = bucket
+  }
+  return porEntidad
+}
+
+/**
+ * F3 / Hito 4, fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
+ * (`proveedor: 'convex'`) y cambia su proveedor. `dryRun = true` por defecto: solo inventaría.
+ * Conserva el `storageId` (el borrado es explícito en fase 3). Solo administración.
+ * Reclama cada copia antes de subir, verifica MD5/SHA-256 contra Drive, manda a la papelera
+ * si falla el marcado, usa rutas legibles por código de ronda y limita bytes acumulados.
+ */
+export async function copiarHeredadosADrive(
+  opciones: { dryRun?: boolean; limite?: number; cursor?: string | null; maxBytes?: number } = {},
+) {
+  const { dryRun = true, limite = 20, cursor = null, maxBytes = MAX_BYTES_LOTE_MIGRACION } = opciones
+  const limiteBytes =
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0
+      ? Math.min(Math.trunc(maxBytes), MAX_BYTES_LOTE_MIGRACION)
+      : MAX_BYTES_LOTE_MIGRACION
+
+  const lote = await convex((token) =>
+    fetchQuery(
+      api.archivos.index.heredadosPendientesDeCopia,
+      { servidor: servidor(), limite, cursor, maxBytes: limiteBytes },
+      { token },
+    ),
+  )
+
+  const sinBinarioBase = [...(lote.sinBinario ?? [])]
+
+  if (dryRun) {
+    const pendientes = []
+    for (const p of lote.pendientes) {
+      if (!p.storageUrl) {
+        sinBinarioBase.push({ archivoId: p.archivoId, nombre: p.nombre, entidadTipo: p.entidadTipo })
+        continue
+      }
+      pendientes.push({
+        archivoId: p.archivoId,
+        nombre: p.nombre,
+        mimeType: p.mimeType,
+        tamano: p.tamano,
+        rondaId: p.rondaId,
+        rondaCodigo: p.rondaCodigo ?? null,
+        entidadTipo: p.entidadTipo,
+      })
+    }
+    const porEntidad = construirPorEntidad(pendientes, sinBinarioBase)
+    const bytes = pendientes.reduce((t, p) => t + p.tamano, 0)
+    return {
+      fase: 2 as const,
+      dryRun: true,
+      revisados: lote.revisados,
+      cursor: lote.cursor,
+      terminado: lote.cursor === null,
+      detenidoPorBytes: Boolean(lote.detenidoPorBytes),
+      pendientes,
+      sinBinario: sinBinarioBase,
+      copiados: [] as string[],
+      omitidos: [] as string[],
+      fallidos: [] as Array<{ archivoId: string; error: string }>,
+      resumen: {
+        pendientes: pendientes.length,
+        bytes,
+        sinBinario: sinBinarioBase.length,
+        copiados: 0,
+        omitidos: 0,
+        fallidos: 0,
+        porEntidad,
+      },
+    }
+  }
+
+  const ejecucionId = randomUUID()
   const copiados: string[] = []
+  const omitidos: string[] = []
   const fallidos: Array<{ archivoId: string; error: string }> = []
+  let bytesProcesados = 0
+  let detenidoPorBytes = Boolean(lote.detenidoPorBytes)
+  let cursorSalida: string | null = lote.cursor
+  let ultimoCursorProcesado: string | null = cursor
+  const porEntidad = lote.porEntidad ?? construirPorEntidad(lote.pendientes, sinBinarioBase)
+
   for (const archivo of lote.pendientes) {
+    if (archivo.tamano <= 0) {
+      fallidos.push({ archivoId: archivo.archivoId, error: 'Archivo vacío: no se copia.' })
+      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
+      continue
+    }
+    if (archivo.tamano > limiteBytes) {
+      fallidos.push({
+        archivoId: archivo.archivoId,
+        error: `El archivo supera el límite de memoria por lote (${limiteBytes} bytes).`,
+      })
+      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
+      continue
+    }
+    if (bytesProcesados > 0 && bytesProcesados + archivo.tamano > limiteBytes) {
+      detenidoPorBytes = true
+      cursorSalida = ultimoCursorProcesado ?? cursor ?? 'continuar'
+      break
+    }
+
+    const reclamo = await convex((token) =>
+      fetchMutation(
+        api.archivos.index.reclamarCopiaADrive,
+        { servidor: servidor(), archivoId: archivo.archivoId, ejecucionId },
+        { token },
+      ),
+    )
+    if (!reclamo?.reclamado) {
+      omitidos.push(archivo.archivoId)
+      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
+      continue
+    }
+
+    let subidoFileId: string | null = null
     try {
-      if (archivo.tamano <= 0) throw new Error('Archivo vacío: no se copia.')
       if (!archivo.storageUrl) throw new Error('Sin URL de Convex Storage.')
       const respuesta = await fetch(archivo.storageUrl)
       if (!respuesta.ok) throw new Error(`Convex Storage respondió ${respuesta.status}.`)
       const bytes = new Uint8Array(await respuesta.arrayBuffer())
       if (bytes.byteLength !== archivo.tamano) throw new Error('El tamaño descargado no coincide.')
-      const carpeta = await carpetaArchivos(['Migrados', archivo.rondaId ?? 'Transversal', archivo.entidadTipo ?? 'otros'])
-      const subido = await subirBytesADrive({ nombre: archivo.nombre, mimeType: archivo.mimeType, bytes, carpeta, archivoId: archivo.archivoId })
+      bytesProcesados += bytes.byteLength
+
+      const md5Local = createHash('md5').update(bytes).digest('hex')
+      const sha256Local = createHash('sha256').update(bytes).digest('hex')
+
+      const rutaCarpeta = archivo.rondaId
+        ? ['Migrados', 'Rondas', archivo.rondaCodigo ?? archivo.rondaId, archivo.entidadTipo ?? 'otros']
+        : ['Migrados', 'Transversal', archivo.entidadTipo ?? 'otros']
+      const carpeta = await carpetaArchivos(rutaCarpeta)
+      const subido = await subirBytesADrive({
+        nombre: archivo.nombre,
+        mimeType: archivo.mimeType,
+        bytes,
+        carpeta,
+        archivoId: archivo.archivoId,
+      })
+      subidoFileId = subido.fileId
+
+      if (!subido.sha256Checksum && !subido.md5Checksum) {
+        throw new Error('Google Drive no devolvió resumen de integridad (MD5/SHA-256).')
+      }
+      if (subido.sha256Checksum && subido.sha256Checksum.toLowerCase() !== sha256Local) {
+        throw new Error('El resumen SHA-256 en Drive no coincide con el original.')
+      }
+      if (subido.md5Checksum && subido.md5Checksum.toLowerCase() !== md5Local) {
+        throw new Error('El resumen MD5 en Drive no coincide con el original.')
+      }
+
       await convex((token) =>
-        fetchMutation(api.archivos.index.marcarCopiadoADrive, { servidor: servidor(), archivoId: archivo.archivoId, driveFileId: subido.fileId, driveFolderId: carpeta, tamano: subido.size }, { token }),
+        fetchMutation(
+          api.archivos.index.marcarCopiadoADrive,
+          {
+            servidor: servidor(),
+            archivoId: archivo.archivoId,
+            driveFileId: subido.fileId,
+            driveFolderId: carpeta,
+            tamano: subido.size,
+            ejecucionId,
+            md5: md5Local,
+            sha256: sha256Local,
+          },
+          { token },
+        ),
       )
       copiados.push(archivo.archivoId)
     } catch (error) {
-      fallidos.push({ archivoId: archivo.archivoId, error: error instanceof Error ? error.message : 'Error desconocido.' })
+      if (subidoFileId) {
+        await trashGoogleDriveFile(subidoFileId).catch((e) =>
+          console.error('[archivos] no se pudo mandar copia fallida a la papelera de Drive', e),
+        )
+      }
+      await convex((token) =>
+        fetchMutation(
+          api.archivos.index.liberarReclamoCopia,
+          { servidor: servidor(), archivoId: archivo.archivoId, ejecucionId },
+          { token },
+        ),
+      ).catch(() => {})
+      fallidos.push({
+        archivoId: archivo.archivoId,
+        error: error instanceof Error ? error.message : 'Error desconocido.',
+      })
+    } finally {
+      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
     }
   }
-  return { ...base, pendientes: [], copiados, fallidos, resumen: { pendientes: lote.pendientes.length, bytes: 0, copiados: copiados.length, fallidos: fallidos.length } }
+
+  return {
+    fase: 2 as const,
+    dryRun: false,
+    revisados: lote.revisados,
+    cursor: cursorSalida,
+    terminado: cursorSalida === null,
+    detenidoPorBytes,
+    pendientes: [],
+    sinBinario: sinBinarioBase,
+    copiados,
+    omitidos,
+    fallidos,
+    resumen: {
+      pendientes: lote.pendientes.length,
+      bytes: bytesProcesados,
+      sinBinario: sinBinarioBase.length,
+      copiados: copiados.length,
+      omitidos: omitidos.length,
+      fallidos: fallidos.length,
+      porEntidad,
+    },
+  }
+}
+
+/**
+ * Hito 4, fase 3: borrado verificado de binarios originales en `_storage`.
+ * En seco por defecto (`dryRun = true`); solo rol `admin` estricto.
+ */
+export async function depurarStorageHeredado(
+  opciones: { dryRun?: boolean; limite?: number; cursor?: string | null; antiguedadMinimaDias?: number } = {},
+) {
+  const { dryRun = true, limite = 20, cursor = null, antiguedadMinimaDias = 7 } = opciones
+  return convex((token) =>
+    fetchMutation(
+      api.archivos.index.depurarStorageMigrado,
+      { servidor: servidor(), dryRun, limite, cursor, antiguedadMinimaDias },
+      { token },
+    ),
+  )
 }
