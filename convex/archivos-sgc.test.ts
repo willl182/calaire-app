@@ -81,6 +81,49 @@ describe('F-PSEA-19 en Drive', () => {
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
   })
 
+  test('tras migrar lo heredado, acta y recurso F-PSEA-19 con registros distintos del mismo binario siguen visibles', async () => {
+    const { t, rondaId, staff: s, admin: a, userA } = await preparar()
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, {
+      rondaId, codigo: 'F-PSEA-19', nombre: 'Acta', fase: null, tipo: 'pdf',
+      formatoRelacionado: 'F-PSEA-19', webUrl: null, templateUrl: null, notas: null,
+    })
+    const { actaId } = await s.mutation(api.sgc.index.inicializarActaInicio, { rondaId })
+    const delActa = await subir(s, { nombre: 'acta.pdf', mimeType: 'application/pdf', tamano: 10, rondaId })
+    await s.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, archivoId: delActa, fileName: 'acta.pdf', contentType: 'application/pdf', size: 10 })
+    await a.mutation(api.sgc.index.cambiarPublicacionActaInicio, { actaId, publicaParticipante: true })
+
+    // La fase 1 de la migración crea un `archivo` por campo: el recurso queda con otro id.
+    const delRecurso = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(['0123456789'], { type: 'application/pdf' }))
+      const original = (await ctx.db.get(delActa))!
+      await ctx.db.patch(delActa, { storageId })
+      const { _id, _creationTime, ...copia } = original
+      void _id; void _creationTime
+      const otro = await ctx.db.insert('archivos', { ...copia, storageId, driveFileId: 'drive_del_recurso_0001', entidadTipo: 'sgcDriveRecursos', entidadId: recursoId })
+      const recurso = (await ctx.db.get(recursoId))!
+      await ctx.db.patch(recursoId, { definitivo: { ...(recurso.definitivo as { archivoId: Id<'archivos'> }), archivoId: otro } as typeof recurso.definitivo })
+      return otro
+    })
+    const visible = async () => ({
+      listado: Boolean((await userA.query(api.sgc.index.listDriveRecursosParticipante, { rondaId })).find((r) => r._id === recursoId)),
+      proxy: (await userA.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, { servidor: SERVIDOR, recursoId }))?.archivoId ?? null,
+      acta: await userA.query(api.sgc.index.getActaInicioDownloadUrl, { rondaId, tipo: 'pdf_firmado' }),
+      directoActa: Boolean(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: delActa })),
+      directoRecurso: Boolean(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: delRecurso })),
+    })
+    expect(await visible()).toEqual({ listado: true, proxy: delRecurso, acta: `/api/archivos/${delActa}`, directoActa: true, directoRecurso: true })
+
+    // Tras la fase 3 ya no hay `storageId` común: se reconocen por tamaño y resumen.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(delActa, { storageId: null, md5: 'abc' })
+      await ctx.db.patch(delRecurso, { storageId: null, md5: 'abc' })
+    })
+    expect((await visible()).listado).toBe(true)
+
+    // Dos binarios distintos (otro resumen): el recurso ya no representa el PDF vigente del acta.
+    await t.run((ctx) => ctx.db.patch(delRecurso, { md5: 'zzz' }))
+    expect(await visible()).toEqual({ listado: false, proxy: null, acta: null, directoActa: false, directoRecurso: false })
+  })
   test('el PDF F-PSEA-19 vigente comparte visibilidad entre listado, proxy y descarga directa', async () => {
     const { t, rondaId, staff: s, admin: a, userA } = await preparar()
     const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, {

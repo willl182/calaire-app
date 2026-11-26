@@ -67,6 +67,11 @@ export function esRecursoVisibleParaParticipante(recurso: DriveVisibilityRecurso
 export function esActaInicioVisibleParaParticipante(args: {
   acta: ActaInicioVisibility | null | undefined
   recursoF19?: DriveVisibilityRecurso | null
+  /**
+   * El definitivo del recurso y el PDF del acta son el mismo binario aunque sus
+   * identificadores difieran (la migración de lo heredado crea un registro por campo).
+   */
+  mismoBinario?: boolean
 }): boolean {
   const { acta, recursoF19 } = args
   if (!acta?.publicaParticipante) return false
@@ -74,6 +79,7 @@ export function esActaInicioVisibleParaParticipante(args: {
   if (recursoF19) {
     if (!esRecursoVisibleParaParticipante(recursoF19)) return false
     const definitivo = recursoF19.definitivo
+    if (args.mismoBinario) return true
     if (acta.pdfArchivoId) return definitivo?.archivoId === acta.pdfArchivoId
     return definitivo?.storageId === acta.pdfStorageId
   }

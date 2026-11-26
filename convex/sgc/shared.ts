@@ -175,6 +175,32 @@ export function rondaVisibleParaRecursosParticipante(ronda: Doc<'rondas'> | null
   return ronda !== null && ['activa', 'documentacion_pendiente', 'cerrada'].includes(ronda.estado)
 }
 
+/**
+ * La migración de lo heredado crea un `archivo` por cada campo de dominio: el PDF del
+ * acta y el definitivo del recurso F-PSEA-19 pueden tener ids distintos siendo el mismo
+ * original. Se consideran el mismo binario si comparten `storageId` de origen o, ya
+ * copiados a Drive, tamaño y resumen.
+ */
+async function mismoBinarioActaRecurso(ctx: SgcAuthCtx, acta: Doc<'sgcActasInicio'>, recurso: Doc<'sgcDriveRecursos'> | null) {
+  const definitivo = recurso?.definitivo
+  if (!definitivo || 'webUrl' in definitivo && definitivo.webUrl) return false
+  const idActa = acta.pdfArchivoId ?? null
+  const idRecurso = 'archivoId' in definitivo ? definitivo.archivoId ?? null : null
+  if (idActa && idRecurso && idActa === idRecurso) return true
+  const archivoActa = idActa ? await ctx.db.get(idActa) : null
+  const archivoRecurso = idRecurso ? await ctx.db.get(idRecurso) : null
+  if (archivoActa && archivoActa.estado !== 'activo') return false
+  if (archivoRecurso && archivoRecurso.estado !== 'activo') return false
+  const storageActa = archivoActa?.storageId ?? acta.pdfStorageId ?? null
+  const storageRecurso = archivoRecurso?.storageId ?? ('storageId' in definitivo ? definitivo.storageId ?? null : null)
+  if (storageActa && storageRecurso && storageActa === storageRecurso) return true
+  if (archivoActa && archivoRecurso && archivoActa.tamano === archivoRecurso.tamano) {
+    if (archivoActa.sha256 && archivoActa.sha256 === archivoRecurso.sha256) return true
+    if (archivoActa.md5 && archivoActa.md5 === archivoRecurso.md5) return true
+  }
+  return false
+}
+
 export async function definitivoSgcVisibleParaParticipante(
   ctx: SgcAuthCtx,
   ronda: Doc<'rondas'> | null,
@@ -188,7 +214,7 @@ export async function definitivoSgcVisibleParaParticipante(
     const acta = actaConocida ?? await ctx.db.query('sgcActasInicio')
       .withIndex('by_rondaId', (q) => q.eq('rondaId', ronda._id))
       .first()
-    if (acta) return esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso })
+    if (acta) return esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso, mismoBinario: await mismoBinarioActaRecurso(ctx, acta, recurso) })
   }
   return recurso ? esRecursoVisibleParaParticipante(recurso) : false
 }
