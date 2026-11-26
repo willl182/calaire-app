@@ -291,9 +291,9 @@ export default function FormularioRonda({
             {importMessage && (
               <div
                 className={`mt-4 rounded-lg border px-4 py-3 text-sm ${
-                  importStatus === 'saved'
-                    ? 'border-success-border bg-success-soft text-success-strong'
-                    : 'border-danger-border bg-danger-soft text-danger-strong'
+                  importStatus === 'error'
+                    ? 'border-danger-border bg-danger-soft text-danger-strong'
+                    : 'border-success-border bg-success-soft text-success-strong'
                 }`}
               >
                 {importMessage}
