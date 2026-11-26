@@ -29,6 +29,7 @@ import type * as agent_shared from "../agent/shared.js";
 import type * as archivos_index from "../archivos/index.js";
 import type * as archivos_limpieza from "../archivos/limpieza.js";
 import type * as archivos_migracion from "../archivos/migracion.js";
+import type * as archivos_papelera from "../archivos/papelera.js";
 import type * as archivos_servidor from "../archivos/servidor.js";
 import type * as archivos_vinculo from "../archivos/vinculo.js";
 import type * as crons from "../crons.js";
@@ -105,6 +106,7 @@ declare const fullApi: ApiFromModules<{
   "archivos/index": typeof archivos_index;
   "archivos/limpieza": typeof archivos_limpieza;
   "archivos/migracion": typeof archivos_migracion;
+  "archivos/papelera": typeof archivos_papelera;
   "archivos/servidor": typeof archivos_servidor;
   "archivos/vinculo": typeof archivos_vinculo;
   crons: typeof crons;
