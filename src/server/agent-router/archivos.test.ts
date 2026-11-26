@@ -1,3 +1,4 @@
+import { GoogleDriveHttpError } from '@/server/google-drive'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -8,6 +9,7 @@ const estado = vi.hoisted(() => ({
   fallarRegistro: false,
   respuestaDescarte: { descartado: true, yaDescartado: false } as unknown,
   fallarDescarte: false,
+  errorDescarga: null as Error | null,
 }))
 const { llamadas } = estado
 const { subirBytesADrive, trashGoogleDriveFile } = vi.hoisted(() => ({
@@ -32,6 +34,7 @@ vi.mock('./index', () => ({
     }),
     query: vi.fn(async (ref: unknown, args: Record<string, unknown>) => {
       estado.llamadas.push({ nombre: getFunctionName(ref as never), args })
+      if (estado.errorDescarga) throw estado.errorDescarga
       return null
     }),
   }),
@@ -49,6 +52,7 @@ beforeEach(() => {
   llamadas.length = 0
   estado.fallarRegistro = false
   estado.fallarDescarte = false
+  estado.errorDescarga = null
   estado.respuestaDescarte = { descartado: true, yaDescartado: false }
   subirBytesADrive.mockClear()
   trashGoogleDriveFile.mockClear()
@@ -130,6 +134,17 @@ describe('API de agentes: archivos', () => {
     const r = await descargarEvidenciaAgente('k'.repeat(40), 'version-1', new Request('https://app.test/agent/v1/sgc/evidencias/version-1/archivo'))
     expect(llamadas.map((l) => l.nombre)).toEqual(['agent/index:accesoEvidencia'])
     expect(r.status).toBe(404)
+  })
+
+  test('distingue los mensajes cuando falla guardar o leer desde Drive', async () => {
+    const errorDrive = new GoogleDriveHttpError(502, 'fallo')
+    subirBytesADrive.mockRejectedValueOnce(errorDrive)
+    estado.errorDescarga = errorDrive
+    const subida = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
+    const descarga = await descargarEvidenciaAgente('k'.repeat(40), 'version-1', new Request('https://app.test/archivo'))
+    expect([subida.status, descarga.status]).toEqual([502, 502])
+    expect(await subida.json()).toEqual({ error: 'No fue posible guardar el archivo. Intente de nuevo.' })
+    expect(await descarga.json()).toEqual({ error: 'No fue posible leer el archivo. Intente de nuevo.' })
   })
 
   test('sin nombre de archivo: 400', async () => {

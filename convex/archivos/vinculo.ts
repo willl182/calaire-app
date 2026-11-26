@@ -2,9 +2,8 @@ import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 
-// F2 (DIAG 4.6): puente entre las tablas de dominio y el objeto `archivo` común.
-// Cada campo de archivo de dominio tiene un hermano `...ArchivoId` (Drive) junto al
-// `...StorageId` heredado (Convex Storage). Exactamente uno de los dos está lleno.
+// Las tablas de dominio usan `...ArchivoId` para enlazar con el objeto de archivo.
+// Durante la migración también pueden conservar `...StorageId` como referencia al original.
 
 type Ctx = QueryCtx | MutationCtx
 
@@ -12,8 +11,8 @@ export type RefArchivo = { storageId?: Id<'_storage'> | null; archivoId?: Id<'ar
 
 /**
  * Args de mutación. `storageId` se conserva en el validador solo para responder con
- * un error claro: F4 (regla del usuario) prohíbe registrar archivos nuevos en Convex
- * Storage. Lo heredado se lee desde el esquema, nunca se vuelve a registrar.
+ * un error claro al intentar registrar un binario nuevo en Convex Storage.
+ * Los flujos de edición pueden conservar una referencia heredada existente.
  */
 export const refArchivoArgs = {
   storageId: v.optional(v.id('_storage')),
@@ -96,7 +95,7 @@ export async function exigirMetadatos(ctx: Ctx, ref: RefArchivo, declarado: { co
   return real
 }
 
-/** URL de descarga: la propia (`/api/archivos/<id>`) para Drive; URL firmada para lo heredado. */
+/** Resuelve la referencia para uso interno del servidor, incluida la URL firmada de un binario heredado. */
 export async function urlDeRef(ctx: Ctx, ref: RefArchivo): Promise<string | null> {
   if (ref.archivoId) return urlArchivoApp(ref.archivoId)
   if (ref.storageId) return ctx.storage.getUrl(ref.storageId)

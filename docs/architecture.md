@@ -21,6 +21,12 @@ No se deben renombrar exports publicos de estas fachadas sin una migracion expli
 - `convex/sgc/`: panel, documentos, evidencias, plan, revision, hitos, comunicaciones, publicaciones, comentarios, notificaciones, casos y helpers compartidos.
 - `convex/agent/`: auth/helpers agent y capacidades por dominio para la API de agente.
 
+## Archivos en la API de agentes
+
+Next recibe el cuerpo binario en `POST /agent/v1/sgc/evidencias/:serieId/archivo`, guarda el archivo en Google Drive y registra los metadatos de la versión en Convex. La subida admite hasta 4 MiB y recibe `Content-Type` y `X-Nombre-Archivo`, con el nombre codificado mediante `encodeURIComponent`.
+
+`GET /agent/v1/sgc/evidencias/:versionId/archivo` sirve el binario y reenvía `Range` tanto para Drive como para Convex Storage heredado. `GET /agent/v1/sgc/evidencias/:versionId/download-url` devuelve esa ruta relativa como cadena JSON, o `null` si falta la referencia. Las tres rutas requieren una API key con el scope `calaire.agent.admin`.
+
 ## Limites orientativos
 
 - Paginas UI: menos de 500 lineas.

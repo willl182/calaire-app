@@ -94,27 +94,14 @@ export const listDocumentoSgcVersionesConfig = {
   },
 } satisfies SgcQueryConfig<typeof listDocumentoSgcVersionesArgs>
 
-const getDocumentoSgcDownloadUrlArgs = {
+const documentoSgcVersionDescargaArgs = {
   documentoId: v.id('documentosSgc'),
   versionId: v.id('documentoSgcVersiones'),
 }
 
-export const getDocumentoSgcDownloadUrlConfig = {
-  args: getDocumentoSgcDownloadUrlArgs,
-  handler: async (ctx, { documentoId, versionId }) => {
-    const access = await requireSgcViewerAccess(ctx)
-    const documento = await ctx.db.get(documentoId)
-    if (!documento || !canReadDocumentoSgc(documento, access)) return null
-    const version = await ctx.db.get(versionId)
-    if (!version || version.documentoId !== documentoId) return null
-    if (!version?.storageId && !version?.archivoId) return null
-    return `/dashboard/sgc/documentos/${documentoId}/versiones/${versionId}/download`
-  },
-} satisfies SgcQueryConfig<typeof getDocumentoSgcDownloadUrlArgs>
-
 /** H3 (punto 6): resuelve la versión del documento SGC solo para la ruta proxy de Next. */
 export const getDocumentoSgcVersionDescargaConfig = {
-  args: { ...servidorArg, ...getDocumentoSgcDownloadUrlArgs },
+  args: { ...servidorArg, ...documentoSgcVersionDescargaArgs },
   handler: async (ctx, { servidor, documentoId, versionId }) => {
     await exigirServidor(servidor)
     const access = await requireSgcViewerAccess(ctx)
@@ -132,7 +119,6 @@ export const getDocumentoSgcVersionDescargaConfig = {
     }
     if (!version.storageId) return null
     const storageUrl = await ctx.storage.getUrl(version.storageId)
-    if (!storageUrl) return null
     return {
       archivoId: null,
       storageUrl,
@@ -140,7 +126,7 @@ export const getDocumentoSgcVersionDescargaConfig = {
       mimeType: version.contentType ?? 'application/octet-stream',
     }
   },
-} satisfies SgcQueryConfig<typeof servidorArg & typeof getDocumentoSgcDownloadUrlArgs>
+} satisfies SgcQueryConfig<typeof servidorArg & typeof documentoSgcVersionDescargaArgs>
 
 const upsertDocumentoSgcArgs = {
     documentoId: v.union(v.id('documentosSgc'), v.null()),

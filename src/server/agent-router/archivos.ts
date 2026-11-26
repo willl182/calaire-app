@@ -32,10 +32,10 @@ export function rutaArchivoAgente(method: string, segmentos: string[]) {
   return null
 }
 
-function errorAgente(error: unknown): Response {
+function errorAgente(error: unknown, operacion: 'guardar' | 'leer'): Response {
   if (error instanceof ArchivoError) return respuestaError(error)
   if (esTimeoutAlmacen(error)) return respuestaError(new ArchivoError(504, 'El almacén tardó demasiado en responder. Intente de nuevo.'))
-  if (error instanceof GoogleDriveHttpError) return respuestaError(new ArchivoError(502, 'No fue posible guardar el archivo. Intente de nuevo.'))
+  if (error instanceof GoogleDriveHttpError) return respuestaError(new ArchivoError(502, `No fue posible ${operacion} el archivo. Intente de nuevo.`))
   const mensaje = error instanceof Error ? error.message : ''
   if (/API key|Scope|Agent API key/i.test(mensaje)) return Response.json({ error: 'unauthorized', message: mensaje }, { status: 401 })
   if (/Configuración incompleta/.test(mensaje)) {
@@ -105,7 +105,7 @@ export async function subirEvidenciaAgente(apiKey: string, serieId: string, requ
         console.error('[agent/archivos] no se mandó a la papelera', driveFileId, e)
       }
     }
-    return errorAgente(error)
+    return errorAgente(error, 'guardar')
   }
 }
 
@@ -115,6 +115,6 @@ export async function descargarEvidenciaAgente(apiKey: string, evidenciaVersionI
     if (!acceso) throw new ArchivoError(404, 'Archivo no encontrado.')
     return await servirAcceso(acceso.archivoId, acceso, { range: request.headers.get('range') })
   } catch (error) {
-    return errorAgente(error)
+    return errorAgente(error, 'leer')
   }
 }

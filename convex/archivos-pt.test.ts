@@ -63,11 +63,29 @@ describe('certificados en Drive', () => {
     expect(pendiente).not.toBeNull()
     expect(await t.run((ctx) => ctx.db.get(pendiente!))).toMatchObject({ estado: 'pendiente', subidoPor: 'sistema' })
     const archivoId = await t.mutation(internal.pt.certificates.markResultDrive, { certificateId, archivoId: pendiente!, driveFileId: 'drive-cert-1', driveFolderId: 'carp', tamano: 100, intento: 1 })
-    expect(await userA.query(api.pt.certificates.getMine, { rondaId })).toMatchObject({ estado: 'generado', url: `/api/archivos/${archivoId}` })
-    expect(await userA.mutation(api.pt.certificates.getMineDownload, { rondaId })).toMatchObject({ url: `/api/archivos/${archivoId}` })
+    expect(await userA.query(api.pt.certificates.getMine, { rondaId })).toMatchObject({ estado: 'generado', url: '/ronda/R-F3/resultados/certificado' })
+    expect(await userA.mutation(api.pt.certificates.getMineDownload, { rondaId, servidor: SERVIDOR })).toMatchObject({ url: `/api/archivos/${archivoId}` })
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: archivoId! })).toMatchObject({ proveedor: 'drive', driveFileId: 'drive-cert-1' })
     expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: archivoId! })).toBeNull()
     expect(await a.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: archivoId! })).not.toBeNull()
+  })
+
+  test('el certificado heredado anuncia la ruta de la app y solo el servidor resuelve Storage', async () => {
+    const { t, rondaId, rpA, userA, userB } = await preparar()
+    const codigo = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      await ctx.db.insert('ptCertificados', {
+        rondaId, rondaParticipanteId: rpA, estado: 'generado', storageId, intentos: 1, createdAt: 0, createdBy: 's', updatedAt: 0,
+      })
+      return (await ctx.db.get(rondaId))!.codigo
+    })
+    const fn = api.pt.certificates.getMineDownload
+    expect(await userA.query(api.pt.certificates.getMine, { rondaId })).toMatchObject({
+      estado: 'generado', url: `/ronda/${codigo}/resultados/certificado`,
+    })
+    await expect(userA.mutation(fn, { rondaId, servidor: '' })).rejects.toThrow(/reservada al servidor/)
+    expect(await userB.mutation(fn, { rondaId, servidor: SERVIDOR })).toBeNull()
+    expect(await userA.mutation(fn, { rondaId, servidor: SERVIDOR })).toMatchObject({ url: expect.stringMatching(/^https?:/) })
   })
 
   test('Hito 4 (#1): doble reintento rechaza el segundo y markGenerating bloquea concurrencia hasta caducar TTL', async () => {
@@ -679,8 +697,9 @@ describe('migrarStorageAArchivos', () => {
     expect(await t.run((ctx) => ctx.db.system.get(datos.sDuplicado))).toBeNull()
     expect(await t.run((ctx) => ctx.db.get(datos.archElegible))).toMatchObject({ storageBorradoAt: ahora, proveedor: 'drive' })
     expect(await t.run((ctx) => ctx.db.get(datos.certElegible))).toMatchObject({ archivoId: datos.archElegible, storageId: null })
-    // El participante sigue leyendo su certificado por Drive (`/api/archivos/<id>`).
-    expect(await userA.query(api.pt.certificates.getMine, { rondaId })).toMatchObject({ estado: 'generado', url: `/api/archivos/${datos.archElegible}` })
+    // El enlace del participante se conserva y el servidor resuelve la referencia a Drive.
+    expect(await userA.query(api.pt.certificates.getMine, { rondaId })).toMatchObject({ estado: 'generado', url: '/ronda/R-F3/resultados/certificado' })
+    expect(await userA.mutation(api.pt.certificates.getMineDownload, { rondaId, servidor: SERVIDOR })).toMatchObject({ url: `/api/archivos/${datos.archElegible}` })
 
     // Los omitidos conservan intacto su binario en `_storage`.
     expect(await t.run((ctx) => ctx.db.system.get(datos.sReciente))).not.toBeNull()
@@ -713,7 +732,7 @@ describe('migrarStorageAArchivos', () => {
     const { t, rondaId, admin: a } = await preparar()
     const ahora = 10 * 86_400_000
     const md5 = '1'.repeat(32)
-    const { storageId, comprobantes } = await t.run(async (ctx) => {
+    const { storageId, comprobantes, informeId, inactivos } = await t.run(async (ctx) => {
       const storageId = await ctx.storage.store(pdf())
       const comprobantes = []
       for (const n of [1, 2, 3]) {
@@ -725,11 +744,18 @@ describe('migrarStorageAArchivos', () => {
         })
         comprobantes.push({ archivoId, driveFileId, tamanoVerificado: 15, md5Verificado: md5, appPropertyArchivoId: archivoId })
       }
-      await ctx.db.insert('ptInformes', {
+      const informeId = await ctx.db.insert('ptInformes', {
         rondaId, rondaParticipanteId: null, storageId, archivoId: comprobantes[2].archivoId, nombreArchivo: 'n1.pdf',
         publicado: false, createdAt: 1, createdBy: 's',
       })
-      return { storageId, comprobantes }
+      const inactivos = []
+      for (const estado of ['retirado', 'fallido'] as const) {
+        inactivos.push(await ctx.db.insert('archivos', {
+          proveedor: 'convex', storageId, nombre: 'viejo.pdf', mimeType: 'application/pdf',
+          tamano: 15, rondaId, visibilidad: 'interna', estado, subidoPor: 's', subidoAt: 0,
+        }))
+      }
+      return { storageId, comprobantes, informeId, inactivos }
     })
     const [primero, segundo, tercero] = comprobantes
     const consulta = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora, limite: 1 })
@@ -750,6 +776,35 @@ describe('migrarStorageAArchivos', () => {
     expect(real.bytesRecuperables).toBe(15)
     expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
     expect((await t.run((ctx) => ctx.db.get(tercero.archivoId)))?.storageBorradoAt).toBeUndefined()
+    expect(await t.run((ctx) => ctx.db.get(informeId))).toMatchObject({ storageId: null, archivoId: tercero.archivoId })
+    for (const archivoId of inactivos) {
+      expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ storageId: null, storageBorradoAt: ahora })
+    }
+  })
+
+  test('un tamaño discrepante se cuenta por separado y conserva el binario', async () => {
+    const { t, admin: a } = await preparar()
+    const ahora = 10 * 86_400_000
+    const md5 = '1'.repeat(32)
+    const driveFileId = 'drive-tamano-distinto'
+    const { archivoId, storageId } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      const archivoId = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId, storageId, nombre: 'distinto.pdf', mimeType: 'application/pdf',
+        tamano: 16, visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: 0, copiadoADriveAt: 1, md5,
+      })
+      return { archivoId, storageId }
+    })
+    const args = { servidor: SERVIDOR, ahora }
+    const seco = await a.query(api.archivos.index.candidatosDepuracionStorage, args)
+    expect(seco.omitidos).toMatchObject({ tamanoDistinto: 1, referenciadoComoUnicoOrigen: 0 })
+    expect(seco.candidatos).toEqual([])
+    const real = await a.mutation(api.archivos.index.depurarStorageMigrado, {
+      ...args, verificados: [{ archivoId, driveFileId, tamanoVerificado: 16, md5Verificado: md5, appPropertyArchivoId: archivoId }],
+    })
+    expect(real.omitidos).toMatchObject({ tamanoDistinto: 1, referenciadoComoUnicoOrigen: 0 })
+    expect(real.rechazadosRevalidacion).toEqual([{ archivoId, motivo: 'tamano_distinto' }])
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
   })
 
   test('N6: escanea hasta 200 filas nativas por página sin consumir el cupo de candidatos ni saltar heredados', async () => {
@@ -760,24 +815,30 @@ describe('migrarStorageAArchivos', () => {
         mimeType: 'application/pdf', tamano: 15, visibilidad: 'interna' as const,
         estado: 'activo' as const, subidoPor: 's', copiadoADriveAt: 1, md5: '1'.repeat(32),
       }
-      for (let i = 0; i < 205; i++) {
-        await ctx.db.insert('archivos', { ...archivo, storageId: i % 2 ? null : undefined, subidoAt: i })
-      }
       const ids = []
-      for (let i = 205; i < 207; i++) {
-        ids.push(await ctx.db.insert('archivos', { ...archivo, storageId: await ctx.storage.store(pdf()), subidoAt: i }))
+      for (let i = 0; i <= 206; i++) {
+        if (i === 30 || i === 160 || i === 206) {
+          ids.push(await ctx.db.insert('archivos', { ...archivo, storageId: await ctx.storage.store(pdf()), subidoAt: i }))
+        } else {
+          await ctx.db.insert('archivos', { ...archivo, storageId: i % 2 ? null : undefined, subidoAt: i })
+        }
       }
       return ids
     })
     const consultar = (cursor: string | null) => a.query(api.archivos.index.candidatosDepuracionStorage, {
-      servidor: SERVIDOR, ahora: 10 * 86_400_000, limite: 1, cursor,
+      servidor: SERVIDOR, ahora: 10 * 86_400_000, limite: 3, cursor,
     })
     const primera = await consultar(null)
     expect(primera).toMatchObject({ candidatos: [], terminado: false })
-    const segunda = await consultar(primera.cursor)
-    expect(segunda.candidatos.map((c) => c.archivoId)).toEqual([heredados[0]])
-    const tercera = await consultar(segunda.cursor)
-    expect(tercera.candidatos.map((c) => c.archivoId)).toEqual([heredados[1]])
+    expect(primera.cursor).toMatch(/^split:/)
+    const encontrados = []
+    let pagina = primera
+    for (let i = 0; i < 5 && !pagina.terminado; i++) {
+      pagina = await consultar(pagina.cursor)
+      encontrados.push(...pagina.candidatos.map((c) => c.archivoId))
+    }
+    expect(pagina.terminado).toBe(true)
+    expect(encontrados).toEqual(heredados)
   })
 
   test('B3: búsqueda indexada detecta referencias más allá de 2000 filas, en sgcDriveRecursos.definitivo.storageId, con archivoId no verificado y falla cerrado sobre >50 refs', async () => {

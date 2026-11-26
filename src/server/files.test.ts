@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { getFunctionName, type FunctionArgs } from 'convex/server'
+import { withAuth } from '@workos-inc/authkit-nextjs'
 import { api } from '../../convex/_generated/api'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -82,7 +83,7 @@ vi.mock('convex/nextjs', () => ({
         borrados: verificados.map((v) => v.archivoId),
         sinBinarioIds: [],
         rechazadosRevalidacion: [],
-        omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+        omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, tamanoDistinto: 0, sinBinarioStorage: 0 },
         bytesRecuperables: verificados.reduce((acc, v) => acc + v.tamanoVerificado, 0),
         porEntidad: {},
       }
@@ -176,7 +177,7 @@ vi.mock('convex/nextjs', () => ({
           candidatosReverificacion: [],
           sinBinarioIds: [],
           bloqueadosDominio: [],
-          omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+          omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, tamanoDistinto: 0, sinBinarioStorage: 0 },
           fueraDeAlcance: { sinVerificacionPreHito4: 0, superaLimiteTamano: 0 },
           cursor: null,
           terminado: true,
@@ -625,6 +626,23 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
     expect(llamadas.some((l) => l.url.includes('storage.test'))).toBe(false)
   })
 
+  test('usa y cachea la carpeta recién creada si el listado posterior sigue vacío', async () => {
+    let listados = 0
+    let creaciones = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (new URL(url).hostname === 'oauth2.googleapis.com') return fetchDrive(url, init)
+      if (init?.method === 'POST') {
+        creaciones += 1
+        return Response.json({ id: 'recien-creada' })
+      }
+      listados += 1
+      return Response.json({ files: [] })
+    }))
+    await expect(files.carpetaArchivos([])).resolves.toBe('recien-creada')
+    await expect(files.carpetaArchivos([])).resolves.toBe('recien-creada')
+    expect([listados, creaciones]).toEqual([2, 1])
+  })
+
   test('#12 / punto 6: subidas simultáneas crean la carpeta una sola vez y usan la más antigua', async () => {
     let creadas = 0
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -777,7 +795,7 @@ describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
     ])
   })
 
-  test('M7 / Hito 4: dos ejecuciones concurrentes contra Convex real (convex-test) no duplican la subida en Drive', async () => {
+  test('M7 / Hito 4: dos ejecuciones concurrentes con convex-test no duplican la subida en Drive', async () => {
     const t = convexTest(schema, convexModules)
     const archivoId = await t.run(async (ctx) => {
       const rondaId = await ctx.db.insert('rondas', {
@@ -1032,7 +1050,7 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
       candidatosReverificacion: [],
       sinBinarioIds: [],
       bloqueadosDominio: [],
-      omitidos: { sinVerificacion: 1, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+      omitidos: { sinVerificacion: 1, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, tamanoDistinto: 0, sinBinarioStorage: 0 },
       fueraDeAlcance: { sinVerificacionPreHito4: 1, superaLimiteTamano: 2 },
       cursor: null,
       terminado: true,
@@ -1092,7 +1110,7 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
       ],
       sinBinarioIds: [],
       bloqueadosDominio: [],
-      omitidos: { sinVerificacion: 2, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+      omitidos: { sinVerificacion: 2, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, tamanoDistinto: 0, sinBinarioStorage: 0 },
       fueraDeAlcance: { sinVerificacionPreHito4: 2, superaLimiteTamano: 0 },
       cursor: null,
       terminado: true,
@@ -1124,6 +1142,9 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
         sha256: sha256Ok,
       }),
     ])
+    const lecturas = llamadas.filter((l) => l.url === 'https://storage.test/pre1')
+    expect(lecturas).toHaveLength(2)
+    expect(lecturas.every((l) => l.init?.signal instanceof AbortSignal)).toBe(true)
     expect(depuracionLlamadas).toHaveLength(0)
   })
 
@@ -1366,8 +1387,8 @@ describe('seguridad y consistencia de archivos', () => {
         return fetchDrive(url, init)
       }))
       await expect(files.carpetaArchivos([])).rejects.toMatchObject({ status: 500 })
-      vi.stubGlobal('fetch', vi.fn(fetchDrive))
-      await expect(files.carpetaArchivos([])).resolves.toBe(`carpeta-${files.CARPETA_ARCHIVOS_APP}`)
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ files: [{ id: 'canonica' }] })))
+      await expect(files.carpetaArchivos([])).resolves.toBe('canonica')
       ahora.mockReturnValue(Date.now() + 6 * 60_000)
       vi.stubGlobal('fetch', vi.fn(async () => Response.json({ files: [{ id: 'nueva' }] })))
       await expect(files.carpetaArchivos([])).resolves.toBe('nueva')
@@ -1496,6 +1517,18 @@ describe('seguridad y consistencia de archivos', () => {
     await expect(files.subirArchivoServidor({ ...args, contenido: new Uint8Array(firma) })).resolves.toMatchObject({ mimeType })
   })
 
+  test('acepta un PDF con bytes antes de la cabecera y rechaza si la cabecera está fuera de la ventana', async () => {
+    const bytes = new Uint8Array(1029)
+    const firma = new TextEncoder().encode('%PDF-')
+    bytes.set([0xef, 0xbb, 0xbf])
+    expect(() => files.validarFirma('application/pdf', bytes)).toThrow(expect.objectContaining({ status: 415 }))
+    bytes.set(firma, 1024)
+    expect(() => files.validarFirma('application/pdf', bytes)).toThrow(expect.objectContaining({ status: 415 }))
+    bytes.set(firma, 1019)
+    const { uploadId } = await files.iniciarSubida({ nombre: 'arl.pdf', mimeType: 'application/pdf', tamano: bytes.byteLength, destino })
+    await expect(files.subirTrozo(uploadId, { inicio: 0, cuerpo: bytes })).resolves.toMatchObject({ completo: true })
+  })
+
   test('las rutas SGC y ARL validan el recurso y sirven heredados o Drive con Range', async () => {
     const sgc = await import('@/app/api/sgc/archivos/[tipo]/[id]/[archivo]/route')
     const arl = await import('@/app/api/fichas/[fichaId]/acompanantes/[acompananteId]/arl/route')
@@ -1504,6 +1537,15 @@ describe('seguridad y consistencia de archivos', () => {
       () => sgc.GET(request, { params: Promise.resolve({ tipo: 'recurso', id: 'recurso1', archivo: 'definitivo' }) }),
       () => arl.GET(request, { params: Promise.resolve({ fichaId: 'ficha1', acompananteId: 'persona1' }) }),
     ]
+    vi.mocked(fetchQuery).mockClear()
+    for (const descargar of rutas) {
+      vi.mocked(withAuth).mockResolvedValueOnce({ accessToken: undefined } as Awaited<ReturnType<typeof withAuth>>)
+      const sinSesion = await descargar()
+      expect(sinSesion.status).toBe(401)
+      expect(await sinSesion.json()).toEqual({ error: 'Inicie sesión para continuar.' })
+    }
+    expect(fetchQuery).not.toHaveBeenCalled()
+
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
       if (String(url).includes('storage.test')) {
         expect(new Headers(init?.headers).get('range')).toBe('bytes=0-3')
@@ -1538,6 +1580,28 @@ test('aplica un plazo corto al token y la sesión y uno mayor a los bytes de sub
     await expect(files.subirTrozo(uploadId, { inicio: 0, cuerpo: new TextEncoder().encode('a,b') })).resolves.toMatchObject({ completo: true })
     expect(timeout.mock.calls).toEqual([[15_000], [15_000], [90_000]])
     expect(llamadas.every((l) => l.init?.signal instanceof AbortSignal)).toBe(true)
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
+
+test('aplica un plazo de cabeceras y cuerpo a los metadatos de Drive y a la copia heredada', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  try {
+    await drive.getGoogleDriveFileMetadata('drive-file-1')
+    expect(timeout.mock.calls).toEqual([[15_000], [15_000]])
+    expect(llamadas.find((l) => l.url.includes('/files/drive-file-1'))?.init?.signal).toBeInstanceOf(AbortSignal)
+
+    timeout.mockClear()
+    heredados = [{
+      archivoId: 'h-plazo', nombre: 'plazo.pdf', mimeType: 'application/pdf', tamano: 8,
+      rondaId: null, rondaCodigo: null, entidadTipo: null, storageUrl: 'https://storage.test/h-plazo',
+    }]
+    const copia = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(copia.copiados).toHaveLength(1)
+    expect(timeout).toHaveBeenCalledWith(120_000)
+    expect(llamadas.find((l) => l.url === 'https://storage.test/h-plazo')?.init?.signal).toBeInstanceOf(AbortSignal)
   } finally {
     timeout.mockRestore()
   }

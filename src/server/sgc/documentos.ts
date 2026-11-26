@@ -112,11 +112,3 @@ export async function registrarDocumentoSgcVersion(args: {
     archivoId: args.archivoId as Id<'archivos'> | null,
   }, { token })
 }
-
-export async function getDocumentoSgcDownloadUrl(documentoId: string, versionId: string) {
-  const token = await getConvexToken('operar SGC')
-  return fetchQuery(api.sgc.index.getDocumentoSgcDownloadUrl, {
-    documentoId: documentoId as Id<'documentosSgc'>,
-    versionId: versionId as Id<'documentoSgcVersiones'>
-  }, { token })
-}

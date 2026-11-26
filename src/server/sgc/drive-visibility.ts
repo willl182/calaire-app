@@ -6,9 +6,8 @@
 // unicamente ve los archivos que el administrador sube manualmente a la app
 // (Drive via `/api/archivos` o heredado via proxy del servidor).
 //
-// Estas funciones son puras (sin dependencias de Convex) para poder testearlas.
-// `convex/sgc/drive.ts`, `convex/sgc/actaInicio.ts` y `convex/archivos/index.ts`
-// las comparten como condicion unica de visibilidad.
+// Estas funciones evalúan la publicación. `convex/sgc/shared.ts` añade el estado
+// de la ronda y el catálogo de códigos permitidos para las vistas y descargas.
 
 const ESTADOS_NO_PUBLICABLES = new Set(['retirado', 'reemplazado', 'no_aplica'])
 
@@ -34,7 +33,7 @@ export type ActaInicioVisibility = {
 
 /**
  * Un definitivo solo es "archivo subido por el admin" cuando referencia un
- * `storageId` de Convex o un `archivoId` (Drive vía `/api/archivos`, F2). Un definitivo con `webUrl` es un enlace externo de
+ * `storageId` heredado o un `archivoId`. Un definitivo con `webUrl` es un enlace externo de
  * Drive y NO se comparte con el participante.
  */
 export function definitivoEsArchivoSubido(definitivo: DriveVisibilityDefinitivo): boolean {
@@ -60,22 +59,18 @@ export function esRecursoVisibleParaParticipante(recurso: DriveVisibilityRecurso
 }
 
 /**
- * H3 (punto 3): condicion unica de visibilidad del PDF firmado del acta F-PSEA-19
- * para participantes (listado, URL de descarga y acceso directo `/api/archivos/<id>`):
- *  - el acta esta publicada (`publicaParticipante === true`) y tiene PDF vigente,
- *  - si se comprueba un `archivoId` concreto, debe ser el `pdfArchivoId` vigente, y
- *  - si existe el recurso Drive F-PSEA-19 de la ronda, sigue visible para participantes
+ * Comprueba que el PDF del acta F-PSEA-19 está publicado y vigente.
+ *  - El acta está publicada (`publicaParticipante === true`) y tiene PDF vigente.
+ *  - Si existe el recurso Drive F-PSEA-19 de la ronda, sigue visible para participantes
  *    (ni retirado, ni `no_aplica`, ni `reemplazado`, ni despublicado, ni sin archivo).
  */
 export function esActaInicioVisibleParaParticipante(args: {
   acta: ActaInicioVisibility | null | undefined
   recursoF19?: DriveVisibilityRecurso | null
-  archivoId?: unknown
 }): boolean {
-  const { acta, recursoF19, archivoId } = args
+  const { acta, recursoF19 } = args
   if (!acta?.publicaParticipante) return false
   if (!acta.pdfArchivoId && !acta.pdfStorageId) return false
-  if (archivoId !== undefined && acta.pdfArchivoId !== archivoId) return false
   if (recursoF19) {
     if (!esRecursoVisibleParaParticipante(recursoF19)) return false
     const definitivo = recursoF19.definitivo

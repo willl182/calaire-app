@@ -449,10 +449,10 @@ async function validarYNormalizarArchivosArl(
   existentes: Array<Doc<'fichasAcompanantes'>>,
 ): Promise<AcompananteInput[]> {
   // F4: un PDF heredado de Convex Storage solo se conserva; nunca se registra uno nuevo.
-  const heredados = new Set(existentes.map((r) => r.seguridadSocialArlStorageId).filter(Boolean).map(String))
+  const heredados = new Map(existentes.filter((fila) => fila.seguridadSocialArlStorageId).map((fila) => [fila.seguridadSocialArlStorageId, fila]))
   for (const item of items) {
     const storageId = item.seguridadSocialArlStorageId
-    if (storageId && !heredados.has(String(storageId))) throw new Error(MENSAJE_STORAGE_RECHAZADO)
+    if (storageId && !heredados.has(storageId)) throw new Error(MENSAJE_STORAGE_RECHAZADO)
     if (item.seguridadSocialArlArchivoId && storageId && !existentes.some((fila) =>
       fila.documentoIdentidad.trim() === item.documentoIdentidad.trim() && fila.seguridadSocialArlStorageId === storageId
     )) {
@@ -462,7 +462,16 @@ async function validarYNormalizarArchivosArl(
   const normalizados: AcompananteInput[] = []
   for (const item of items) {
     if (!item.seguridadSocialArlArchivoId) {
-      normalizados.push(item)
+      const storageId = item.seguridadSocialArlStorageId
+      const anterior = storageId && (existentes.find((fila) =>
+        fila.seguridadSocialArlStorageId === storageId && fila.documentoIdentidad.trim() === item.documentoIdentidad.trim()
+      ) ?? heredados.get(storageId))
+      normalizados.push(anterior ? {
+        ...item,
+        seguridadSocialArlFileName: anterior.seguridadSocialArlFileName,
+        seguridadSocialArlContentType: anterior.seguridadSocialArlContentType,
+        seguridadSocialArlSize: anterior.seguridadSocialArlSize,
+      } : item)
       continue
     }
     const archivo = await ctx.db.get(item.seguridadSocialArlArchivoId)

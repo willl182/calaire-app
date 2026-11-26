@@ -5,7 +5,7 @@ import { getPlanRondaConfig, createOrUpdatePlanRondaConfig, finalizarPlanRondaCo
 import { getRevisionDatosConfig, getRevisionHomogeneidadConfig, createOrUpdateRevisionDatosConfig, finalizarRevisionDatosConfig, createOrUpdateRevisionHomogeneidadConfig, finalizarRevisionHomogeneidadConfig } from './revision'
 import { listHitosRondaConfig, createHitoRondaConfig, updateHitoRondaConfig, getHitosVisibleParticipanteConfig } from './hitos'
 import { listEvidenciaSeriesConfig, listEvidenciaVersionesConfig, getDownloadUrlConfig, getEvidenciaVersionDescargaConfig, getEvidenciaVersionContextConfig, createEvidenciaSeriesConfig, registrarEvidenciaVersionConfig, retirarEvidenciaVersionConfig, upsertJustificacionConfig, retirarJustificacionConfig, getEvidenciasPublicasConfig } from './evidencias'
-import { listDocumentosSgcConfig, listMatrizDocumentalSgcConfig, listDocumentoSgcVersionesConfig, getDocumentoSgcDownloadUrlConfig, getDocumentoSgcVersionDescargaConfig, upsertDocumentoSgcConfig, registrarDocumentoSgcVersionConfig, retirarDocumentoSgcVersionConfig } from './documentos'
+import { listDocumentosSgcConfig, listMatrizDocumentalSgcConfig, listDocumentoSgcVersionesConfig, getDocumentoSgcVersionDescargaConfig, upsertDocumentoSgcConfig, registrarDocumentoSgcVersionConfig, retirarDocumentoSgcVersionConfig } from './documentos'
 import { listAuditLogConfig } from './audit'
 import { listSnapshotsConfig } from './snapshots'
 import { listComunicacionesConfig, createComunicacionConfig, updateComunicacionConfig, deleteComunicacionConfig } from './comunicaciones'
@@ -35,7 +35,6 @@ export const listNormativaSgc = query(listNormativaSgcConfig)
 export const listMapaSgc = query(listMapaSgcConfig)
 export const listExpedientesSgc = query(listExpedientesSgcConfig)
 export const listDocumentoSgcVersiones = query(listDocumentoSgcVersionesConfig)
-export const getDocumentoSgcDownloadUrl = query(getDocumentoSgcDownloadUrlConfig)
 export const getDocumentoSgcVersionDescarga = query(getDocumentoSgcVersionDescargaConfig)
 export const listAuditLog = query(listAuditLogConfig)
 export const listSnapshots = query(listSnapshotsConfig)

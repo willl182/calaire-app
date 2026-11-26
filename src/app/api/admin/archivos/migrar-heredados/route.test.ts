@@ -123,8 +123,11 @@ describe('POST /api/admin/archivos/migrar-heredados', () => {
     expect(m.depurar).not.toHaveBeenCalled()
   })
 
-  test('Hito 4 (#12): src/proxy.ts excluye /api/admin/archivos/:path* para evitar redirect HTML a /login', () => {
-    const proxy = readFileSync(join(process.cwd(), 'src', 'proxy.ts'), 'utf8')
-    expect(proxy).toContain("'/api/admin/archivos/:path*'")
-  })
+  test.each(['/api/admin/archivos/:path*', '/api/sgc/:path*', '/api/fichas/:path*'])(
+    'el proxy deja que el handler de %s responda 401 JSON',
+    (ruta) => {
+      const proxy = readFileSync(join(process.cwd(), 'src', 'proxy.ts'), 'utf8')
+      expect(proxy.match(/unauthenticatedPaths:\s*\[([\s\S]*?)\]/)?.[1]).toContain(`'${ruta}'`)
+    },
+  )
 })

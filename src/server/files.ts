@@ -353,7 +353,6 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
 }
 
 const FIRMAS_ARCHIVO: Record<string, readonly number[]> = {
-  'application/pdf': [0x25, 0x50, 0x44, 0x46, 0x2d],
   'image/png': [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
   'image/jpeg': [0xff, 0xd8, 0xff],
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': [0x50, 0x4b],
@@ -362,7 +361,10 @@ const FIRMAS_ARCHIVO: Record<string, readonly number[]> = {
 
 export function validarFirma(mimeType: string, bytes: Uint8Array) {
   const firma = Object.hasOwn(FIRMAS_ARCHIVO, mimeType) ? FIRMAS_ARCHIVO[mimeType] : undefined
-  if (firma && !firma.every((byte, indice) => bytes[indice] === byte)) {
+  const coincide = mimeType === 'application/pdf'
+    ? Buffer.from(bytes.subarray(0, 1024)).includes('%PDF-')
+    : !firma || firma.every((byte, indice) => bytes[indice] === byte)
+  if (!coincide) {
     throw new ArchivoError(415, 'El contenido del archivo no coincide con el tipo declarado.')
   }
 }
@@ -633,11 +635,11 @@ export async function leerArchivo(id: string): Promise<Uint8Array> {
 export async function leerContenidoDeUrl(url: string): Promise<Uint8Array> {
   const propio = url.match(/^\/api\/archivos\/([^/?#]+)/)
   if (propio) return leerArchivo(decodeURIComponent(propio[1]))
-  const respuesta = await fetchCabeceras(url).catch((error) => {
+  try {
+    return await leerBinarioHeredado(url)
+  } catch (error) {
     throw errorAlmacen(error, 'No fue posible leer el archivo. Intente de nuevo.')
-  })
-  if (!respuesta.ok) throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
-  return new Uint8Array(await respuesta.arrayBuffer())
+  }
 }
 
 /**
@@ -715,6 +717,15 @@ export async function subirBytesADrive(args: { nombre: string; mimeType: string;
 
 /** Tope de bytes acumulados en memoria por petición de fase 2 (200 MiB). */
 export const MAX_BYTES_LOTE_MIGRACION = 200 * 1024 * 1024
+const PLAZO_BINARIO_MIGRACION_MS = 120_000
+
+async function leerBinarioHeredado(url: string) {
+  // La copia y la reverificación leen hasta 200 MiB completos, incluidas las cabeceras.
+  const respuesta = await fetch(url, { signal: AbortSignal.timeout(PLAZO_BINARIO_MIGRACION_MS) })
+  if (!respuesta.ok) throw new ArchivoError(502, `Convex Storage respondió ${respuesta.status}.`)
+  return new Uint8Array(await respuesta.arrayBuffer())
+}
+
 
 type BucketEntidad = { pendientes: number; bytes: number; sinBinario: number }
 
@@ -892,7 +903,7 @@ async function recolectarLoteFase2(args: {
 }
 
 /**
- * F3 / Hito 4, fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
+ * Fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
  * (`proveedor: 'convex'`) y cambia su proveedor. `dryRun = true` por defecto: solo inventaría.
  * Conserva el `storageId` (el borrado es explícito en fase 3). Solo administración.
  * Reclama cada copia antes de subir, verifica MD5/SHA-256 contra Drive (con fallback `files.get`,
@@ -998,9 +1009,7 @@ export async function copiarHeredadosADrive(
     let intentoConfirmar = false
     try {
       if (!archivo.storageUrl) throw new Error('Sin URL de Convex Storage.')
-      const respuesta = await fetch(archivo.storageUrl)
-      if (!respuesta.ok) throw new Error(`Convex Storage respondió ${respuesta.status}.`)
-      const bytes = new Uint8Array(await respuesta.arrayBuffer())
+      const bytes = await leerBinarioHeredado(archivo.storageUrl)
       if (bytes.byteLength !== archivo.tamano) throw new Error('El tamaño descargado no coincide.')
       bytesProcesados += bytes.byteLength
 
@@ -1184,7 +1193,7 @@ function verificarResumenesDrive(
 }
 
 /**
- * Hito 4, fase 3 (B1, B3, M3, M4, M5): borrado verificado en dos pasos de binarios originales
+ * Fase 3 de la migración: borrado verificado en dos pasos de binarios originales
  * en `_storage`.
  * 1) Consulta candidatos elegibles en Convex (`candidatosDepuracionStorage`).
  * 2) Verifica CADA candidato en Google Drive (`files.get`: no en papelera, tamaño, resumen y
@@ -1251,12 +1260,7 @@ export async function depurarStorageHeredado(
           rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'error_drive', detalle: 'Sin URL de Convex Storage.' })
           continue
         }
-        const resp = await fetch(cand.storageUrl)
-        if (!resp.ok) {
-          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'error_drive', detalle: `Convex Storage respondió ${resp.status}.` })
-          continue
-        }
-        const bytes = new Uint8Array(await resp.arrayBuffer())
+        const bytes = await leerBinarioHeredado(cand.storageUrl)
         if (bytes.byteLength !== cand.tamano) {
           rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'tamano_distinto' })
           continue
@@ -1288,7 +1292,12 @@ export async function depurarStorageHeredado(
         }
       } catch (error) {
         console.error('[archivos] falló la reverificación de la copia', error)
-        rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'error_drive' })
+        rechazadosDrive.push({
+          archivoId: cand.archivoId,
+          driveFileId: cand.driveFileId,
+          motivo: 'error_drive',
+          ...(error instanceof ArchivoError ? { detalle: error.message } : {}),
+        })
       }
     }
 

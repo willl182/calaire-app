@@ -500,9 +500,8 @@ export default defineSchema({
           webUrl: v.string(),
           tipo: v.optional(v.union(v.string(), v.null())),
         }),
-        // Archivo cargado directamente en la app (Convex storage); el participante lo
-        // descarga con una URL firmada, sin necesitar permisos ni cuenta de Drive.
-        // F2: archivo cargado en la app y guardado en Drive (objeto `archivos`).
+        // Definitivo guardado en Drive o heredado en Convex Storage. La app sirve
+        // ambas referencias por sus rutas de descarga autenticadas.
         v.object({
           archivoId: v.id('archivos'),
           fileName: v.optional(v.union(v.string(), v.null())),

@@ -14,6 +14,11 @@ type GoogleDriveFile = {
   createdTime?: string
   webViewLink?: string
   mimeType?: string
+  size?: string
+  trashed?: boolean
+  md5Checksum?: string
+  sha256Checksum?: string
+  appProperties?: Record<string, string>
 }
 
 type GoogleDriveConfig = {
@@ -226,9 +231,11 @@ function cuerpoOpcional(error: unknown) {
   return null
 }
 
-async function driveRequest(path: string, init: RequestInit, params?: Record<string, string | boolean | null | undefined>) {
+type DriveParams = Record<string, string | boolean | null | undefined>
+
+async function fetchDrive(path: string, init: RequestInit, params?: DriveParams) {
   const accessToken = await getAccessToken()
-  const response = await fetch(driveUrl(path, params), {
+  return fetch(driveUrl(path, params), {
     ...init,
     signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
     headers: {
@@ -237,6 +244,10 @@ async function driveRequest(path: string, init: RequestInit, params?: Record<str
       ...init.headers,
     },
   })
+}
+
+async function driveRequest(path: string, init: RequestInit, params?: DriveParams) {
+  const response = await fetchDrive(path, init, params)
   const body = (await response.json().catch(cuerpoOpcional)) as GoogleDriveFile & { error?: { message?: string } }
   if (!response.ok) throw new GoogleDriveHttpError(response.status, body?.error?.message ?? 'Google Drive rechazó la operación.')
   if (!body) throw new GoogleDriveHttpError(502, 'Google Drive devolvió una respuesta inválida.')
@@ -451,11 +462,7 @@ export async function fetchGoogleDriveFileMedia(fileId: string, options: { range
 
 /** `appProperties` del archivo (p. ej. `calaireArchivoId`, que liga el binario con su registro). */
 export async function getGoogleDriveFileAppProperties(fileId: string): Promise<Record<string, string>> {
-  const accessToken = await getAccessToken()
-  const url = new URL(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`)
-  url.searchParams.set('fields', 'appProperties')
-  url.searchParams.set('supportsAllDrives', 'true')
-  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS), headers: { Authorization: `Bearer ${accessToken}` } })
+  const response = await fetchDrive(`/files/${encodeURIComponent(fileId)}`, { method: 'GET' }, { fields: 'appProperties' })
   const body = (await response.json().catch(cuerpoOpcional)) as { appProperties?: Record<string, string> } | null
   if (!response.ok) throw new Error(driveErrorMessage(body, 'Google Drive no devolvió los metadatos del archivo.'))
   return body?.appProperties ?? {}
@@ -498,21 +505,13 @@ export type GoogleDriveFileMetadata = {
  * `GoogleDriveHttpError` ante otros códigos de error (falla cerrado).
  */
 export async function getGoogleDriveFileMetadata(fileId: string): Promise<GoogleDriveFileMetadata | null> {
-  const accessToken = await getAccessToken()
-  const url = new URL(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`)
-  url.searchParams.set('fields', 'id,trashed,size,md5Checksum,sha256Checksum,appProperties')
-  url.searchParams.set('supportsAllDrives', 'true')
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } })
+  const response = await fetchDrive(
+    `/files/${encodeURIComponent(fileId)}`,
+    { method: 'GET' },
+    { fields: 'id,trashed,size,md5Checksum,sha256Checksum,appProperties' },
+  )
   if (response.status === 404) return null
-  const body = (await response.json().catch(() => null)) as {
-    id?: string
-    trashed?: boolean
-    size?: string
-    md5Checksum?: string
-    sha256Checksum?: string
-    appProperties?: Record<string, string>
-    error?: { message?: string }
-  } | null
+  const body = (await response.json().catch(cuerpoOpcional)) as GoogleDriveFile | null
   if (!response.ok || !body?.id) {
     throw new GoogleDriveHttpError(response.status, driveErrorMessage(body, 'Google Drive no devolvió los metadatos del archivo.'))
   }

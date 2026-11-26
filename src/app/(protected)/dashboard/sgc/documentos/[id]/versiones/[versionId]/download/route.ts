@@ -10,15 +10,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const auth = await requireAuth()
   if (!auth.user) redirect('/login')
   if (!canViewSgcMaestro(auth)) redirect('/denied?reason=role')
+  const { id, versionId } = await params
   try {
-    const { id, versionId } = await params
     const referencia = await consultarDescarga((token, servidor) => fetchQuery(api.sgc.index.getDocumentoSgcVersionDescarga, {
       servidor,
       documentoId: id as Id<'documentosSgc'>,
       versionId: versionId as Id<'documentoSgcVersiones'>,
     }, { token }))
-    return await responderDescarga(referencia, request)
+    if (referencia) return await responderDescarga(referencia, request)
   } catch (error) {
     return respuestaError(error)
   }
+  redirect(`/dashboard/sgc/documentos/${encodeURIComponent(id)}?error=${encodeURIComponent('La versión no tiene archivo oficial disponible.')}`)
 }

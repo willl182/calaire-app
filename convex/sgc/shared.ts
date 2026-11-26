@@ -1,9 +1,10 @@
 import { v, type ObjectType, type PropertyValidators } from 'convex/values'
 import { type MutationCtx, type QueryCtx } from '../_generated/server'
-import type { Id } from '../_generated/dataModel'
+import type { Doc, Id } from '../_generated/dataModel'
 import { getSgcFormato, getSgcRondaDocumento, SGC_RONDA_ETAPAS, type SgcFormatoCodigo } from '../_lib/sgc/catalog'
 import { enriquecerRecursoConCatalogo } from '../_lib/sgc/expediente'
 import { evaluateDriveCierreCalidad, normalizeCodigoDocumento } from '../../src/server/sgc/cierre'
+import { esActaInicioVisibleParaParticipante, esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
 import { TIPOS_DOCUMENTO_SGC } from '../../src/lib/archivos'
 
 export { evaluateDriveCierreCalidad, normalizeCodigoDocumento }
@@ -166,6 +167,30 @@ export function canReadDocumentoSgc(
 ) {
   if (access.canReadInternal) return true
   return documento.visibilidad === 'publica'
+}
+
+const CODIGOS_PARTICIPANTE_DRIVE = new Set(['I-PSEA-02', 'F-PSEA-01', 'F-PSEA-02', 'F-PSEA-19'])
+
+export function rondaVisibleParaRecursosParticipante(ronda: Doc<'rondas'> | null): ronda is Doc<'rondas'> {
+  return ronda !== null && ['activa', 'documentacion_pendiente', 'cerrada'].includes(ronda.estado)
+}
+
+export async function definitivoSgcVisibleParaParticipante(
+  ctx: SgcAuthCtx,
+  ronda: Doc<'rondas'> | null,
+  recurso: Doc<'sgcDriveRecursos'> | null,
+  actaConocida?: Doc<'sgcActasInicio'>,
+) {
+  if (!rondaVisibleParaRecursosParticipante(ronda)) return false
+  const codigo = recurso?.codigo ?? (actaConocida && 'F-PSEA-19')
+  if (!codigo || !CODIGOS_PARTICIPANTE_DRIVE.has(codigo)) return false
+  if (codigo === 'F-PSEA-19') {
+    const acta = actaConocida ?? await ctx.db.query('sgcActasInicio')
+      .withIndex('by_rondaId', (q) => q.eq('rondaId', ronda._id))
+      .first()
+    if (acta) return esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso })
+  }
+  return recurso ? esRecursoVisibleParaParticipante(recurso) : false
 }
 
 export async function requireParticipanteOAdmin(ctx: SgcAuthCtx, rondaId: Id<'rondas'>) {

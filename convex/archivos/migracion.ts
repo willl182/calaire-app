@@ -2,7 +2,7 @@ import type { Doc, Id, TableNames } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { inferirMimeType } from '../../src/lib/archivos'
 
-// F3 (DIAG 4.6) / Hito 4: migración de archivos heredados de Convex Storage al objeto `archivos`.
+// Migración de archivos heredados de Convex Storage al objeto `archivos`.
 //
 // Fase 1 (esta, solo Convex): por cada `...StorageId` sin `...ArchivoId` crea un registro
 // `archivos` con `proveedor: 'convex'` (mismo binario, mismos permisos de dominio) y lo
@@ -21,7 +21,7 @@ import { inferirMimeType } from '../../src/lib/archivos'
 // Casos fuera de alcance (M3, reportados con contadores propios en modo en seco):
 // - Archivos mayores a 200 MiB (`MAX_BYTES_MIGRACION_DRIVE`): nunca se migran en fase 2 por
 //   el tope de memoria de Next; quedan contados en `superaLimiteTamano`.
-// - Archivos copiados a Drive antes del Hito 4 sin `md5`/`sha256` o sin `copiadoADriveAt`:
+// - Archivos copiados a Drive sin `md5`/`sha256` o sin `copiadoADriveAt`:
 //   la fase 3 los omite en `sinVerificacion` (`sinVerificacionPreHito4`) y pueden regularizarse
 //   mediante el paso explícito de reverificación (`reverificarSinResumen: true`) que contrasta
 //   el binario de `_storage` contra Drive y guarda los resúmenes antes de habilitar el borrado.
@@ -467,23 +467,6 @@ export async function resumenMigracionTodasLasTablas(
 /** Máximo de filas con el mismo `storageId` inspeccionadas por índice antes de fallar cerrado. */
 export const LIMITE_REFS_POR_INDICE = 50
 
-function verificarFilasDominio<T>(
-  tabla: string,
-  filas: readonly T[],
-  obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
-  referencias: Map<Id<'archivos'>, string>,
-): string | null {
-  if (filas.length > LIMITE_REFS_POR_INDICE) {
-    return `busqueda_incompleta:${tabla}`
-  }
-  for (const fila of filas) {
-    const archivoId = obtenerArchivoId(fila)
-    if (!archivoId) return `dominio_sin_archivo_verificado:${tabla}`
-    referencias.set(archivoId, `dominio_sin_archivo_verificado:${tabla}`)
-  }
-  return null
-}
-
 export function esCopiaDriveConResumen(archivo: Doc<'archivos'> | null): archivo is Doc<'archivos'> & { driveFileId: string } {
   return Boolean(archivo?.estado === 'activo' && archivo.proveedor === 'drive' && archivo.driveFileId && (archivo.md5 || archivo.sha256))
 }
@@ -494,11 +477,31 @@ export async function verificarReferenciasStorage(
   storageId: Id<'_storage'>,
   maximoArchivos: number,
   comprobados?: ReadonlySet<Id<'archivos'>>,
-): Promise<{ motivo: string } | { archivos: Array<Doc<'archivos'> & { driveFileId: string }> }> {
+): Promise<{ motivo: string } | {
+  archivos: Array<Doc<'archivos'> & { driveFileId: string }>
+  referenciasDominio: Array<{ id: Id<TableNames>; campo: string }>
+  inactivos: Array<Doc<'archivos'>>
+}> {
   const limite = LIMITE_REFS_POR_INDICE + 1
   const referencias = new Map<Id<'archivos'>, string>()
-  const verificar = <T>(tabla: string, filas: readonly T[], obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined) =>
-    verificarFilasDominio(tabla, filas, obtenerArchivoId, referencias)
+  const referenciasDominio: Array<{ id: Id<TableNames>; campo: string }> = []
+  const verificar = <T extends { _id: Id<TableNames> }>(
+    tabla: string,
+    filas: readonly T[],
+    obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
+    campo = 'storageId',
+  ) => {
+    const clave = campo === 'storageId' ? tabla : `${tabla}.${campo}`
+    if (filas.length > LIMITE_REFS_POR_INDICE) return `busqueda_incompleta:${clave}`
+    const motivo = `dominio_sin_archivo_verificado:${clave}`
+    for (const fila of filas) {
+      const archivoId = obtenerArchivoId(fila)
+      if (!archivoId) return motivo
+      referencias.set(archivoId, motivo)
+      referenciasDominio.push({ id: fila._id, campo })
+    }
+    return null
+  }
 
   const chequeos: Array<() => Promise<string | null>> = [
     async () =>
@@ -527,63 +530,71 @@ export async function verificarReferenciasStorage(
       ),
     async () =>
       verificar(
-        'sgcActasInicio.docxStorageId',
+        'sgcActasInicio',
         await ctx.db.query('sgcActasInicio').withIndex('by_docxStorageId', (q) => q.eq('docxStorageId', storageId)).take(limite),
         (r) => r.docxArchivoId,
+        'docxStorageId',
       ),
     async () =>
       verificar(
-        'sgcActasInicio.pdfStorageId',
+        'sgcActasInicio',
         await ctx.db.query('sgcActasInicio').withIndex('by_pdfStorageId', (q) => q.eq('pdfStorageId', storageId)).take(limite),
         (r) => r.pdfArchivoId,
+        'pdfStorageId',
       ),
     async () =>
       verificar(
-        'sgcInstrumentosRonda.pdfStorageId',
+        'sgcInstrumentosRonda',
         await ctx.db.query('sgcInstrumentosRonda').withIndex('by_pdfStorageId', (q) => q.eq('pdfStorageId', storageId)).take(limite),
         (r) => r.pdfArchivoId,
+        'pdfStorageId',
       ),
     async () =>
       verificar(
-        'sgcInstrumentosRonda.xlsxStorageId',
+        'sgcInstrumentosRonda',
         await ctx.db.query('sgcInstrumentosRonda').withIndex('by_xlsxStorageId', (q) => q.eq('xlsxStorageId', storageId)).take(limite),
         (r) => r.xlsxArchivoId,
+        'xlsxStorageId',
       ),
     async () =>
       verificar(
-        'sgcInstrumentosRondaItems.fotoGeneralStorageId',
+        'sgcInstrumentosRondaItems',
         await ctx.db
           .query('sgcInstrumentosRondaItems')
           .withIndex('by_fotoGeneralStorageId', (q) => q.eq('fotoGeneralStorageId', storageId))
           .take(limite),
         (r) => r.fotoGeneralArchivoId,
+        'fotoGeneralStorageId',
       ),
     async () =>
       verificar(
-        'sgcInstrumentosRondaItems.fotoPlacaStorageId',
+        'sgcInstrumentosRondaItems',
         await ctx.db
           .query('sgcInstrumentosRondaItems')
           .withIndex('by_fotoPlacaStorageId', (q) => q.eq('fotoPlacaStorageId', storageId))
           .take(limite),
         (r) => r.fotoPlacaArchivoId,
+        'fotoPlacaStorageId',
       ),
     async () =>
       verificar(
-        'ptEvaluaciones.informeStorageId',
+        'ptEvaluaciones',
         await ctx.db
           .query('ptEvaluaciones')
           .withIndex('by_informeStorageId', (q) => q.eq('informeStorageId', storageId))
           .take(limite),
         (r) => r.informeArchivoId,
+        'informeStorageId',
       ),
     async () =>
       verificar(
-        'ptEvaluaciones.csvStorageId',
+        'ptEvaluaciones',
         await ctx.db
           .query('ptEvaluaciones')
           .withIndex('by_csvStorageId', (q) => q.eq('csvStorageId', storageId))
           .take(limite),
         (r) => r.csvArchivoId,
+        'csvStorageId',
       ),
     async () =>
       verificar(
@@ -614,6 +625,7 @@ export async function verificarReferenciasStorage(
           .withIndex('by_seguridadSocialArlStorageId', (q) => q.eq('seguridadSocialArlStorageId', storageId))
           .take(limite),
         (r) => r.seguridadSocialArlArchivoId,
+        'seguridadSocialArlStorageId',
       ),
     async () =>
       verificar(
@@ -622,10 +634,7 @@ export async function verificarReferenciasStorage(
           .query('sgcDriveRecursos')
           .withIndex('by_definitivo_storageId', (q) => q.eq('definitivo.storageId', storageId))
           .take(limite),
-        (r) => {
-          const def = r.definitivo as { archivoId?: Id<'archivos'> } | null | undefined
-          return def?.archivoId
-        },
+        () => null,
       ),
   ]
 
@@ -660,50 +669,6 @@ export async function verificarReferenciasStorage(
     if (!esCopiaDriveConResumen(archivo)) return { motivo }
     archivos.push(archivo)
   }
-  return { archivos }
-}
-
-/**
- * Tras borrar el binario original en `_storage`, limpia el `...StorageId` heredado
- * en el registro propietario SOLO si su campo hermano `...ArchivoId` ya apunta al
- * `archivo` activo en Drive (evita punteros colgantes manteniendo la lectura intacta).
- */
-export async function limpiarStorageIdDeEntidad(ctx: MutationCtx, archivo: Doc<'archivos'>) {
-  if (!archivo.storageId || !archivo.entidadTipo || !archivo.entidadId) return
-  if (archivo.entidadTipo === 'fichasRegistro') {
-    try {
-      const acompanantes = await ctx.db
-        .query('fichasAcompanantes')
-        .withIndex('by_ficha', (q) => q.eq('fichaId', archivo.entidadId as Id<'fichasRegistro'>))
-        .take(200)
-      for (const a of acompanantes) {
-        if (a.seguridadSocialArlArchivoId === archivo._id && a.seguridadSocialArlStorageId === archivo.storageId) {
-          await ctx.db.patch(a._id, { seguridadSocialArlStorageId: null })
-        }
-      }
-    } catch {
-      // id de entidad no válido para esta tabla
-    }
-    return
-  }
-
-  if (!(archivo.entidadTipo in MIGRACION_ARCHIVOS)) return
-  const tabla = archivo.entidadTipo as keyof typeof MIGRACION_ARCHIVOS
-  const descriptor: Descriptor = MIGRACION_ARCHIVOS[tabla]
-  try {
-    const doc = await ctx.db.get(archivo.entidadId as Id<typeof tabla>)
-    if (!doc) return
-    const fila = doc as unknown as Fila
-    const patch: Record<string, null> = {}
-    for (const campo of descriptor.campos) {
-      if (fila[campo.archivo] === archivo._id && fila[campo.storage] === archivo.storageId) {
-        patch[campo.storage] = null
-      }
-    }
-    if (Object.keys(patch).length > 0) {
-      await ctx.db.patch(doc._id, patch as never)
-    }
-  } catch {
-    // id de entidad no válido
-  }
+  const inactivos = compartidos.filter((a) => a.estado === 'retirado' || a.estado === 'fallido')
+  return { archivos, referenciasDominio, inactivos }
 }

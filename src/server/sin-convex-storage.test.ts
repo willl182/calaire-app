@@ -52,8 +52,8 @@ test('los lectores de URLs firmadas de Convex verifican primero el secreto de se
   const sinSecreto: string[] = []
   for (const ruta of archivosConvex(join(raiz, 'convex'))) {
     const relativa = relative(raiz, ruta)
-    // Helper que solo devuelve al consumidor de Convex. Certificados se revisa en su hito.
-    if (relativa === 'convex/archivos/vinculo.ts' || relativa === 'convex/pt/certificates.ts') continue
+    // Helper interno que resuelve referencias para los handlers protegidos.
+    if (relativa === 'convex/archivos/vinculo.ts') continue
     const fuente = ts.createSourceFile(ruta, readFileSync(ruta, 'utf8'), ts.ScriptTarget.Latest, true)
 
     function revisar(nodo: import('typescript').Node, protegido = false) {

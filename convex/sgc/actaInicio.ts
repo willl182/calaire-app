@@ -3,8 +3,8 @@ import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchi
 import { v, type Infer } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { esActaInicioVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
 import {
+  definitivoSgcVisibleParaParticipante,
   requireParticipanteOAdmin,
   requireSgcAdmin,
   requireSgcManage,
@@ -280,8 +280,8 @@ async function referenciaActaDescargable(ctx: QueryCtx, rondaId: Id<'rondas'>, t
   if (!acta) return null
   if (tipo === 'pdf_firmado') {
     await requireParticipanteOAdmin(ctx, rondaId)
-    const recursoF19 = await getRecurso(ctx, rondaId)
-    if (!esActaInicioVisibleParaParticipante({ acta, recursoF19 })) return null
+    const [ronda, recursoF19] = await Promise.all([ctx.db.get(rondaId), getRecurso(ctx, rondaId)])
+    if (!(await definitivoSgcVisibleParaParticipante(ctx, ronda, recursoF19, acta))) return null
   } else {
     await requireSgcManage(ctx)
   }

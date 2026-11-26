@@ -4,6 +4,7 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import { requireAdminIdentity, requireParticipantForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
+import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { urlDeRef } from '../archivos/vinculo'
 
 /** Caducidad de una generación en curso antes de permitir un nuevo intento (trabajos muertos). */
@@ -474,13 +475,19 @@ export const getMine = query({
   handler: async (ctx, { rondaId }) => {
     const { participante } = await requireParticipantForRonda(ctx, rondaId)
     const row = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', rondaId).eq('rondaParticipanteId', participante._id)).unique()
-    return row ? { id: row._id, estado: row.estado, url: row.estado === 'generado' ? await urlDeRef(ctx, row) : null } : null
+    if (!row) return null
+    const ronda = row.estado === 'generado' && (row.archivoId || row.storageId) ? await ctx.db.get(rondaId) : null
+    const url = ronda
+      ? `/ronda/${encodeURIComponent(ronda.codigo)}/resultados/certificado`
+      : null
+    return { id: row._id, estado: row.estado, url }
   },
 })
 
 export const getMineDownload = mutation({
-  args: { rondaId: v.id('rondas') },
-  handler: async (ctx, { rondaId }) => {
+  args: { ...servidorArg, rondaId: v.id('rondas') },
+  handler: async (ctx, { servidor, rondaId }) => {
+    await exigirServidor(servidor)
     const { participante, identity } = await requireParticipantForRonda(ctx, rondaId)
     const row = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', rondaId).eq('rondaParticipanteId', participante._id)).unique()
     if (!row || row.estado !== 'generado' || (!row.storageId && !row.archivoId)) return null

@@ -5,12 +5,20 @@ import { SGC_FORMATOS_FASE_1, SGC_RONDA_ETAPAS } from '../_lib/sgc/catalog'
 import { enriquecerRecursoConCatalogo } from '../_lib/sgc/expediente'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { identityRoles, isManagerRole, normalizeCodigoDocumento, requireParticipanteOAdmin, requireSgcManage, requireSgcViewer, writeAudit } from './shared'
-import { esActaInicioVisibleParaParticipante, esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
+import {
+  definitivoSgcVisibleParaParticipante,
+  identityRoles,
+  isManagerRole,
+  normalizeCodigoDocumento,
+  requireParticipanteOAdmin,
+  requireSgcManage,
+  requireSgcViewer,
+  rondaVisibleParaRecursosParticipante,
+  writeAudit,
+} from './shared'
 import { exigirMetadatos, MENSAJE_STORAGE_RECHAZADO, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
 
 const DRIVE_ROOT_CODIGO = 'DRIVE_ROOT'
-const CODIGOS_PARTICIPANTE_DRIVE = new Set(['I-PSEA-02', 'F-PSEA-01', 'F-PSEA-02', 'F-PSEA-19'])
 
 const driveTipoValidator = v.union(
   v.literal('carpeta'),
@@ -215,27 +223,6 @@ function resolveDefinitivoParticipante(
   if ('archivoId' in definitivo) return { webUrl: urlArchivoApp(definitivo.archivoId), tipo: definitivo.tipo ?? null }
   if ('storageId' in definitivo) return { webUrl: urlDefinitivoDriveRecurso(recursoId), tipo: definitivo.tipo ?? null }
   return null
-}
-
-/** H3 (punto 3): unifica la comprobación de visibilidad para F-PSEA-19 entre listado, proxy y `/api/archivos`. */
-async function recursoF19VisibleConActa(
-  ctx: QueryCtx,
-  recurso: {
-    rondaId: Id<'rondas'>
-    codigo: string
-    tipo: string
-    estado: string
-    publicaParticipante?: boolean | null
-    definitivo?: DefinitivoDoc
-  }
-) {
-  if (!esRecursoVisibleParaParticipante(recurso)) return false
-  if (recurso.codigo !== 'F-PSEA-19') return true
-  const acta = await ctx.db
-    .query('sgcActasInicio')
-    .withIndex('by_rondaId', (q) => q.eq('rondaId', recurso.rondaId))
-    .first()
-  return !acta || esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso })
 }
 
 const listDriveRecursosArgs = { rondaId: v.id('rondas') }
@@ -930,18 +917,16 @@ export const listDriveRecursosParticipanteConfig = {
     await requireParticipanteOAdmin(ctx, rondaId)
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('Ronda no encontrada.')
-    if (!['activa', 'documentacion_pendiente', 'cerrada'].includes(ronda.estado)) return []
+    if (!rondaVisibleParaRecursosParticipante(ronda)) return []
     const recursos = await ctx.db
       .query('sgcDriveRecursos')
       .withIndex('by_rondaId_and_publicaParticipante', (q) => q.eq('rondaId', rondaId).eq('publicaParticipante', true))
       .collect()
     // Solo se exponen recursos con archivo subido por el admin (Drive o heredado proxied).
-    const candidatos = recursos
-      .filter((recurso) => CODIGOS_PARTICIPANTE_DRIVE.has(recurso.codigo))
-      .sort((a, b) => a.codigo.localeCompare(b.codigo))
+    recursos.sort((a, b) => a.codigo.localeCompare(b.codigo))
     const resueltos = await Promise.all(
-      candidatos.map(async (recurso) => {
-        if (!(await recursoF19VisibleConActa(ctx, recurso))) return null
+      recursos.map(async (recurso) => {
+        if (!(await definitivoSgcVisibleParaParticipante(ctx, ronda, recurso))) return null
         const definitivo = resolveDefinitivoParticipante(recurso._id, recurso.definitivo)
         return definitivo ? toParticipanteDto({ ...recurso, definitivo }) : null
       })
@@ -977,9 +962,7 @@ export const getDriveRecursoDefinitivoDescargaConfig = {
     if (!isManagerRole(roles)) {
       await requireParticipanteOAdmin(ctx, recurso.rondaId)
       const ronda = await ctx.db.get(recurso.rondaId)
-      if (!ronda || !['activa', 'documentacion_pendiente', 'cerrada'].includes(ronda.estado)) return null
-      if (!CODIGOS_PARTICIPANTE_DRIVE.has(recurso.codigo)) return null
-      if (!(await recursoF19VisibleConActa(ctx, recurso))) return null
+      if (!(await definitivoSgcVisibleParaParticipante(ctx, ronda, recurso))) return null
     }
     const def = recurso.definitivo
     if ('archivoId' in def) {

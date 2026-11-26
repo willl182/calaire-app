@@ -238,7 +238,7 @@ Todas estas rutas requieren `calaire.agent.admin`.
 | GET | `/agent/v1/rondas/:id/sgc/audit-log` | - |
 | GET | `/agent/v1/rondas/:id/sgc/snapshots` | query `tipoRegistro` |
 | GET | `/agent/v1/sgc/evidencias/:serieId/versiones` | - |
-| GET | `/agent/v1/sgc/evidencias/:id/download-url` | - (para evidencias en Drive devuelve la ruta `/agent/v1/sgc/evidencias/:id/archivo`) |
+| GET | `/agent/v1/sgc/evidencias/:id/download-url` | Devuelve la ruta relativa `/agent/v1/sgc/evidencias/:id/archivo` como cadena JSON para archivos en Drive y heredados, o `null` si falta la referencia |
 | GET | `/agent/v1/sgc/evidencias/:id/archivo` | - (descarga binaria; reenvía `Range`) |
 | POST | `/agent/v1/rondas/:id/sgc/plan` | `bloques`, `camposEstructurados`, `motivoRevision` |
 | POST | `/agent/v1/rondas/:id/sgc/plan/finalizar` | - |
@@ -247,8 +247,8 @@ Todas estas rutas requieren `calaire.agent.admin`.
 | POST | `/agent/v1/rondas/:id/sgc/hitos` | `codigo`, `nombre`, `fase`, `fechaObjetivo`, `fechaReal`, `estado`, `responsable`, `visibleParticipante`, `bloqueaCierre`, `formatoRelacionado`, `notas` |
 | PATCH | `/agent/v1/rondas/:id/sgc/hitos/:hitoId` | mismos campos de hito |
 | POST | `/agent/v1/rondas/:id/sgc/evidencias` | `formato`, `seccion`, `nombre`, `requerida`, `publicaParticipante` |
-| POST | `/agent/v1/sgc/evidencias/:serieId/archivo` | cuerpo binario (máx. 4 MB), `Content-Type`, `X-Nombre-Archivo` (con `encodeURIComponent`). Sube a Google Drive y registra la versión vigente; responde `201` con `evidenciaVersionId` y `hash` SHA-256 |
-| POST | `/agent/v1/rondas/:id/sgc/evidencias/version` | **Obsoleta (F4):** responde `400`; ya no se registran archivos en Convex Storage |
+| POST | `/agent/v1/sgc/evidencias/:serieId/archivo` | cuerpo binario (máx. 4 MiB), `Content-Type`, `X-Nombre-Archivo` (con `encodeURIComponent`). Sube a Google Drive y registra la versión vigente; responde `201` con `evidenciaVersionId`, `archivoId`, `nombre`, `mimeType`, `tamano` en bytes y `hash` SHA-256 |
+| POST | `/agent/v1/rondas/:id/sgc/evidencias/version` | **Obsoleta.** Responde `400`. Use la subida binaria |
 | POST | `/agent/v1/rondas/:id/sgc/evidencias/retirar` | `evidenciaVersionId`, `motivo` |
 | POST | `/agent/v1/rondas/:id/sgc/justificaciones` | `formato`, `alcance`, `razon` |
 | POST | `/agent/v1/rondas/:id/sgc/justificaciones/retirar` | `justificacionId`, `motivo` |
@@ -264,7 +264,9 @@ Todas estas rutas requieren `calaire.agent.admin`.
 
 Todas las rutas SGC requieren `calaire.agent.admin`.
 
-### Evidencias en Google Drive (F4)
+### Subida y descarga de evidencias
+
+Use el ID de la serie para subir y el ID de la versión para descargar. Las rutas de descarga sirven archivos en Drive y archivos heredados de Convex Storage con la misma API key. El cliente puede pedir un rango con `Range`. La respuesta de `download-url` se resuelve contra el origen de la app.
 
 ```bash
 curl -sS -X POST "$APP_URL/agent/v1/sgc/evidencias/$SERIE_ID/archivo" \

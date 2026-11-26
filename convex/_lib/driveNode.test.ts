@@ -78,6 +78,27 @@ describe('driveNode (Convex)', () => {
     expect(creaciones).toEqual([])
   })
 
+  test('usa la carpeta recién creada si Drive responde con un listado vacío antes y después', async () => {
+    const fetch = vi.fn(async (_url: string | URL, init?: RequestInit) =>
+      init?.method === 'POST' ? Response.json({ id: 'nueva' }) : Response.json({ files: [] }),
+    )
+    vi.stubGlobal('fetch', fetch)
+    await expect(carpetaArchivosDrive([], env, 'token')).resolves.toBe('nueva')
+    expect(fetch.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+  })
+
+  test('propaga el error del segundo listado y vuelve a consultar en el siguiente intento', async () => {
+    const fetch = vi.fn<(_url: string | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ files: [] }))
+      .mockResolvedValueOnce(Response.json({ id: 'provisional' }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ files: [{ id: 'canonica' }] }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(carpetaArchivosDrive([], env, 'token')).rejects.toThrow(/búsqueda de carpetas \(500\)/)
+    await expect(carpetaArchivosDrive([], env, 'token')).resolves.toBe('canonica')
+    expect(fetch.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET', 'GET'])
+  })
+
   test('F4 punto 6 / #12: usa la más antigua, la unidad compartida y nombres saneados', async () => {
     const busquedas: URL[] = []
     const creadas: string[] = []
