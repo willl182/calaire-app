@@ -69,15 +69,36 @@ Rama `fix/pre-fin-ronda1`. Cierre del 25 de noviembre de 2026 (UTC−05:00). La 
 | Fable C-5, Opus C-4/C-6/E-4/E-7, Gemini C-5/C-6/C-8/E-4, Astra C-3, Sol C-6 | Una cabecera en captura participante, identificación de ronda intacta, sección actual en `ParticipantTopNav.tsx`, metadatos de entrada, cierre de sesión en Inicio según rol, navegación SGC a ancho 7xl, pestañas flexibles, guiones en títulos y limpieza de glifos y tecnicismos. | `d66a680`, `9f99685`. Build y suite en verde. C2.6 permanece pendiente. |
 | Fable A-5/A-7/E-8, Opus A-3/C-10/D-6, Gemini A-6/E-4, Astra A-3, Sol A-4 | Codemod retirado, props limpiadas y reportes históricos completados. | `dda825f`, `9f99685`. Búsqueda en JSX y `git diff --check`. [A1](A1.md), [A4](A4.md), [C2](C2.md), [D1](D1.md), [E2](E2.md). |
 
+## R1.5 Remanente tras la revisión del Lote 1 — en curso
+
+- **Fecha/hora** — 2026-11-26 (UTC−05:00).
+- **Revisión Gemini 4 Neon del Lote 1** — nota 8,0. Los lotes 2 y 3 obtuvieron 9,4 y 9,5 tras dos rondas. El Lote 4 no se revisó por decisión del usuario: primero se terminan los ajustes y después se hace la evaluación.
+
+| Hallazgo | Corrección y archivos | Commit y prueba |
+|---|---|---|
+| Neon L1: un aviso de éxito con el mismo texto no reaparece tras un segundo guardado | `Toast.tsx` acepta `avisoId` y lo incluye en su `key`. `Alert.tsx`, que solo se renderiza en componentes de servidor, genera un identificador por render. | `f694f3a`. `Toast.test.tsx`, `Alert.test.tsx` (nuevo). |
+| Neon L1: `createRonda` (rondas y agente) permitía crear una ronda directamente en documentación pendiente o cerrada y saltar la precondición | `assertEstadoInicialRonda` en `convex/sgc/cierre.ts`, llamado desde `createRondaDefinition` en `convex/rondas/mutations.ts` y `convex/agent/mutations.ts`. | `9fb9dd5`. `convex/sgc-cierre.test.ts` («alta de ronda: no nace en un estado documental»); la semilla de pruebas crea la ronda activa y la coloca en el estado pedido. |
+
+**Pendiente de R1.5 (sin implementar):**
+
+1. **Guarda de redirecciones con AST.** Reescribir el analizador de `src/app/acciones-redirect.test.ts` con la API de TypeScript (`ts.createSourceFile`) en lugar del escáner por caracteres. Debe cubrir `catch (e: unknown)`, comentarios y literales de regex, `'use server'` en línea dentro de páginas y el error de `/*` sin cierre (`indexOf` devuelve −1). Mantener la prueba del analizador con casos buenos y malos.
+2. **«Marcar diligenciado» en `DriveDocumentalSgc.tsx`.** El botón queda deshabilitado cuando el recurso solo tiene archivo definitivo (`archivoId`) y no `webUrl`. Ajustar la condición `disabled` para que acepte el definitivo, con prueba de componente.
+3. **Cobertura explícita de `paraDocumentacionPendiente`.** Prueba en `convex/sgc-cierre.test.ts` que recorra cada requisito operativo (participantes esperados, F-PSEA-06 con copia de control, F-PSEA-05, F-PSEA-05A, F-PSEA-07, F-PSEA-12) y confirme que cada uno bloquea por separado y que los documentales solo avisan.
+4. **JSDoc de `evaluateDriveCierreCalidad`** (`src/server/sgc/cierre.ts:38-42`). Alinear el comentario con la regla vigente (operativos bloquean el paso; cierre exige todo más EVID-CIERRE).
+5. **Tono de `importMessage` en `FormularioRonda.tsx`.** Usar `danger` cuando `importStatus === 'error'` y `success` en otro caso, igual que el resto de avisos.
+6. **`import 'server-only'`** en los módulos de `src/server/rondas` que lo admitan, si no rompe pruebas.
+7. **Agente `registrarEvidenciaVersion`.** Solo acepta `storageId`. No se cambia aquí (Ola F, Drive); dejar constancia en «Pendientes».
+8. **Validación final** — `pnpm test`, `pnpm lint`, `npx tsc --noEmit`, `pnpm sgc:validate-documents` y `pnpm build`. Actualizar la tabla de validación y esta sección.
+
 ## Validación final
 
 | Comando | Resultado en `fix/pre-fin-ronda1` |
 |---|---|
-| `pnpm test` | 52 archivos, 324 pruebas aprobadas, 0 fallos |
+| `pnpm test` | 53 archivos, 329 pruebas aprobadas, 0 fallos (tras `9fb9dd5`) |
 | `pnpm lint` | 0 errores, 0 avisos de ESLint |
 | `npx tsc --noEmit` | Código 0 |
 | `pnpm sgc:validate-documents` | 3 documentos válidos, F-PSEA-19, F-PSEA-20 y F-PSEA-21 |
-| `pnpm build` | Next.js 16.2.4 con Turbopack, compilación y TypeScript aprobados. Paso de generación estática 27/27. |
+| `pnpm build` | Next.js 16.2.4 con Turbopack, compilación y TypeScript aprobados. Paso de generación estática 27/27 (en `a600837`; repetir al terminar R1.5). |
 
 ## Pendientes, decisiones vigentes y descartes
 
@@ -89,4 +110,5 @@ Rama `fix/pre-fin-ronda1`. Cierre del 25 de noviembre de 2026 (UTC−05:00). La 
 - **Consultas SGC y listado.** `inicializarPanelSgc` permanece en el render. Panel y avance todavía comparten parte de las lecturas y `dashboard/data.ts` conserva consultas por ronda. Se difiere el cambio de arquitectura de consultas. La ruta CSV aún delega la validación del ID en Convex y no convierte el error en 404 (Opus B-8). [Lote 2](PRE-FIN-R1-L2.md), [Lote 4](PRE-FIN-R1-L4.md).
 - **Captura PT.** Una celda incompleta o inválida conserva el estado de cambio sin guardar y la protección al salir. Cerrar la pestaña puede interrumpir una petición. Quedan las extracciones de JSX común, la reducción de la interfaz del hook, los mapeos tipados, el reparto de `fichas.ts` y la consolidación de adaptadores Convex y SGC. Los helpers `recalculateRow` y `computeStatsWarnings` citados por Gemini no existen. La tabla usa `statsWarnings`. [Lote 3](PRE-FIN-R1-L3.md).
 - **Alcance de requisitos descartados.** XLSX para F-PSEA-01/02 quedó resuelto por la decisión 20 que acepta CSV. «Cupos registrados» mide el alta conforme a la decisión del usuario y conserva la clave previa. La etiqueta de coordinador de `Sidebar` corresponde al único rol que monta esa cabecera.
-- **Revisión en curso.** El coordinador agregará el resultado de Gemini 4 Neon sobre el Lote 1.
+- **Revisión del Lote 1.** Gemini 4 Neon: 8,0. Sus hallazgos se atienden en R1.5.
+- **Agente `registrarEvidenciaVersion`.** Solo acepta `storageId`; su paso a `archivoId` corresponde a la Ola F.
