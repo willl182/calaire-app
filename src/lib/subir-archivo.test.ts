@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { ESPERA_REINTENTO_BASE_MS, ESPERA_REINTENTO_MAX_MS, subirArchivoEnTrozos } from './subir-archivo'
+import { ESPERA_REINTENTO_BASE_MS, ESPERA_REINTENTO_MAX_MS, SubidaError, subirArchivoEnTrozos } from './subir-archivo'
 
 const KiB = 1024
 function archivo(tamano: number) {
@@ -102,23 +102,90 @@ describe('subirArchivoEnTrozos', () => {
   })
 
   test('cancelación durante la espera entre reintentos aborta de inmediato y descarta el pendiente', async () => {
-    const controlador = new AbortController()
-    const descartados: string[] = []
-    const fetchImpl = vi.fn(async () => Response.json({ error: '502' }, { status: 502 }))
-    const inicio = Date.now()
-    const promesa = subirArchivoEnTrozos(archivo(10), {
-      iniciar: async () => ({ uploadId: 'archpendiente01', tamanoTrozo: 256 * KiB }),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-      signal: controlador.signal,
-      onCancelarPendiente: (id) => descartados.push(id),
+    vi.useFakeTimers()
+    try {
+      const controlador = new AbortController()
+      const descartados: string[] = []
+      const fetchImpl = vi.fn(async () => Response.json({ error: '502' }, { status: 502 }))
+      const promesa = subirArchivoEnTrozos(archivo(10), {
+        iniciar: async () => ({ uploadId: 'archpendiente01', tamanoTrozo: 256 * KiB }),
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        signal: controlador.signal,
+        onCancelarPendiente: (id) => descartados.push(id),
+      })
+      // Avanza microtasks hasta que la espera de backoff programe su temporizador.
+      for (let i = 0; i < 20 && vi.getTimerCount() === 0; i++) {
+        await Promise.resolve()
+      }
+      expect(vi.getTimerCount()).toBe(1)
+
+      // Abortar debe resolver el rechazo de inmediato sin avanzar el reloj y limpiar el temporizador.
+      controlador.abort()
+      await expect(promesa).rejects.toThrow('Subida cancelada.')
+      expect(vi.getTimerCount()).toBe(0)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      expect(descartados).toEqual(['archpendiente01'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('cancelar mientras se lee el cuerpo JSON (200 o error) traduce a Subida cancelada y descarta el pendiente', async () => {
+    // Caso 1: aborto durante respuesta.json() en una respuesta 200 OK.
+    const ctrlOk = new AbortController()
+    const descartadosOk: string[] = []
+    let iniciarLecturaOk!: () => void
+    const lecturaOkLista = new Promise<void>((r) => { iniciarLecturaOk = r })
+    const fetchOk = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: () => {
+        iniciarLecturaOk()
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+        })
+      },
+    }))
+
+    const pOk = subirArchivoEnTrozos(archivo(10), {
+      iniciar: async () => ({ uploadId: 'archBODYOK0001', tamanoTrozo: 256 * KiB }),
+      fetchImpl: fetchOk as unknown as typeof fetch,
+      signal: ctrlOk.signal,
+      onCancelarPendiente: (id) => descartadosOk.push(id),
     })
-    // Espera un tick para entrar en el backoff tras el primer 502 y cancela.
-    await new Promise((r) => setTimeout(r, 15))
-    controlador.abort()
-    await expect(promesa).rejects.toThrow('Subida cancelada.')
-    expect(Date.now() - inicio).toBeLessThan(ESPERA_REINTENTO_BASE_MS)
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
-    expect(descartados).toEqual(['archpendiente01'])
+
+    await lecturaOkLista
+    ctrlOk.abort()
+    await expect(pOk).rejects.toSatisfy((err: unknown) => err instanceof SubidaError && err.message === 'Subida cancelada.')
+    expect(descartadosOk).toEqual(['archBODYOK0001'])
+
+    // Caso 2: aborto durante la lectura del cuerpo de una respuesta de error (p. ej. 409).
+    const ctrlErr = new AbortController()
+    const descartadosErr: string[] = []
+    let iniciarLecturaErr!: () => void
+    const lecturaErrLista = new Promise<void>((r) => { iniciarLecturaErr = r })
+    const fetchErr = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => ({
+      ok: false,
+      status: 409,
+      json: () => {
+        iniciarLecturaErr()
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')))
+        })
+      },
+    }))
+
+    const pErr = subirArchivoEnTrozos(archivo(10), {
+      iniciar: async () => ({ uploadId: 'archBODYERR002', tamanoTrozo: 256 * KiB }),
+      fetchImpl: fetchErr as unknown as typeof fetch,
+      signal: ctrlErr.signal,
+      onCancelarPendiente: (id) => descartadosErr.push(id),
+    })
+
+    await lecturaErrLista
+    ctrlErr.abort()
+    await expect(pErr).rejects.toSatisfy((err: unknown) => err instanceof SubidaError && err.message === 'Subida cancelada.')
+    expect(descartadosErr).toEqual(['archBODYERR002'])
   })
 
   test('cancelar mientras `iniciar` está pendiente aborta y descarta el uploadId cuando `iniciar` resuelve', async () => {

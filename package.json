@@ -43,6 +43,7 @@
     "@edge-runtime/vm": "^5.0.0",
     "@playwright/test": "^1.60.0",
     "@tailwindcss/postcss": "^4",
+    "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^20",
     "@types/qrcode": "^1.5.6",

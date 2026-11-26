@@ -28,6 +28,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ cas
   try {
     data = await getPtCaseArchive(casoId)
   } catch {
+    // Se responde 404 uniforme para no revelar si el caso existe, está cerrado o pertenece a otro participante.
     return Response.json({ error: 'not_found_or_forbidden' }, { status: 404 })
   }
 

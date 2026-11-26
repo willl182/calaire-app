@@ -48,6 +48,9 @@ describe('SubidaArchivo', () => {
     )
 
     const input = screen.getByLabelText('Elegir PDF: Soporte ARL') as HTMLInputElement
+    // En el primer render no roba el foco.
+    expect(document.activeElement).toBe(document.body)
+
     input.focus()
     fireEvent.change(input, { target: { files: [archivo('arl.pdf')] } })
 
@@ -99,6 +102,155 @@ describe('SubidaArchivo', () => {
       expect(descartarMock).toHaveBeenCalledWith('archINICIO0002')
     })
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  test('al terminar con éxito devuelve el foco al selector si estaba en «Cancelar», y no lo roba si el usuario está en otro control', async () => {
+    let resolverSubida!: (res: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { resolverSubida = resolve })))
+
+    render(
+      <div>
+        <SubidaArchivo
+          etiqueta="Elegir PDF"
+          ariaLabel="Informe final"
+          iniciar={async () => ({ uploadId: 'archEXITO0001', tamanoTrozo: 256 * 1024 })}
+        />
+        <input aria-label="Observaciones" type="text" />
+      </div>,
+    )
+
+    const input = screen.getByLabelText('Elegir PDF: Informe final') as HTMLInputElement
+    const otro = screen.getByLabelText('Observaciones') as HTMLInputElement
+    expect(document.activeElement).toBe(document.body)
+
+    // Caso 1: foco permanece en «Cancelar» al terminar con éxito -> vuelve al selector habilitado.
+    fireEvent.change(input, { target: { files: [archivo('exito-1.pdf')] } })
+    const cancelar1 = await screen.findByRole('button', { name: 'Cancelar' })
+    expect(document.activeElement).toBe(cancelar1)
+
+    resolverSubida(Response.json({ completo: true, archivoId: 'archEXITO0001', url: '/api/archivos/archEXITO0001' }))
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain('exito-1.pdf se subió correctamente.')
+      expect(input.disabled).toBe(false)
+      expect(document.activeElement).toBe(input)
+    })
+
+    // Caso 2: el usuario mueve el foco a otro control antes de que termine -> no se roba el foco.
+    fireEvent.change(input, { target: { files: [archivo('exito-2.pdf')] } })
+    await screen.findByRole('button', { name: 'Cancelar' })
+    otro.focus()
+    expect(document.activeElement).toBe(otro)
+
+    resolverSubida(Response.json({ completo: true, archivoId: 'archEXITO0002', url: '/api/archivos/archEXITO0002' }))
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain('exito-2.pdf se subió correctamente.')
+      expect(input.disabled).toBe(false)
+    })
+    expect(document.activeElement).toBe(otro)
+  })
+
+  test('al terminar con error devuelve el foco al selector si estaba en «Cancelar», y no lo roba si el usuario está en otro control', async () => {
+    let resolverSubida!: (res: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { resolverSubida = resolve })))
+
+    render(
+      <div>
+        <SubidaArchivo
+          etiqueta="Elegir PDF"
+          ariaLabel="Certificado"
+          iniciar={async () => ({ uploadId: 'archERROR0001', tamanoTrozo: 256 * 1024 })}
+        />
+        <input aria-label="Notas" type="text" />
+      </div>,
+    )
+
+    const input = screen.getByLabelText('Elegir PDF: Certificado') as HTMLInputElement
+    const otro = screen.getByLabelText('Notas') as HTMLInputElement
+
+    // Caso 1: foco en «Cancelar» al fallar -> devuelve foco al selector habilitado (no a <body>).
+    fireEvent.change(input, { target: { files: [archivo('fallo-1.pdf')] } })
+    const cancelar1 = await screen.findByRole('button', { name: 'Cancelar' })
+    expect(document.activeElement).toBe(cancelar1)
+
+    resolverSubida(Response.json({ error: 'Tipo de archivo no permitido.' }, { status: 415 }))
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Tipo de archivo no permitido.')
+      expect(input.disabled).toBe(false)
+      expect(document.activeElement).toBe(input)
+    })
+
+    // Caso 2: usuario en otro control al fallar -> no se roba el foco.
+    fireEvent.change(input, { target: { files: [archivo('fallo-2.pdf')] } })
+    await screen.findByRole('button', { name: 'Cancelar' })
+    otro.focus()
+    expect(document.activeElement).toBe(otro)
+
+    resolverSubida(Response.json({ error: 'Tipo de archivo no permitido.' }, { status: 415 }))
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Tipo de archivo no permitido.')
+      expect(input.disabled).toBe(false)
+    })
+    expect(document.activeElement).toBe(otro)
+  })
+
+  test('cambios de `disabled` del padre durante la subida o tras cancelar no roban el foco al usuario', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_u: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        }),
+      ),
+    )
+
+    const iniciar = async () => ({ uploadId: 'archDISABLED01', tamanoTrozo: 256 * 1024 })
+    const { rerender } = render(
+      <div>
+        <SubidaArchivo etiqueta="Elegir PDF" ariaLabel="Anexo" disabled={false} iniciar={iniciar} />
+        <input aria-label="Otro campo" type="text" />
+      </div>,
+    )
+
+    const input = screen.getByLabelText('Elegir PDF: Anexo') as HTMLInputElement
+    const otro = screen.getByLabelText('Otro campo') as HTMLInputElement
+
+    fireEvent.change(input, { target: { files: [archivo('anexo.pdf')] } })
+    const botonCancelar = await screen.findByRole('button', { name: 'Cancelar' })
+    expect(document.activeElement).toBe(botonCancelar)
+
+    // El usuario sale a otro control y el padre cambia `disabled`: NO debe devolver el foco a «Cancelar».
+    otro.focus()
+    expect(document.activeElement).toBe(otro)
+    rerender(
+      <div>
+        <SubidaArchivo etiqueta="Elegir PDF" ariaLabel="Anexo" disabled={true} iniciar={iniciar} />
+        <input aria-label="Otro campo" type="text" />
+      </div>,
+    )
+    expect(document.activeElement).toBe(otro)
+
+    // El usuario enfoca «Cancelar» y cancela mientras el padre sigue con `disabled={true}`.
+    botonCancelar.focus()
+    fireEvent.click(botonCancelar)
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Subida cancelada.')
+    })
+    expect(input.disabled).toBe(true)
+
+    // Antes de que el padre rehabilite, el usuario mueve el foco a otro campo (y aunque luego pierda el foco):
+    // al pasar `disabled` a `false`, la bandera de devolución ya quedó limpia y no roba el foco.
+    otro.focus()
+    expect(document.activeElement).toBe(otro)
+    otro.blur()
+    expect(document.activeElement).toBe(document.body)
+    rerender(
+      <div>
+        <SubidaArchivo etiqueta="Elegir PDF" ariaLabel="Anexo" disabled={false} iniciar={iniciar} />
+        <input aria-label="Otro campo" type="text" />
+      </div>,
+    )
+    expect(input.disabled).toBe(false)
+    expect(document.activeElement).toBe(document.body)
   })
 
   test('error de tamaño muestra alerta y limpia el selector para permitir volver a elegir', async () => {

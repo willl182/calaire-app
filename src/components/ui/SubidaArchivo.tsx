@@ -52,19 +52,50 @@ export function SubidaArchivo({
   const inputRef = useRef<HTMLInputElement>(null)
   const cancelarRef = useRef<HTMLButtonElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const estabaSubiendo = useRef(false)
   const devolverFocoAlSelector = useRef(false)
   const [estado, setEstado] = useState<Estado>({ tipo: 'inactivo' })
   const subiendo = estado.tipo === 'subiendo'
 
   useEffect(() => {
     if (subiendo) {
-      cancelarRef.current?.focus()
+      // Enfocar «Cancelar» únicamente en la transición no-subiendo -> subiendo; cambios
+      // posteriores de `disabled` del padre no deben robar el foco a otro control.
+      if (!estabaSubiendo.current) {
+        estabaSubiendo.current = true
+        cancelarRef.current?.focus()
+      }
       return
     }
-    if (devolverFocoAlSelector.current && !disabled) {
+    estabaSubiendo.current = false
+    if (!devolverFocoAlSelector.current) return
+
+    const activo = document.activeElement
+    const focoEnOtroControl =
+      activo !== null &&
+      activo !== document.body &&
+      activo !== document.documentElement &&
+      activo !== inputRef.current
+    if (focoEnOtroControl) {
+      devolverFocoAlSelector.current = false
+      return
+    }
+
+    if (!disabled) {
       devolverFocoAlSelector.current = false
       inputRef.current?.focus()
+      return
     }
+
+    // Si el padre mantiene el selector deshabilitado al terminar/cancelar, cancelamos la
+    // devolución pendiente en cuanto el usuario mueva el foco a cualquier otro elemento.
+    const alCambiarFoco = (evento: FocusEvent) => {
+      if (evento.target !== inputRef.current) {
+        devolverFocoAlSelector.current = false
+      }
+    }
+    document.addEventListener('focusin', alCambiarFoco)
+    return () => document.removeEventListener('focusin', alCambiarFoco)
   }, [subiendo, disabled])
 
   useEffect(() => () => {
@@ -73,6 +104,15 @@ export function SubidaArchivo({
 
   function limpiarSelector() {
     if (inputRef.current) inputRef.current.value = ''
+  }
+
+  function finalizar(siguiente: Estado) {
+    // Antes de desmontar «Cancelar», comprobamos si seguía enfocado para devolver el foco
+    // al selector cuando quede habilitado y evitar que caiga en <body> (WCAG 2.4.3).
+    if (cancelarRef.current && document.activeElement === cancelarRef.current) {
+      devolverFocoAlSelector.current = true
+    }
+    setEstado(siguiente)
   }
 
   async function subir(archivo: File) {
@@ -100,19 +140,19 @@ export function SubidaArchivo({
       })
       if (controlador.signal.aborted) {
         await descartarArchivoSubidoAction(subido.archivoId).catch(() => undefined)
-        setEstado({ tipo: 'error', mensaje: 'Subida cancelada.' })
+        finalizar({ tipo: 'error', mensaje: 'Subida cancelada.' })
         return
       }
       await onSubido?.({ ...subido, nombre: archivo.name, mimeType: inferirMimeType(archivo.name, archivo.type), tamano: archivo.size })
-      setEstado({ tipo: 'listo', nombre: archivo.name })
+      finalizar({ tipo: 'listo', nombre: archivo.name })
     } catch (error) {
       const mensaje = error instanceof Error && error.message ? error.message : 'No fue posible subir el archivo.'
       if (subido) {
         // F4 (#17): la subida terminó pero el registro falló: se descarta para no dejar un huérfano.
         await descartarArchivoSubidoAction(subido.archivoId).catch(() => undefined)
-        setEstado({ tipo: 'error', mensaje: `El archivo se subió, pero no se pudo registrar: ${mensaje}` })
+        finalizar({ tipo: 'error', mensaje: `El archivo se subió, pero no se pudo registrar: ${mensaje}` })
       } else {
-        setEstado({ tipo: 'error', mensaje })
+        finalizar({ tipo: 'error', mensaje })
       }
     } finally {
       abortRef.current = null
@@ -122,7 +162,10 @@ export function SubidaArchivo({
   }
 
   function cancelar() {
-    devolverFocoAlSelector.current = true
+    const activo = document.activeElement
+    if (activo === cancelarRef.current || activo === document.body || activo === document.documentElement || activo === null) {
+      devolverFocoAlSelector.current = true
+    }
     abortRef.current?.abort()
   }
 

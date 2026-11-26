@@ -25,11 +25,6 @@ type Opciones = {
   esperar?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
-async function leerError(respuesta: Response) {
-  const cuerpo = (await respuesta.json().catch(() => null)) as { error?: string; recibidos?: number } | null
-  return cuerpo ?? {}
-}
-
 function esperarConAbort(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new SubidaError('Subida cancelada.'))
   return new Promise<void>((resolve, reject) => {
@@ -108,9 +103,25 @@ export async function subirArchivoEnTrozos(archivo: Blob & { name?: string; type
   const inicio = await esperarInicioConCancelacion(inicioPromesa, opciones.signal, descartarPendiente)
   if ('error' in inicio) throw new SubidaError(inicio.error)
   const { uploadId, tamanoTrozo } = inicio
-  if (opciones.signal?.aborted) {
-    descartarPendiente(uploadId)
-    throw new SubidaError('Subida cancelada.')
+
+  const lanzarSiCancelada = () => {
+    if (opciones.signal?.aborted) {
+      descartarPendiente(uploadId)
+      throw new SubidaError('Subida cancelada.')
+    }
+  }
+  lanzarSiCancelada()
+
+  async function leerCuerpoError(respuesta: Response) {
+    try {
+      const cuerpo = (await respuesta.json()) as { error?: string; recibidos?: number } | null
+      lanzarSiCancelada()
+      return cuerpo ?? {}
+    } catch (error) {
+      if (error instanceof SubidaError) throw error
+      lanzarSiCancelada()
+      return {}
+    }
   }
 
   async function esperarReintento(intento: number) {
@@ -118,16 +129,10 @@ export async function subirArchivoEnTrozos(archivo: Blob & { name?: string; type
     try {
       await esperar(ms, opciones.signal)
     } catch (error) {
-      if (opciones.signal?.aborted) {
-        descartarPendiente(uploadId)
-        throw new SubidaError('Subida cancelada.')
-      }
+      lanzarSiCancelada()
       throw error
     }
-    if (opciones.signal?.aborted) {
-      descartarPendiente(uploadId)
-      throw new SubidaError('Subida cancelada.')
-    }
+    lanzarSiCancelada()
   }
 
   let enviados = 0
@@ -139,10 +144,7 @@ export async function subirArchivoEnTrozos(archivo: Blob & { name?: string; type
   opciones.onProgreso?.(0, total)
   while (enviados < total) {
     if (++peticiones > maxPeticiones) throw new SubidaError('La subida no avanza. Intente de nuevo.')
-    if (opciones.signal?.aborted) {
-      descartarPendiente(uploadId)
-      throw new SubidaError('Subida cancelada.')
-    }
+    lanzarSiCancelada()
     const trozo = archivo.slice(enviados, Math.min(enviados + tamanoTrozo, total))
     let respuesta: Response
     try {
@@ -153,35 +155,42 @@ export async function subirArchivoEnTrozos(archivo: Blob & { name?: string; type
         signal: opciones.signal,
       })
     } catch {
-      if (opciones.signal?.aborted) {
-        descartarPendiente(uploadId)
-        throw new SubidaError('Subida cancelada.')
-      }
+      lanzarSiCancelada()
       if (++fallos > maxReintentos) throw new SubidaError('Se perdió la conexión durante la subida. Intente de nuevo.')
       await esperarReintento(fallos)
       continue
     }
     if (respuesta.status === 409) {
       // El servidor conoce el progreso real: reanudar desde ahí.
-      const { recibidos } = await leerError(respuesta)
+      const { recibidos } = await leerCuerpoError(respuesta)
       if (typeof recibidos !== 'number' || recibidos < 0 || recibidos > total || ++fallos > maxReintentos) throw new SubidaError('No fue posible continuar la subida.')
       enviados = recibidos
       continue
     }
     if (respuesta.status === 410) {
       // Sesión caducada: no tiene sentido reintentar.
-      const { error } = await leerError(respuesta)
+      const { error } = await leerCuerpoError(respuesta)
       throw new SubidaError(error ?? 'La sesión de subida caducó. Seleccione el archivo de nuevo.')
     }
     if (!respuesta.ok) {
-      const { error } = await leerError(respuesta)
+      const { error } = await leerCuerpoError(respuesta)
       if (respuesta.status >= 500 && ++fallos <= maxReintentos) {
         await esperarReintento(fallos)
         continue
       }
       throw new SubidaError(error ?? 'No fue posible subir el archivo.')
     }
-    const cuerpo = (await respuesta.json()) as { completo: boolean; recibidos?: number; archivoId?: string; url?: string }
+    let cuerpo: { completo: boolean; recibidos?: number; archivoId?: string; url?: string }
+    try {
+      cuerpo = (await respuesta.json()) as { completo: boolean; recibidos?: number; archivoId?: string; url?: string }
+      lanzarSiCancelada()
+    } catch (error) {
+      if (error instanceof SubidaError) throw error
+      lanzarSiCancelada()
+      if (++fallos > maxReintentos) throw new SubidaError('Se perdió la conexión durante la subida. Intente de nuevo.')
+      await esperarReintento(fallos)
+      continue
+    }
     if (cuerpo.completo && cuerpo.archivoId && cuerpo.url) {
       opciones.onProgreso?.(total, total)
       return { archivoId: cuerpo.archivoId, url: cuerpo.url }
