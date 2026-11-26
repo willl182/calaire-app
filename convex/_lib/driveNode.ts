@@ -168,9 +168,9 @@ async function carpeta(accessToken: string, nombreCrudo: string, padre: string, 
   if (!creada.ok || !id) throw new Error('Google Drive no creó la carpeta.')
   // Drive no ofrece creación atómica por nombre. Se adopta la más antigua que lista,
   // aunque puede quedar una carpeta homónima.
+  // Si el listado responde pero aún no la refleja (consistencia eventual), se usa la creada.
   const canonica = await buscarCarpeta(accessToken, nombre, padre, env)
-  if (!canonica) throw new Error('Google Drive aún no muestra la carpeta creada.')
-  return canonica
+  return canonica ?? id
 }
 
 /** Busca o crea `raíz / Archivos de la aplicación / ...ruta` y devuelve el id de la última carpeta. */
@@ -194,15 +194,27 @@ export async function subirArchivoDrive(
   const limite = `calaire${Date.now().toString(36)}`
   const cabecera = `--${limite}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: args.nombre, mimeType: args.mimeType, parents: [padre], ...(args.appProperties ? { appProperties: args.appProperties } : {}) })}\r\n--${limite}\r\nContent-Type: ${args.mimeType}\r\n\r\n`
   const cuerpo = new Blob([cabecera, args.bytes as BlobPart, `\r\n--${limite}--`])
-  const respuesta = await fetch(`${UPLOAD}/files?uploadType=multipart&supportsAllDrives=true&fields=id,size`, {
+  const respuesta = await fetch(`${UPLOAD}/files?uploadType=multipart&supportsAllDrives=true&fields=id,size,trashed`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': `multipart/related; boundary=${limite}` },
     body: cuerpo,
     signal: AbortSignal.timeout(TIMEOUT_SUBIDA_DRIVE_MS),
   })
-  const datos = (await respuesta.json().catch(() => null)) as { id?: string; size?: string } | null
-  if (!respuesta.ok || !datos?.id) throw new Error('Google Drive rechazó el archivo.')
-  return { driveFileId: datos.id, driveFolderId: padre, tamano: datos.size ? Number(datos.size) : args.bytes.byteLength }
+  const datos = (await respuesta.json().catch(() => null)) as {
+    id?: string
+    size?: string
+    trashed?: boolean
+    error?: { message?: string }
+  } | null
+  if (!respuesta.ok || !datos?.id) {
+    throw new DriveHttpError(respuesta.status, datos?.error?.message ?? `Google Drive rechazó el archivo (${respuesta.status}).`)
+  }
+  return {
+    driveFileId: datos.id,
+    driveFolderId: padre,
+    tamano: datos.size ? Number(datos.size) : args.bytes.byteLength,
+    trashed: Boolean(datos.trashed),
+  }
 }
 
 /**
@@ -241,4 +253,22 @@ export async function moverAPapeleraDrive(driveFileId: string, env: Env = proces
   if (!respuesta.ok) {
     throw new DriveNodeHttpError(respuesta.status, `Google Drive no movió el archivo a la papelera (${respuesta.status}).`)
   }
+}
+
+/** Error HTTP de Drive con código de estado (p. ej. 404 cuando la carpeta padre fue eliminada, I3). */
+export class DriveHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'DriveHttpError'
+  }
+}
+
+/** Detecta un error al subir atribuible a una carpeta padre eliminada (404) o en la papelera. */
+export function esErrorCarpetaPadreInvalida(error: unknown): boolean {
+  if (!(error instanceof DriveHttpError)) return false
+  if (error.status === 404) return true
+  return (error.status === 400 || error.status === 403) && /trashed|papelera|parent|not\s*found/i.test(error.message)
 }

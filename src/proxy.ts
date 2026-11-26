@@ -15,6 +15,9 @@ export default authkitProxy({
       // F4 (#15): los route handlers de archivos exigen la sesión con `withAuth()` y
       // responden 401 JSON; un redirect a /login rompería las subidas por trozos (PUT).
       '/api/archivos/:path*',
+      // Hito 4: las rutas admin de archivos validan sesión y rol `admin` y responden
+      // 401/403 JSON (sin redirección HTML a /login).
+      '/api/admin/archivos/:path*',
     ],
   },
 })

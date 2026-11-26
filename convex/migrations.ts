@@ -2,7 +2,7 @@ import { v } from 'convex/values'
 import { internalMutation, internalQuery, type QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { planReplicateCodes } from './rondas/codes'
-import { migrarLote, TABLAS_MIGRABLES, type TablaMigrable } from './archivos/migracion'
+import { migrarLote, resumenMigracionTodasLasTablas, TABLAS_MIGRABLES, type TablaMigrable } from './archivos/migracion'
 
 const PARTICIPANT_CODE_LENGTH = 6
 const PARTICIPANT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -483,8 +483,12 @@ export const migrarStorageAArchivos = internalMutation({
     limite: v.optional(v.number()),
   },
   handler: async (ctx, { tabla, dryRun = true, cursor = null, limite = 50 }) => {
-    if (!TABLAS_MIGRABLES.includes(tabla as TablaMigrable)) throw new Error(`Tabla no migrable: ${tabla}`)
     if (!Number.isInteger(limite) || limite < 1 || limite > 200) throw new Error('limite debe estar entre 1 y 200.')
+    if (tabla === 'todas') {
+      if (!dryRun) throw new Error('La ejecución real (dryRun: false) debe hacerse tabla por tabla.')
+      return resumenMigracionTodasLasTablas(ctx, limite, cursor)
+    }
+    if (!TABLAS_MIGRABLES.includes(tabla as TablaMigrable)) throw new Error(`Tabla no migrable: ${tabla}`)
     return migrarLote(ctx, { tabla: tabla as TablaMigrable, dryRun, cursor, limite })
   },
 })

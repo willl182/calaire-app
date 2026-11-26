@@ -45,6 +45,7 @@ export default defineSchema({
       v.literal('documentacion_pendiente'),
       v.literal('cerrada')
     ),
+    certificadosDriveFolderId: v.optional(v.union(v.string(), v.null())),
     createdAt: v.number(), // Unix ms
   })
     .index('by_codigo', ['codigo']),
@@ -139,6 +140,7 @@ export default defineSchema({
     filasEsperadas: v.optional(v.union(v.number(), v.null())),
     filasImportadas: v.optional(v.union(v.number(), v.null())),
     csvStorageId: v.optional(v.union(v.id('_storage'), v.null())),
+    csvArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     informeStorageId: v.optional(v.union(v.id('_storage'), v.null())),
     informeArchivoId: v.optional(v.union(v.id('archivos'), v.null())),
     informeNombreArchivo: v.optional(v.union(v.string(), v.null())),
@@ -148,7 +150,9 @@ export default defineSchema({
     updatedBy: v.string(),
   })
     .index('by_rondaId', ['rondaId'])
-    .index('by_informeArchivoId', ['informeArchivoId']),
+    .index('by_informeArchivoId', ['informeArchivoId'])
+    .index('by_csvStorageId', ['csvStorageId'])
+    .index('by_informeStorageId', ['informeStorageId']),
 
   ptScores: defineTable({
     rondaId: v.id('rondas'), rondaParticipanteId: v.id('rondaParticipantes'), ptItemId: v.id('rondaPtItems'),
@@ -179,18 +183,21 @@ export default defineSchema({
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_rondaParticipanteId', ['rondaParticipanteId'])
-    .index('by_archivoId', ['archivoId']),
+    .index('by_archivoId', ['archivoId'])
+    .index('by_storageId', ['storageId']),
 
   ptCertificados: defineTable({
     rondaId: v.id('rondas'), rondaParticipanteId: v.id('rondaParticipantes'),
     estado: v.union(v.literal('pendiente'), v.literal('generando'), v.literal('generado'), v.literal('fallido')),
     storageId: v.optional(v.union(v.id('_storage'), v.null())), archivoId: v.optional(v.union(v.id('archivos'), v.null())), error: v.optional(v.union(v.string(), v.null())),
-    intentos: v.number(), createdAt: v.number(), createdBy: v.string(), updatedAt: v.number(),
+    intentos: v.number(), intentoActivo: v.optional(v.union(v.number(), v.null())), generandoDesde: v.optional(v.union(v.number(), v.null())),
+    createdAt: v.number(), createdBy: v.string(), updatedAt: v.number(),
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_rondaParticipanteId', ['rondaParticipanteId'])
     .index('by_rondaId_and_rondaParticipanteId', ['rondaId', 'rondaParticipanteId'])
-    .index('by_archivoId', ['archivoId']),
+    .index('by_archivoId', ['archivoId'])
+    .index('by_storageId', ['storageId']),
 
   // -------------------------------------------------------------------------
   // envios  (resultados regulares — no PT)
@@ -267,7 +274,8 @@ export default defineSchema({
     seguridadSocialArlSize:      v.optional(v.union(v.number(), v.null())),
   })
     .index('by_ficha', ['fichaId'])
-    .index('by_seguridadSocialArlArchivoId', ['seguridadSocialArlArchivoId']),
+    .index('by_seguridadSocialArlArchivoId', ['seguridadSocialArlArchivoId'])
+    .index('by_seguridadSocialArlStorageId', ['seguridadSocialArlStorageId']),
 
   // -------------------------------------------------------------------------
   // fichas_registro_analizadores  (0-N por ficha)
@@ -446,7 +454,8 @@ export default defineSchema({
     .index('by_rondaId', ['rondaId'])
     .index('by_serieId', ['serieId'])
     .index('by_serieId_and_estado', ['serieId', 'estado'])
-    .index('by_archivoId', ['archivoId']),
+    .index('by_archivoId', ['archivoId'])
+    .index('by_storageId', ['storageId']),
 
   sgcDriveRecursos: defineTable({
     rondaId: v.id('rondas'),
@@ -531,7 +540,9 @@ export default defineSchema({
     .index('by_rondaId_and_tipo', ['rondaId', 'tipo'])
     .index('by_rondaId_and_publicaParticipante', ['rondaId', 'publicaParticipante'])
     .index('by_rondaId_and_formatoRelacionado', ['rondaId', 'formatoRelacionado'])
-    .index('by_definitivoArchivoId', ['definitivo.archivoId']),
+    .index('by_definitivoArchivoId', ['definitivo.archivoId'])
+    // verificarReferenciasStorage usa este índice para proteger el binario del definitivo.
+    .index('by_definitivo_storageId', ['definitivo.storageId']),
 
   sgcActasInicio: defineTable({
     rondaId: v.id('rondas'),
@@ -559,7 +570,9 @@ export default defineSchema({
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_docxArchivoId', ['docxArchivoId'])
-    .index('by_pdfArchivoId', ['pdfArchivoId']),
+    .index('by_pdfArchivoId', ['pdfArchivoId'])
+    .index('by_docxStorageId', ['docxStorageId'])
+    .index('by_pdfStorageId', ['pdfStorageId']),
 
   sgcActaInicioFirmantes: defineTable({
     actaId: v.id('sgcActasInicio'),
@@ -597,7 +610,9 @@ export default defineSchema({
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_pdfArchivoId', ['pdfArchivoId'])
-    .index('by_xlsxArchivoId', ['xlsxArchivoId']),
+    .index('by_xlsxArchivoId', ['xlsxArchivoId'])
+    .index('by_pdfStorageId', ['pdfStorageId'])
+    .index('by_xlsxStorageId', ['xlsxStorageId']),
 
   sgcInstrumentosRondaItems: defineTable({
     relacionId: v.id('sgcInstrumentosRonda'),
@@ -627,7 +642,9 @@ export default defineSchema({
   })
     .index('by_relacionId', ['relacionId'])
     .index('by_fotoGeneralArchivoId', ['fotoGeneralArchivoId'])
-    .index('by_fotoPlacaArchivoId', ['fotoPlacaArchivoId']),
+    .index('by_fotoPlacaArchivoId', ['fotoPlacaArchivoId'])
+    .index('by_fotoGeneralStorageId', ['fotoGeneralStorageId'])
+    .index('by_fotoPlacaStorageId', ['fotoPlacaStorageId']),
 
   sgcRegistroSnapshots: defineTable({
     rondaId: v.id('rondas'),
@@ -839,7 +856,8 @@ export default defineSchema({
     enviadaAt: v.optional(v.union(v.number(), v.null())),
   })
     .index('by_documentoId', ['documentoId'])
-    .index('by_archivoId', ['archivoId']),
+    .index('by_archivoId', ['archivoId'])
+    .index('by_storageId', ['storageId']),
 
   casoVerificaciones: defineTable({
     casoId: v.id('sgcCasos'),
@@ -917,7 +935,8 @@ export default defineSchema({
   })
     .index('by_documentoId', ['documentoId'])
     .index('by_documentoId_and_estado', ['documentoId', 'estado'])
-    .index('by_archivoId', ['archivoId']),
+    .index('by_archivoId', ['archivoId'])
+    .index('by_storageId', ['storageId']),
 
   documentoSgcAnexos: defineTable({
     documentoId: v.id('documentosSgc'),
@@ -933,7 +952,8 @@ export default defineSchema({
   })
     .index('by_documentoId', ['documentoId'])
     .index('by_versionId', ['versionId'])
-    .index('by_archivoId', ['archivoId']),
+    .index('by_archivoId', ['archivoId'])
+    .index('by_storageId', ['storageId']),
 
   requisitosNormativos: defineTable({
     norma: v.string(),
@@ -1000,7 +1020,8 @@ export default defineSchema({
     .index('by_rondaId', ['rondaId'])
     .index('by_entidadTipo', ['entidadTipo'])
     .index('by_documentoId_and_estado', ['documentoId', 'estado'])
-    .index('by_archivoId', ['archivoId']),
+    .index('by_archivoId', ['archivoId'])
+    .index('by_storageId', ['storageId']),
 
   mapaSgcRelaciones: defineTable({
     bloque: v.string(),
@@ -1059,11 +1080,20 @@ export default defineSchema({
     papeleraIntentos: v.optional(v.number()),
     papeleraError: v.optional(v.union(v.string(), v.null())),
     papeleraAt: v.optional(v.number()),
+    // Hito 4: reserva de copia fase 2, verificación de integridad y depuración fase 3.
+    copiaReclamadaAt: v.optional(v.union(v.number(), v.null())),
+    copiaReclamadaPor: v.optional(v.union(v.string(), v.null())),
+    copiadoADriveAt: v.optional(v.union(v.number(), v.null())),
+    md5: v.optional(v.union(v.string(), v.null())),
+    sha256: v.optional(v.union(v.string(), v.null())),
+    storageBorradoAt: v.optional(v.union(v.number(), v.null())),
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_entidad', ['entidadTipo', 'entidadId'])
     .index('by_rondaParticipanteId', ['rondaParticipanteId'])
     .index('by_estado_and_subidoAt', ['estado', 'subidoAt'])
     .index('by_estado_proveedor_entidadId_confirmadoAt', ['estado', 'proveedor', 'entidadId', 'confirmadoAt'])
-    .index('by_papeleraPendiente_and_papeleraIntentos', ['papeleraPendiente', 'papeleraIntentos']),
+    .index('by_papeleraPendiente_and_papeleraIntentos', ['papeleraPendiente', 'papeleraIntentos'])
+    .index('by_storageId', ['storageId'])
+    .index('by_proveedor_estado_subidoAt', ['proveedor', 'estado', 'subidoAt']),
 })

@@ -1,0 +1,64 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { beforeEach, expect, test, vi } from 'vitest'
+import { redirect } from 'next/navigation'
+import ResultadosPage from './page'
+import { retryPtCertificatesAction } from './actions'
+
+const { resumen, reintentar, revalidatePath } = vi.hoisted(() => ({
+  resumen: vi.fn(),
+  reintentar: vi.fn(),
+  revalidatePath: vi.fn(),
+}))
+
+vi.mock('@/server/auth', () => ({
+  requireAuth: async () => ({ user: { id: 'admin' } }),
+  isAdmin: () => true,
+}))
+vi.mock('@/server/convex', () => ({ authedQuery: resumen, authedMutation: reintentar }))
+vi.mock('@/server/rondas', () => ({
+  getRonda: async () => ({ id: 'r1', codigo: 'R1' }),
+  getPtEvaluationAdmin: async () => ({ estado: 'publicada' }),
+  listPTItems: async () => [],
+  listPTSampleGroups: async () => [],
+  listResultadosPTRonda: async () => [],
+}))
+vi.mock('@/server/archivos-rutas', () => ({}))
+vi.mock('@/server/files', () => ({}))
+vi.mock('../sgc/textos', () => ({ getNombresUsuarios: async () => ({}) }))
+vi.mock('../RondaContextNav', () => ({ RondaContextNav: () => null }))
+vi.mock('../RondaPageHeader', () => ({ RondaPageHeader: () => null }))
+vi.mock('next/cache', () => ({ revalidatePath }))
+
+beforeEach(() => vi.clearAllMocks())
+
+const pagina = async () => renderToStaticMarkup(await ResultadosPage({ params: Promise.resolve({ id: 'r1' }) }))
+
+test('N9: muestra un aviso cuando falla la consulta de certificados', async () => {
+  resumen.mockRejectedValueOnce(new Error('Servicio temporalmente indisponible'))
+  expect(await pagina()).toContain('No fue posible consultar el estado de los certificados.')
+})
+
+test('N9: muestra cuántos certificados están en generación aunque ninguno necesite reintento', async () => {
+  resumen.mockResolvedValueOnce({ total: 4, generados: 2, generando: 2, reintentables: 0 })
+  const html = await pagina()
+  expect(html).toContain('2 en generación')
+  expect(html).not.toContain('Reintentar certificados')
+})
+
+test('N9: distingue un error con digest de una redirección propia de Next', async () => {
+  const datos = new FormData()
+  datos.set('ronda_id', 'r1')
+  const error = Object.assign(new Error('Fallo de servicio'), { digest: 'SERVICIO' })
+  reintentar.mockRejectedValueOnce(error)
+  await expect(retryPtCertificatesAction(datos)).rejects.toMatchObject({
+    digest: expect.stringContaining('?error=Fallo%20de%20servicio'),
+  })
+
+  // El control de flujo de Next también se conserva si viene envuelto en otro error.
+  try {
+    redirect('/login')
+  } catch (cause) {
+    reintentar.mockRejectedValueOnce(new Error('Respuesta de autenticación', { cause }))
+    await expect(retryPtCertificatesAction(datos)).rejects.toBe(cause)
+  }
+})

@@ -358,7 +358,7 @@ export async function createGoogleDriveResumableSession(args: { name: string; mi
   const url = new URL(`${DRIVE_UPLOAD_BASE}/files`)
   url.searchParams.set('uploadType', 'resumable')
   url.searchParams.set('supportsAllDrives', 'true')
-  url.searchParams.set('fields', 'id,size,mimeType')
+  url.searchParams.set('fields', 'id,size,mimeType,md5Checksum,sha256Checksum')
   const response = await fetch(url, {
     method: 'POST',
     signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
@@ -389,7 +389,7 @@ export class GoogleDriveHttpError extends Error {
 
 export type GoogleDriveChunkResult =
   | { complete: false; received: number }
-  | { complete: true; fileId: string; size: number }
+  | { complete: true; fileId: string; size: number; md5Checksum?: string | null; sha256Checksum?: string | null }
 
 /** Envía `chunk` (bytes desde `start`, de un total de `total`) a una sesión resumable. */
 export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: Uint8Array; start: number; total: number }): Promise<GoogleDriveChunkResult> {
@@ -427,9 +427,15 @@ async function leerEstadoSubida(response: Response, total: number): Promise<Goog
     const match = response.headers.get('range')?.match(/^bytes=0-(\d+)$/)
     return { complete: false, received: match ? Number(match[1]) + 1 : 0 }
   }
-  const body = (await response.json().catch(cuerpoOpcional)) as { id?: string; size?: string } | null
+  const body = (await response.json().catch(cuerpoOpcional)) as { id?: string; size?: string; md5Checksum?: string; sha256Checksum?: string } | null
   if (!response.ok || !body?.id) throw new GoogleDriveHttpError(response.status, driveErrorMessage(body, 'Google Drive rechazó el trozo de la subida.'))
-  return { complete: true, fileId: body.id, size: body.size ? Number(body.size) : total }
+  return {
+    complete: true,
+    fileId: body.id,
+    size: body.size ? Number(body.size) : total,
+    md5Checksum: body.md5Checksum ?? null,
+    sha256Checksum: body.sha256Checksum ?? null,
+  }
 }
 
 /** Descarga el contenido de un archivo (respuesta en streaming; reenvía `Range`). */
@@ -475,6 +481,50 @@ export async function findGoogleDriveFileByCalaireId(calaireArchivoId: string): 
   const found = result.files?.find((f) => Boolean(f.id))
   if (!found?.id) return null
   return { id: found.id, size: found.size ? Number(found.size) : 0 }
+}
+
+export type GoogleDriveFileMetadata = {
+  id: string
+  trashed: boolean
+  size: number | null
+  md5Checksum: string | null
+  sha256Checksum: string | null
+  appProperties: Record<string, string>
+}
+
+/**
+ * Consulta metadatos e integridad de un archivo en Drive (`files.get`).
+ * Devuelve `null` cuando Drive responde 404 (inexistente o sin acceso) y lanza
+ * `GoogleDriveHttpError` ante otros códigos de error (falla cerrado).
+ */
+export async function getGoogleDriveFileMetadata(fileId: string): Promise<GoogleDriveFileMetadata | null> {
+  const accessToken = await getAccessToken()
+  const url = new URL(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`)
+  url.searchParams.set('fields', 'id,trashed,size,md5Checksum,sha256Checksum,appProperties')
+  url.searchParams.set('supportsAllDrives', 'true')
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } })
+  if (response.status === 404) return null
+  const body = (await response.json().catch(() => null)) as {
+    id?: string
+    trashed?: boolean
+    size?: string
+    md5Checksum?: string
+    sha256Checksum?: string
+    appProperties?: Record<string, string>
+    error?: { message?: string }
+  } | null
+  if (!response.ok || !body?.id) {
+    throw new GoogleDriveHttpError(response.status, driveErrorMessage(body, 'Google Drive no devolvió los metadatos del archivo.'))
+  }
+  const parsedSize = body.size !== undefined && body.size !== null ? Number(body.size) : null
+  return {
+    id: body.id,
+    trashed: Boolean(body.trashed),
+    size: parsedSize !== null && Number.isFinite(parsedSize) ? parsedSize : null,
+    md5Checksum: body.md5Checksum ?? null,
+    sha256Checksum: body.sha256Checksum ?? null,
+    appProperties: body.appProperties ?? {},
+  }
 }
 
 /** Manda el archivo a la papelera de Drive (recuperable; no es borrado definitivo). */

@@ -1,8 +1,17 @@
-import { getFunctionName } from 'convex/server'
+import { createHash } from 'node:crypto'
+import { getFunctionName, type FunctionArgs } from 'convex/server'
+import { api } from '../../convex/_generated/api'
+import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import schema from '../../convex/schema'
 
 vi.mock('server-only', () => ({}))
 vi.mock('@workos-inc/authkit-nextjs', () => ({ withAuth: vi.fn(async () => ({ accessToken: 'tok' })) }))
+
+const convexModules = import.meta.glob('../../convex/**/*.ts')
+for (const k of Object.keys(convexModules)) {
+  if (k.endsWith('.test.ts')) delete convexModules[k]
+}
 
 type Fila = Record<string, unknown>
 const db = new Map<string, Fila>()
@@ -19,14 +28,68 @@ function pdfBytes(tamano: number) {
   return bytes
 }
 let heredados: Fila[] = []
+let heredadosSinBinario: Fila[] = []
+let reclamos = new Map<string, string>()
+let errorMarcarCopiado: Error | null = null
+let interceptarLiberacion: (() => boolean) | null = null
+let confirmacionTardia: FunctionArgs<typeof api.archivos.index.marcarCopiadoADrive> | null = null
+let onMarcarCopiado: ((args: Fila) => void) | null = null
+let estadoArchivoOverride: ((archivoId: string) => Fila | null) | null = null
+let candidatosDepuracionResp: Fila | null = null
 const copiasMarcadas: Fila[] = []
+const reclamosLiberados: Fila[] = []
+const depuracionLlamadas: Fila[] = []
+const verificacionesRegistradas: Fila[] = []
+let convexReal: ReturnType<ReturnType<typeof convexTest>['withIdentity']> | null = null
 
 vi.mock('convex/nextjs', () => ({
   fetchMutation: vi.fn(async (ref: never, args: Fila) => {
     const nombre = getFunctionName(ref)
+    if (convexReal) {
+      if (errorMarcarCopiado && nombre.endsWith('marcarCopiadoADrive')) {
+        confirmacionTardia = args as FunctionArgs<typeof api.archivos.index.marcarCopiadoADrive>
+        throw errorMarcarCopiado
+      }
+      return (convexReal.mutation as (r: unknown, a: unknown) => Promise<unknown>)(ref, args)
+    }
+    if (nombre.endsWith('reclamarCopiaADrive')) {
+      const id = String(args.archivoId)
+      const ejecucionId = String(args.ejecucionId)
+      const actual = reclamos.get(id)
+      if (actual && actual !== ejecucionId) return { reclamado: false, motivo: 'en_curso' }
+      reclamos.set(id, ejecucionId)
+      return { reclamado: true, motivo: null }
+    }
+    if (nombre.endsWith('liberarReclamoCopia')) {
+      const id = String(args.archivoId)
+      if (interceptarLiberacion) return interceptarLiberacion()
+      const liberado = reclamos.get(id) === String(args.ejecucionId)
+      if (liberado) reclamos.delete(id)
+      reclamosLiberados.push(args)
+      return liberado
+    }
     if (nombre.endsWith('marcarCopiadoADrive')) {
+      if (onMarcarCopiado) onMarcarCopiado(args)
+      if (errorMarcarCopiado) throw errorMarcarCopiado
       copiasMarcadas.push(args)
+      reclamos.delete(String(args.archivoId))
       return null
+    }
+    if (nombre.endsWith('depurarStorageMigrado')) {
+      depuracionLlamadas.push(args)
+      const verificados = (args.verificados as Array<{ archivoId: string; tamanoVerificado: number }>) ?? []
+      return {
+        borrados: verificados.map((v) => v.archivoId),
+        sinBinarioIds: [],
+        rechazadosRevalidacion: [],
+        omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+        bytesRecuperables: verificados.reduce((acc, v) => acc + v.tamanoVerificado, 0),
+        porEntidad: {},
+      }
+    }
+    if (nombre.endsWith('registrarVerificacionDrive')) {
+      verificacionesRegistradas.push(args)
+      return { ok: true }
     }
     if (nombre.endsWith('crearArchivoPendiente')) {
       const id = `arch${++siguiente}`
@@ -75,6 +138,7 @@ vi.mock('convex/nextjs', () => ({
     return null
   }),
   fetchQuery: vi.fn(async (ref: never, args: Fila) => {
+    if (convexReal) return (convexReal.query as (r: unknown, a: unknown) => Promise<unknown>)(ref, args)
     const nombre = getFunctionName(ref)
     const fila = db.get(String(args.archivoId))
     if (nombre.endsWith('sesionSubida')) {
@@ -94,7 +158,46 @@ vi.mock('convex/nextjs', () => ({
         (fila.estado === 'fallido' && fila.retiradoPor === 'sistema:subida-abandonada')
       return { estado: fila.estado, caducado }
     }
-    if (nombre.endsWith('heredadosPendientesDeCopia')) return { pendientes: heredados, revisados: heredados.length, cursor: null }
+    if (nombre.endsWith('estadoArchivoMigracion')) {
+      const id = String(args.archivoId)
+      if (estadoArchivoOverride) return estadoArchivoOverride(id)
+      const marcado = copiasMarcadas.find((c) => c.archivoId === id)
+      if (marcado) {
+        return { archivoId: id, proveedor: 'drive', estado: 'activo', driveFileId: marcado.driveFileId, copiaReclamadaPor: null }
+      }
+      return { archivoId: id, proveedor: 'convex', estado: 'activo', driveFileId: null, copiaReclamadaPor: reclamos.get(id) ?? null }
+    }
+    if (nombre.endsWith('candidatosDepuracionStorage')) {
+      return (
+        candidatosDepuracionResp ?? {
+          antiguedadMinimaDias: args.antiguedadMinimaDias ?? 7,
+          revisados: 0,
+          candidatos: [],
+          candidatosReverificacion: [],
+          sinBinarioIds: [],
+          bloqueadosDominio: [],
+          omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+          fueraDeAlcance: { sinVerificacionPreHito4: 0, superaLimiteTamano: 0 },
+          cursor: null,
+          terminado: true,
+        }
+      )
+    }
+    if (nombre.endsWith('heredadosPendientesDeCopia')) {
+      const inicio = typeof args.cursor === 'string' && args.cursor ? Number(args.cursor) : 0
+      const limite = typeof args.limite === 'number' ? args.limite : heredados.length || 20
+      const fin = Math.min(inicio + limite, heredados.length)
+      const pendientes = heredados.slice(inicio, fin)
+      const sinBinario = inicio === 0 ? heredadosSinBinario : []
+      const terminado = fin >= heredados.length
+      return {
+        pendientes,
+        sinBinario,
+        revisados: pendientes.length + sinBinario.length,
+        cursor: terminado ? null : String(fin),
+        terminado,
+      }
+    }
     return null
   }),
 }))
@@ -104,13 +207,21 @@ const MiB = 1024 * 1024
 type Llamada = { url: string; init?: RequestInit }
 let llamadas: Llamada[] = []
 let recibidosDrive = 0
+let partesSubidas: Uint8Array[] = []
 let vinculoDrive = 'arch1'
+let driveChecksumOverride: { md5Checksum?: string | null; sha256Checksum?: string | null } | null = null
+let driveMetaById = new Map<string, Fila | '404' | 'error'>()
+let driveFileSeq = 0
 
 function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
   const u = String(url)
   llamadas.push({ url: u, init })
   if (u.startsWith('https://oauth2.googleapis.com/token')) return Promise.resolve(Response.json({ access_token: 'at', expires_in: 3600 }))
-  if (u.includes('uploadType=resumable')) return Promise.resolve(new Response(null, { status: 200, headers: { location: SESION } }))
+  if (u.includes('uploadType=resumable')) {
+    recibidosDrive = 0
+    partesSubidas = []
+    return Promise.resolve(new Response(null, { status: 200, headers: { location: SESION } }))
+  }
   if (u === SESION) {
     expect(init?.redirect).toBe('manual')
     const rango = new Headers(init?.headers).get('content-range') ?? ''
@@ -121,19 +232,40 @@ function fetchDrive(url: string | URL, init?: RequestInit): Promise<Response> {
     }
     const [, ini, fin, total] = rango.match(/bytes (\d+)-(\d+)\/(\d+)/) ?? []
     if (Number(ini) !== recibidosDrive) return Promise.resolve(new Response('mal', { status: 400 }))
+    if (init?.body instanceof Uint8Array) partesSubidas.push(init.body)
     recibidosDrive = Number(fin) + 1
     if (recibidosDrive < Number(total)) return Promise.resolve(new Response(null, { status: 308, headers: { range: `bytes=0-${fin}` } }))
-    return Promise.resolve(Response.json({ id: 'drive-file-1', size: total }))
+    const completo = Buffer.concat(partesSubidas.map((p) => Buffer.from(p)))
+    const md5Checksum = driveChecksumOverride !== null
+      ? driveChecksumOverride.md5Checksum
+      : createHash('md5').update(completo).digest('hex')
+    const sha256Checksum = driveChecksumOverride !== null
+      ? driveChecksumOverride.sha256Checksum
+      : createHash('sha256').update(completo).digest('hex')
+    const id = `drive-file-${++driveFileSeq}`
+    return Promise.resolve(Response.json({ id, size: total, md5Checksum, sha256Checksum }))
   }
-  if (/\/drive\/v3\/files\/[^/?]+\?/.test(u) && u.includes('fields=appProperties')) {
-    return Promise.resolve(Response.json({ appProperties: { calaireArchivoId: vinculoDrive } }))
-  }
-  if (u.includes('alt=media')) {
-    const range = new Headers(init?.headers).get('range')
-    return Promise.resolve(new Response('contenido', { status: range ? 206 : 200, headers: { 'content-length': '9', ...(range ? { 'content-range': 'bytes 0-8/9' } : {}) } }))
+  const matchGet = u.match(/\/drive\/v3\/files\/([^/?]+)\?/)
+  if (matchGet && (!init?.method || init.method === 'GET')) {
+    const fileId = decodeURIComponent(matchGet[1])
+    if (u.includes('alt=media')) {
+      const range = new Headers(init?.headers).get('range')
+      return Promise.resolve(new Response('contenido', { status: range ? 206 : 200, headers: { 'content-length': '9', ...(range ? { 'content-range': 'bytes 0-8/9' } : {}) } }))
+    }
+    if (driveMetaById.has(fileId)) {
+      const entry = driveMetaById.get(fileId)!
+      if (entry === '404') return Promise.resolve(new Response('not found', { status: 404 }))
+      if (entry === 'error') return Promise.resolve(new Response('drive unavailable', { status: 503 }))
+      return Promise.resolve(Response.json(entry))
+    }
+    if (u.includes('fields=appProperties')) {
+      return Promise.resolve(Response.json({ appProperties: { calaireArchivoId: vinculoDrive } }))
+    }
+    // Fallback por defecto de files.get (cuando no hay override en driveMetaById).
+    return Promise.resolve(Response.json({ id: fileId, trashed: false, size: '8', md5Checksum: null, sha256Checksum: null, appProperties: {} }))
   }
   if (init?.method === 'PATCH') return Promise.resolve(Response.json({ id: 'drive-file-1', trashed: true }))
-  if (u.startsWith('https://storage.test/')) return Promise.resolve(new Response('heredado', { status: 200 }))
+  if (u.startsWith('https://storage.test/') || u.includes('/api/storage/')) return Promise.resolve(new Response('heredado', { status: 200 }))
   if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) {
     const nombre = new URL(u).searchParams.get('q')?.match(/name = '([^']+)'/)?.[1]
     return Promise.resolve(Response.json({ files: nombre && carpetasDrive.has(nombre) ? [{ id: `carpeta-${nombre}` }] : [] }))
@@ -151,13 +283,29 @@ beforeEach(() => {
   siguiente = 0
   llamadas = []
   recibidosDrive = 0
+  partesSubidas = []
   acceso = null
   referencia = null
   denegarReferencia = false
   fallarAvance = false
   carpetasDrive.clear()
   heredados = []
+  heredadosSinBinario = []
+  reclamos = new Map()
+  interceptarLiberacion = null
+  confirmacionTardia = null
+  errorMarcarCopiado = null
+  onMarcarCopiado = null
+  estadoArchivoOverride = null
+  candidatosDepuracionResp = null
+  driveChecksumOverride = null
+  driveMetaById = new Map()
+  driveFileSeq = 0
+  convexReal = null
   copiasMarcadas.length = 0
+  reclamosLiberados.length = 0
+  depuracionLlamadas.length = 0
+  verificacionesRegistradas.length = 0
   vinculoDrive = 'arch1'
   files.limpiarCacheCarpetas()
   files.limpiarCachesDescarga()
@@ -464,14 +612,14 @@ describe('F4 robustez de la subida (#9, #10, #12)', () => {
   })
 
   test('#9: subida desde el servidor con 308 sin avance termina (sin bucle infinito)', async () => {
-    heredados = [{ archivoId: 'h9', nombre: 'n.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h9' }]
+    heredados = [{ archivoId: 'h9', nombre: 'n.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: null, storageUrl: 'https://storage.test/h9' }]
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => (String(url) === SESION ? new Response(null, { status: 308 }) : fetchDrive(url, init))))
     const r = await files.copiarHeredadosADrive({ dryRun: false })
     expect(r.fallidos).toEqual([{ archivoId: 'h9', error: 'Google Drive no confirmó el avance de la subida.' }])
   })
 
   test('#9: un heredado de 0 bytes no se intenta copiar', async () => {
-    heredados = [{ archivoId: 'h0', nombre: 'vacio.pdf', mimeType: 'application/pdf', tamano: 0, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h0' }]
+    heredados = [{ archivoId: 'h0', nombre: 'vacio.pdf', mimeType: 'application/pdf', tamano: 0, rondaId: null, rondaCodigo: null, entidadTipo: null, storageUrl: 'https://storage.test/h0' }]
     const r = await files.copiarHeredadosADrive({ dryRun: false })
     expect(r.fallidos).toEqual([{ archivoId: 'h0', error: 'Archivo vacío: no se copia.' }])
     expect(llamadas.some((l) => l.url.includes('storage.test'))).toBe(false)
@@ -567,25 +715,598 @@ describe('contentDisposition', () => {
 })
 
 describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
-  test('dryRun por defecto: lista sin descargar ni subir y sin exponer URLs', async () => {
-    heredados = [{ archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' }]
+  test('dryRun por defecto: inventario accionable por entidad y sinBinario, sin descargar ni exponer URLs', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', rondaCodigo: 'R-2026-01', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' },
+      { archivoId: 'h2', nombre: 'cert.pdf', mimeType: 'application/pdf', tamano: 12, rondaId: 'r1', rondaCodigo: 'R-2026-01', entidadTipo: 'ptCertificados', storageUrl: null },
+    ]
+    heredadosSinBinario = [{ archivoId: 'h3', nombre: 'roto.pdf', entidadTipo: 'sgcEvidenciaVersiones' }]
     const r = await files.copiarHeredadosADrive()
     expect(r.dryRun).toBe(true)
     expect(JSON.stringify(r)).not.toContain('storage.test')
     expect(llamadas.some((l) => l.url.includes('storage.test') || l.url.includes('upload'))).toBe(false)
-    expect(r.resumen).toEqual({ pendientes: 1, bytes: 8, copiados: 0, fallidos: 0 })
+    expect(r.resumen).toEqual({
+      pendientes: 1,
+      bytes: 8,
+      sinBinario: 2,
+      superaLimiteTamano: 0,
+      copiados: 0,
+      omitidos: 0,
+      fallidos: 0,
+      reconciliar: 0,
+      porEntidad: {
+        sgcEvidenciaVersiones: { pendientes: 1, bytes: 8, sinBinario: 1 },
+        ptCertificados: { pendientes: 0, bytes: 0, sinBinario: 1 },
+      },
+    })
     expect(r).toMatchObject({ cursor: null, terminado: true })
   })
 
-  test('copia, valida tamaño y marca; los fallos no detienen el lote', async () => {
+  test('copia usando código de ronda en carpeta legible, verifica MD5/SHA-256 y guarda resúmenes', async () => {
     heredados = [
-      { archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' },
-      { archivoId: 'h2', nombre: 'roto.pdf', mimeType: 'application/pdf', tamano: 99, rondaId: null, entidadTipo: null, storageUrl: 'https://storage.test/h2' },
+      { archivoId: 'h1', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: 'r1', rondaCodigo: 'R-2026-01', entidadTipo: 'sgcEvidenciaVersiones', storageUrl: 'https://storage.test/h1' },
+      { archivoId: 'h2', nombre: 'roto.pdf', mimeType: 'application/pdf', tamano: 99, rondaId: null, rondaCodigo: null, entidadTipo: null, storageUrl: 'https://storage.test/h2' },
     ]
     const r = await files.copiarHeredadosADrive({ dryRun: false })
     expect(r.copiados).toEqual(['h1'])
     expect(r.fallidos).toEqual([{ archivoId: 'h2', error: 'El tamaño descargado no coincide.' }])
-    expect(copiasMarcadas).toEqual([{ servidor: process.env.ARCHIVOS_SERVER_SECRET, archivoId: 'h1', driveFileId: 'drive-file-1', driveFolderId: 'carpeta-sgcEvidenciaVersiones', tamano: 8 }])
+
+    const carpetasCreadas = llamadas
+      .filter((l) => l.url.includes('/drive/v3/files') && l.init?.method === 'POST' && !l.url.includes('upload'))
+      .map((l) => JSON.parse(String(l.init?.body)).name)
+    expect(carpetasCreadas).toEqual(['Archivos de la aplicación', 'Migrados', 'Rondas', 'R-2026-01', 'sgcEvidenciaVersiones'])
+    expect(carpetasCreadas).not.toContain('r1')
+
+    const sesion = llamadas.find((l) => l.url.includes('uploadType=resumable'))!
+    expect(new URL(sesion.url).searchParams.get('fields')).toContain('md5Checksum')
+    expect(new URL(sesion.url).searchParams.get('fields')).toContain('sha256Checksum')
+
+    const esperadoMd5 = createHash('md5').update('heredado').digest('hex')
+    const esperadoSha256 = createHash('sha256').update('heredado').digest('hex')
+    expect(copiasMarcadas).toEqual([
+      expect.objectContaining({
+        servidor: process.env.ARCHIVOS_SERVER_SECRET,
+        archivoId: 'h1',
+        driveFileId: 'drive-file-1',
+        driveFolderId: 'carpeta-sgcEvidenciaVersiones',
+        tamano: 8,
+        md5: esperadoMd5,
+        sha256: esperadoSha256,
+        ejecucionId: expect.any(String),
+      }),
+    ])
+  })
+
+  test('M7 / Hito 4: dos ejecuciones concurrentes contra Convex real (convex-test) no duplican la subida en Drive', async () => {
+    const t = convexTest(schema, convexModules)
+    const archivoId = await t.run(async (ctx) => {
+      const rondaId = await ctx.db.insert('rondas', {
+        codigo: 'R-CONC-01',
+        nombre: 'Ronda concurrencia',
+        estado: 'activa',
+        createdAt: 0,
+      })
+      const storageId = await ctx.storage.store(new Blob(['heredado'], { type: 'application/pdf' }))
+      return ctx.db.insert('archivos', {
+        proveedor: 'convex',
+        driveFileId: null,
+        driveFolderId: null,
+        storageId,
+        nombre: 'concurrente.pdf',
+        mimeType: 'application/pdf',
+        tamano: 8,
+        rondaId,
+        entidadTipo: 'ptCertificados',
+        entidadId: 'c1',
+        visibilidad: 'interna',
+        rondaParticipanteId: null,
+        estado: 'activo',
+        subidoPor: 's',
+        subidoAt: 100,
+      })
+    })
+    convexReal = t.withIdentity({ subject: 'admin-conc', email: 'admin@calaire.test', role: 'admin' })
+
+    const [r1, r2] = await Promise.all([
+      files.copiarHeredadosADrive({ dryRun: false }),
+      files.copiarHeredadosADrive({ dryRun: false }),
+    ])
+    const totalCopiados = [...r1.copiados, ...r2.copiados]
+    const totalOmitidos = [...r1.omitidos, ...r2.omitidos]
+    expect(totalCopiados).toEqual([archivoId])
+    expect(totalOmitidos).toEqual([archivoId])
+    expect(llamadas.filter((l) => l.url.includes('uploadType=resumable'))).toHaveLength(1)
+
+    const final = await t.run((ctx) => ctx.db.get(archivoId))
+    expect(final?.proveedor).toBe('drive')
+    expect(final?.driveFileId).toBe('drive-file-1')
+    expect(final?.copiaReclamadaPor).toBeNull()
+  })
+
+  test('B2: si marcarCopiadoADrive falla tras aplicarse en Convex, relee estado, NO manda a la papelera y lo cuenta como copiado', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'timeout-confirmado.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+    // Simula que la mutación sí aplicó el cambio en Convex antes de perder la respuesta por timeout.
+    onMarcarCopiado = (args) => {
+      copiasMarcadas.push(args)
+    }
+    errorMarcarCopiado = new Error('Timeout de red tras confirmar')
+
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.copiados).toEqual(['h1'])
+    expect(r.fallidos).toEqual([])
+    expect(r.reconciliar).toEqual([])
+    // CRÍTICO: NO mandó el archivo confirmado a la papelera de Drive.
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(false)
+    expect(reclamosLiberados).toHaveLength(0)
+  })
+
+  test('B2: si marcarCopiadoADrive falla y la relectura también falla, NO manda a la papelera e informa ambos ids para reconciliación', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'estado-incierto.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+    errorMarcarCopiado = new Error('Timeout de red')
+    estadoArchivoOverride = () => {
+      throw new Error('Convex no responde al releer')
+    }
+
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.copiados).toEqual([])
+    expect(r.reconciliar).toEqual([
+      expect.objectContaining({ archivoId: 'h1', driveFileId: 'drive-file-1' }),
+    ])
+    expect(r.fallidos).toEqual([
+      expect.objectContaining({ archivoId: 'h1', driveFileId: 'drive-file-1' }),
+    ])
+    expect(r.resumen.reconciliar).toBe(1)
+    // CRÍTICO: estado incierto => NO mandar a la papelera.
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(false)
+  })
+
+  test('B2: solo manda a la papelera y libera el reclamo cuando la relectura confirma que el registro sigue en convex', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'fallo-marcado.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+    errorMarcarCopiado = new Error('Fallo transitorio de Convex')
+    const r = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(r.copiados).toEqual([])
+    expect(r.reconciliar).toEqual([])
+    expect(r.fallidos).toEqual([{ archivoId: 'h1', error: expect.stringMatching(/No fue posible completar|Fallo transitorio/i) }])
+    const patch = llamadas.find((l) => l.init?.method === 'PATCH')
+    expect(patch?.url).toContain('/files/drive-file-1')
+    expect(JSON.parse(String(patch?.init?.body))).toEqual({ trashed: true })
+    expect(reclamosLiberados).toHaveLength(1)
+    expect(reclamos.size).toBe(0)
+  })
+
+  test('N2: libera el reclamo antes de que Drive reciba la orden y Convex rechaza la confirmación tardía', async () => {
+    const t = convexTest(schema, convexModules)
+    const archivoId = await t.run(async (ctx) => ctx.db.insert('archivos', {
+      proveedor: 'convex', storageId: await ctx.storage.store(new Blob(['heredado'])),
+      nombre: 'tardio.pdf', mimeType: 'application/pdf', tamano: 8, visibilidad: 'interna',
+      estado: 'activo', subidoPor: 's', subidoAt: 1,
+    }))
+    const admin = t.withIdentity({ subject: 'admin', role: 'admin' })
+    convexReal = admin
+    errorMarcarCopiado = new Error('Timeout antes de confirmar')
+    let rechazo: unknown
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'PATCH' && confirmacionTardia) {
+        rechazo = await admin.mutation(api.archivos.index.marcarCopiadoADrive, confirmacionTardia).catch((e: unknown) => e)
+      }
+      return fetchDrive(url, init)
+    }))
+
+    const real = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(real.reconciliar).toEqual([])
+    expect(real.fallidos).toHaveLength(1)
+    expect(rechazo).toBeInstanceOf(Error)
+    expect((rechazo as Error).message).toMatch(/ya no pertenece/)
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ proveedor: 'convex', copiaReclamadaPor: null })
+  })
+
+  test.each(['rechazada', 'incierta'])('N2: conserva la copia y pide reconciliar si la liberación fue %s', async (caso) => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'incierto.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+    errorMarcarCopiado = new Error('Timeout antes de confirmar')
+    interceptarLiberacion = () => {
+      if (caso === 'incierta') throw new Error('Timeout al liberar')
+      return false
+    }
+    const real = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(real.reconciliar).toEqual([{ archivoId: 'h1', driveFileId: 'drive-file-1', motivo: expect.stringMatching(/liberación del reclamo/) }])
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(false)
+  })
+
+  test('I2: si la respuesta resumable omite checksums, consulta files.get antes de rechazar (éxito y fallo cerrado)', async () => {
+    const md5Ok = createHash('md5').update('heredado').digest('hex')
+    const sha256Ok = createHash('sha256').update('heredado').digest('hex')
+    heredados = [
+      { archivoId: 'h1', nombre: 'sin-checksum-en-upload.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+    ]
+
+    // Camino 1: la subida resumable omite resúmenes, pero files.get sí los devuelve -> éxito.
+    driveChecksumOverride = { md5Checksum: null, sha256Checksum: null }
+    driveMetaById.set('drive-file-1', {
+      id: 'drive-file-1',
+      trashed: false,
+      size: '8',
+      md5Checksum: md5Ok,
+      sha256Checksum: sha256Ok,
+      appProperties: { calaireArchivoId: 'h1' },
+    })
+    const rOk = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(rOk.copiados).toEqual(['h1'])
+    expect(rOk.fallidos).toEqual([])
+    expect(llamadas.some((l) => l.url.includes('/drive/v3/files/drive-file-1?') && l.url.includes('md5Checksum'))).toBe(true)
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(false)
+
+    // Camino 2: ni la subida ni files.get devuelven resumen -> falla cerrado y manda a la papelera.
+    llamadas = []
+    copiasMarcadas.length = 0
+    driveMetaById.set('drive-file-2', {
+      id: 'drive-file-2',
+      trashed: false,
+      size: '8',
+      md5Checksum: null,
+      sha256Checksum: null,
+      appProperties: { calaireArchivoId: 'h1' },
+    })
+    const rFail = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(rFail.copiados).toEqual([])
+    expect(rFail.fallidos).toEqual([{ archivoId: 'h1', error: expect.stringMatching(/no devolvió resumen de integridad/) }])
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(true)
+
+    // Camino 3: resumen distinto -> rechaza y manda a la papelera.
+    llamadas = []
+    driveChecksumOverride = { md5Checksum: '0'.repeat(32), sha256Checksum: 'f'.repeat(64) }
+    const rDiff = await files.copiarHeredadosADrive({ dryRun: false })
+    expect(rDiff.copiados).toEqual([])
+    expect(rDiff.fallidos).toEqual([{ archivoId: 'h1', error: expect.stringMatching(/resumen (SHA-256|MD5) en Drive no coincide/) }])
+    expect(llamadas.some((l) => l.init?.method === 'PATCH')).toBe(true)
+  })
+
+  test('I1: corta el lote por maxBytes devolviendo cursor real (nunca "continuar") y reanuda sin saltar filas', async () => {
+    heredados = [
+      { archivoId: 'h1', nombre: 'uno.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h1' },
+      { archivoId: 'h2', nombre: 'dos.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h2' },
+      { archivoId: 'h3', nombre: 'tres.pdf', mimeType: 'application/pdf', tamano: 8, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/h3' },
+    ]
+    const r1 = await files.copiarHeredadosADrive({ dryRun: false, maxBytes: 10 })
+    expect(r1.copiados).toEqual(['h1'])
+    expect(r1.detenidoPorBytes).toBe(true)
+    expect(r1.terminado).toBe(false)
+    expect(r1.cursor).toBe('1')
+    expect(r1.cursor).not.toBe('continuar')
+    expect(r1.resumen.bytes).toBe(8)
+    expect(llamadas.filter((l) => l.url.startsWith('https://storage.test/'))).toHaveLength(1)
+
+    const r2 = await files.copiarHeredadosADrive({ dryRun: false, maxBytes: 10, cursor: r1.cursor })
+    expect(r2.copiados).toEqual(['h2'])
+    expect(r2.detenidoPorBytes).toBe(true)
+    expect(r2.cursor).toBe('2')
+
+    const r3 = await files.copiarHeredadosADrive({ dryRun: false, maxBytes: 10, cursor: r2.cursor })
+    expect(r3.copiados).toEqual(['h3'])
+    expect(r3.terminado).toBe(true)
+    expect(r3.cursor).toBeNull()
+
+    // Archivo individual mayor a maxBytes: falla sin descargar con arrayBuffer.
+    llamadas = []
+    heredados = [
+      { archivoId: 'h-big', nombre: 'gigante.pdf', mimeType: 'application/pdf', tamano: 100, rondaId: null, rondaCodigo: null, entidadTipo: 'registrosSgc', storageUrl: 'https://storage.test/big' },
+    ]
+    const rBig = await files.copiarHeredadosADrive({ dryRun: false, maxBytes: 10 })
+    expect(rBig.copiados).toEqual([])
+    expect(rBig.fallidos).toEqual([{ archivoId: 'h-big', error: expect.stringMatching(/límite de memoria por lote/) }])
+    expect(llamadas.some((l) => l.url.startsWith('https://storage.test/'))).toBe(false)
+  })
+})
+
+describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () => {
+  const md5Ok = createHash('md5').update('heredado').digest('hex')
+  const sha256Ok = createHash('sha256').update('heredado').digest('hex')
+
+  test('B1 + M4 + M5: verifica cada candidato en Drive en seco y real, rechaza los 5 motivos, desduplica bytesRecuperables y exige antiguedadMinimaDias >= 1', async () => {
+    await expect(files.depurarStorageHeredado({ antiguedadMinimaDias: 0 })).rejects.toMatchObject({ status: 400 })
+    expect(llamadas).toHaveLength(0)
+
+    const candidatos = [
+        { archivoId: 'ok1', storageId: 'st-shared', driveFileId: 'drv-ok1', nombre: 'a.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
+        { archivoId: 'ok2', storageId: 'st-shared', driveFileId: 'drv-ok2', nombre: 'b.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
+        { archivoId: 'c-papelera', storageId: 'st-p', driveFileId: 'drv-papelera', nombre: 'p.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
+        { archivoId: 'c-404', storageId: 'st-404', driveFileId: 'drv-404', nombre: 'n.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
+        { archivoId: 'c-hash', storageId: 'st-h', driveFileId: 'drv-hash', nombre: 'h.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
+        { archivoId: 'c-size', storageId: 'st-s', driveFileId: 'drv-size', nombre: 's.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
+        { archivoId: 'c-vinc', storageId: 'st-v', driveFileId: 'drv-vinc', nombre: 'v.pdf', entidadTipo: 'ptInformes', tamano: 8, tamanoStorage: 8, md5: md5Ok, sha256: sha256Ok, copiadoADriveAt: 1000 },
+    ]
+    candidatosDepuracionResp = {
+      antiguedadMinimaDias: 7,
+      revisados: 7,
+      candidatos: candidatos.map((c) => {
+        const archivosRequeridos = candidatos.filter((a) => a.storageId === c.storageId)
+        return { ...c, archivosRequeridos, archivosPendientes: archivosRequeridos.map((a) => a.archivoId) }
+      }),
+      candidatosReverificacion: [],
+      sinBinarioIds: [],
+      bloqueadosDominio: [],
+      omitidos: { sinVerificacion: 1, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+      fueraDeAlcance: { sinVerificacionPreHito4: 1, superaLimiteTamano: 2 },
+      cursor: null,
+      terminado: true,
+    }
+
+    driveMetaById.set('drv-ok1', { id: 'drv-ok1', trashed: false, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'ok1' } })
+    driveMetaById.set('drv-ok2', { id: 'drv-ok2', trashed: false, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'ok2' } })
+    driveMetaById.set('drv-papelera', { id: 'drv-papelera', trashed: true, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'c-papelera' } })
+    driveMetaById.set('drv-404', '404')
+    driveMetaById.set('drv-hash', { id: 'drv-hash', trashed: false, size: '8', md5Checksum: '0'.repeat(32), sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'c-hash' } })
+    driveMetaById.set('drv-size', { id: 'drv-size', trashed: false, size: '999', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'c-size' } })
+    driveMetaById.set('drv-vinc', { id: 'drv-vinc', trashed: false, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'otro-id' } })
+
+    // Modo seco: verifica en Drive, NO llama a depurarStorageMigrado, desduplica bytes de st-shared (8, no 16).
+    const seco = await files.depurarStorageHeredado({ dryRun: true })
+    expect(seco.dryRun).toBe(true)
+    expect(depuracionLlamadas).toHaveLength(0)
+    if (!('elegibles' in seco) || !seco.elegibles || !seco.resumen) throw new Error('esperaba resultado de depuración')
+    expect(seco.elegibles.map((e) => e.archivoId)).toEqual(['ok1', 'ok2'])
+    expect(seco.resumen.bytesRecuperables).toBe(8)
+    expect(seco.omitidosDrive).toEqual({
+      en_papelera: 1,
+      no_existe: 1,
+      resumen_distinto: 1,
+      tamano_distinto: 1,
+      sin_vinculo: 1,
+      error_drive: 0,
+    })
+    expect(seco.rechazadosDrive).toEqual([
+      { archivoId: 'c-papelera', driveFileId: 'drv-papelera', motivo: 'en_papelera' },
+      { archivoId: 'c-404', driveFileId: 'drv-404', motivo: 'no_existe' },
+      { archivoId: 'c-hash', driveFileId: 'drv-hash', motivo: 'resumen_distinto' },
+      { archivoId: 'c-size', driveFileId: 'drv-size', motivo: 'tamano_distinto' },
+      { archivoId: 'c-vinc', driveFileId: 'drv-vinc', motivo: 'sin_vinculo' },
+    ])
+    expect(seco.fueraDeAlcance).toEqual({ sinVerificacionPreHito4: 1, superaLimiteTamano: 2 })
+
+    // Modo real: solo envía ok1 y ok2 con sus comprobantes verificados a depurarStorageMigrado.
+    const real = await files.depurarStorageHeredado({ dryRun: false })
+    expect(depuracionLlamadas).toHaveLength(1)
+    expect(depuracionLlamadas[0].verificados).toEqual([
+      { archivoId: 'ok1', driveFileId: 'drv-ok1', tamanoVerificado: 8, md5Verificado: md5Ok, sha256Verificado: sha256Ok, appPropertyArchivoId: 'ok1' },
+      { archivoId: 'ok2', driveFileId: 'drv-ok2', tamanoVerificado: 8, md5Verificado: md5Ok, sha256Verificado: sha256Ok, appPropertyArchivoId: 'ok2' },
+    ])
+    if (!('borrados' in real)) throw new Error('esperaba resultado de depuración')
+    expect(real.borrados).toEqual(['ok1', 'ok2'])
+  })
+
+  test('M3: reverificarSinResumen contrasta Drive vs _storage y registra verificación sin borrar _storage', async () => {
+    candidatosDepuracionResp = {
+      antiguedadMinimaDias: 7,
+      revisados: 2,
+      candidatos: [],
+      candidatosReverificacion: [
+        { archivoId: 'pre-ok', storageId: 'st-pre1', storageUrl: 'https://storage.test/pre1', driveFileId: 'drv-pre-ok', tamano: 8, tamanoStorage: 8 },
+        { archivoId: 'pre-trash', storageId: 'st-pre2', storageUrl: 'https://storage.test/pre2', driveFileId: 'drv-pre-trash', tamano: 8, tamanoStorage: 8 },
+      ],
+      sinBinarioIds: [],
+      bloqueadosDominio: [],
+      omitidos: { sinVerificacion: 2, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+      fueraDeAlcance: { sinVerificacionPreHito4: 2, superaLimiteTamano: 0 },
+      cursor: null,
+      terminado: true,
+    }
+    driveMetaById.set('drv-pre-ok', { id: 'drv-pre-ok', trashed: false, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'pre-ok' } })
+    driveMetaById.set('drv-pre-trash', { id: 'drv-pre-trash', trashed: true, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: 'pre-trash' } })
+
+    const seco = await files.depurarStorageHeredado({ dryRun: true, reverificarSinResumen: true })
+    if (!('modo' in seco)) throw new Error('esperaba resultado de reverificación')
+    expect(seco.modo).toBe('reverificacion')
+    expect(seco.reverificables).toEqual([
+      { archivoId: 'pre-ok', driveFileId: 'drv-pre-ok', tamano: 8, md5: md5Ok, sha256: sha256Ok },
+    ])
+    expect(seco.rechazadosDrive).toEqual([
+      { archivoId: 'pre-trash', driveFileId: 'drv-pre-trash', motivo: 'en_papelera' },
+    ])
+    expect(verificacionesRegistradas).toHaveLength(0)
+    expect(depuracionLlamadas).toHaveLength(0)
+
+    const real = await files.depurarStorageHeredado({ dryRun: false, reverificarSinResumen: true })
+    if (!('modo' in real)) throw new Error('esperaba resultado de reverificación')
+    expect(real.reverificados).toEqual(['pre-ok'])
+    expect(verificacionesRegistradas).toEqual([
+      expect.objectContaining({
+        archivoId: 'pre-ok',
+        driveFileId: 'drv-pre-ok',
+        tamanoVerificado: 8,
+        md5: md5Ok,
+        sha256: sha256Ok,
+      }),
+    ])
+    expect(depuracionLlamadas).toHaveLength(0)
+  })
+
+  test('N1: incluye al archivo fuera de página y bloquea todo el binario compartido si uno está en papelera', async () => {
+    const t = convexTest(schema, convexModules)
+    const { storageId, archivoA, archivoB } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(['heredado']))
+      const subidoAt = Date.now() - 10 * 86_400_000
+      const base = {
+        proveedor: 'drive' as const, storageId, mimeType: 'application/pdf', tamano: 8,
+        visibilidad: 'interna' as const, estado: 'activo' as const, subidoPor: 's',
+        copiadoADriveAt: subidoAt, md5: md5Ok, sha256: sha256Ok,
+      }
+      const archivoA = await ctx.db.insert('archivos', { ...base, subidoAt, driveFileId: 'drv-compartido-a', nombre: 'a.pdf' })
+      const archivoB = await ctx.db.insert('archivos', { ...base, subidoAt: subidoAt + 1, driveFileId: 'drv-compartido-b', nombre: 'b.pdf' })
+      return { storageId, archivoA, archivoB }
+    })
+    convexReal = t.withIdentity({ subject: 'admin-n1', role: 'admin' })
+    const metaA = { id: 'drv-compartido-a', size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoA } }
+    const metaB = { id: 'drv-compartido-b', size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoB } }
+    driveMetaById.set(metaA.id, { ...metaA, trashed: false })
+    driveMetaById.set(metaB.id, { ...metaB, trashed: true })
+    const grupoRechazado = {
+      storageId, archivoIds: [archivoA, archivoB],
+      motivos: [{ archivoId: archivoB, driveFileId: metaB.id, motivo: 'en_papelera' }],
+    }
+    for (const dryRun of [true, false]) {
+      expect(await files.depurarStorageHeredado({ dryRun, limite: 1 })).toMatchObject({
+        elegibles: [], borrados: [], gruposRechazados: [grupoRechazado], resumen: { bytesRecuperables: 0 },
+      })
+      expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
+    }
+    driveMetaById.set(metaB.id, { ...metaB, trashed: false })
+    expect(await files.depurarStorageHeredado({ limite: 1 })).toMatchObject({
+      elegibles: [{ archivoId: archivoA }, { archivoId: archivoB }], resumen: { bytesRecuperables: 8 },
+    })
+    expect(await files.depurarStorageHeredado({ dryRun: false, limite: 1 })).toMatchObject({
+      borrados: [archivoA, archivoB], resumen: { bytesRecuperables: 8 },
+    })
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
+  })
+
+  test('N1 y N6: reparte más de 20 comprobantes en mutaciones sin dividir un grupo', async () => {
+    const t = convexTest(schema, convexModules)
+    const grupos = await t.run(async (ctx) => {
+      const grupos = []
+      for (const inicial of [0, 1]) {
+        const storageId = await ctx.storage.store(new Blob(['heredado']))
+        const archivos = []
+        for (let i = 0; i < 11; i++) {
+          const driveFileId = `drv-lote-${inicial}-${i}`
+          const archivoId = await ctx.db.insert('archivos', {
+            proveedor: 'drive', driveFileId, storageId, nombre: `lote-${i}.pdf`, tamano: 8,
+            mimeType: 'application/pdf', visibilidad: 'interna', estado: 'activo', subidoPor: 's',
+            subidoAt: i * 2 + inicial, copiadoADriveAt: 1, md5: md5Ok,
+          })
+          archivos.push({ archivoId, driveFileId })
+        }
+        grupos.push({ storageId, archivos })
+      }
+      return grupos
+    })
+    convexReal = t.withIdentity({ subject: 'admin-lotes', role: 'admin' })
+    for (const { archivoId, driveFileId } of grupos.flatMap((g) => g.archivos)) {
+      driveMetaById.set(driveFileId, { id: driveFileId, trashed: false, size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoId } })
+    }
+    const seco = await files.depurarStorageHeredado({ limite: 2 })
+    if (!('elegibles' in seco) || !seco.elegibles) throw new Error('esperaba resultado de depuración')
+    expect(seco.elegibles).toHaveLength(22)
+    const real = await files.depurarStorageHeredado({ dryRun: false, limite: 2 })
+    expect(real).toMatchObject({
+      borrados: seco.elegibles.map((a) => a.archivoId),
+      rechazadosRevalidacion: [],
+      resumen: { bytesRecuperables: 16 },
+    })
+    for (const { storageId } of grupos) {
+      expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
+    }
+  })
+
+  test('N8: anuncia las marcas sin binario en seco y solo limpia referencias con comprobante en real', async () => {
+    const t = convexTest(schema, convexModules)
+    const { storageId, archivoId, informeId } = await t.run(async (ctx) => {
+      const rondaId = await ctx.db.insert('rondas', { codigo: 'N8', nombre: 'N8', estado: 'activa', createdAt: 1 })
+      const storageId = await ctx.storage.store(new Blob(['heredado']))
+      const informeId = await ctx.db.insert('ptInformes', {
+        rondaId, rondaParticipanteId: null, storageId, nombreArchivo: 'informe.pdf', publicado: false, createdAt: 1, createdBy: 's',
+      })
+      const archivoId = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drv-sin-binario', storageId, nombre: 'informe.pdf',
+        mimeType: 'application/pdf', tamano: 8, entidadTipo: 'ptInformes', entidadId: informeId,
+        visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: 1, copiadoADriveAt: 1, md5: md5Ok,
+      })
+      await ctx.db.patch(informeId, { archivoId })
+      await ctx.storage.delete(storageId)
+      return { storageId, archivoId, informeId }
+    })
+    const admin = t.withIdentity({ subject: 'admin-n8', role: 'admin' })
+    convexReal = admin
+    const meta = { id: 'drv-sin-binario', size: '8', md5Checksum: md5Ok, appProperties: { calaireArchivoId: archivoId } }
+    await admin.mutation(api.archivos.index.depurarStorageMigrado, {
+      servidor: process.env.ARCHIVOS_SERVER_SECRET!, verificados: [], sinBinarioIds: [archivoId],
+    })
+    driveMetaById.set(meta.id, { ...meta, trashed: true })
+    expect(await files.depurarStorageHeredado({ dryRun: false })).toMatchObject({ sinBinarioIds: [], rechazadosDrive: [{ motivo: 'en_papelera' }] })
+    expect((await t.run((ctx) => ctx.db.get(archivoId)))?.storageBorradoAt).toBeUndefined()
+    expect(await t.run((ctx) => ctx.db.get(informeId))).toMatchObject({ archivoId, storageId })
+
+    driveMetaById.set(meta.id, { ...meta, trashed: false })
+    expect(await files.depurarStorageHeredado()).toMatchObject({ sinBinarioIds: [archivoId], borrados: [], resumen: { bytesRecuperables: 0 } })
+    expect(await t.run((ctx) => ctx.db.get(informeId))).toMatchObject({ archivoId, storageId })
+    expect(await files.depurarStorageHeredado({ dryRun: false })).toMatchObject({ sinBinarioIds: [archivoId], borrados: [] })
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ storageBorradoAt: expect.any(Number) })
+    expect(await t.run((ctx) => ctx.db.get(informeId))).toMatchObject({ archivoId, storageId: null })
+  })
+
+  test('B1 extremo a extremo (Next + convex-test): solo borra _storage de archivos verificados en Drive y conserva intactos los en papelera', async () => {
+    const t = convexTest(schema, convexModules)
+    const diezDiasAtras = Date.now() - 10 * 24 * 60 * 60 * 1000
+    const { archOk, archPapelera, sOk, sPapelera } = await t.run(async (ctx) => {
+      const sOk = await ctx.storage.store(new Blob(['heredado'], { type: 'application/pdf' }))
+      const sPapelera = await ctx.storage.store(new Blob(['heredado'], { type: 'application/pdf' }))
+      const archOk = await ctx.db.insert('archivos', {
+        proveedor: 'drive',
+        driveFileId: 'drv-e2e-ok',
+        driveFolderId: 'c',
+        storageId: sOk,
+        nombre: 'ok.pdf',
+        mimeType: 'application/pdf',
+        tamano: 8,
+        rondaId: null,
+        entidadTipo: 'registrosSgc',
+        entidadId: 'r1',
+        visibilidad: 'interna',
+        rondaParticipanteId: null,
+        estado: 'activo',
+        subidoPor: 's',
+        subidoAt: 1,
+        copiadoADriveAt: diezDiasAtras,
+        md5: md5Ok,
+        sha256: sha256Ok,
+      })
+      const archPapelera = await ctx.db.insert('archivos', {
+        proveedor: 'drive',
+        driveFileId: 'drv-e2e-trash',
+        driveFolderId: 'c',
+        storageId: sPapelera,
+        nombre: 'trash.pdf',
+        mimeType: 'application/pdf',
+        tamano: 8,
+        rondaId: null,
+        entidadTipo: 'registrosSgc',
+        entidadId: 'r2',
+        visibilidad: 'interna',
+        rondaParticipanteId: null,
+        estado: 'activo',
+        subidoPor: 's',
+        subidoAt: 2,
+        copiadoADriveAt: diezDiasAtras,
+        md5: md5Ok,
+        sha256: sha256Ok,
+      })
+      return { archOk, archPapelera, sOk, sPapelera }
+    })
+    convexReal = t.withIdentity({ subject: 'admin-e2e', email: 'admin@calaire.test', role: 'admin' })
+    driveMetaById.set('drv-e2e-ok', { id: 'drv-e2e-ok', trashed: false, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: archOk } })
+    driveMetaById.set('drv-e2e-trash', { id: 'drv-e2e-trash', trashed: true, size: '8', md5Checksum: md5Ok, sha256Checksum: sha256Ok, appProperties: { calaireArchivoId: archPapelera } })
+
+    // Modo seco primero: identifica exactamente qué borraría y qué rechaza en Drive, sin borrar nada.
+    const seco = await files.depurarStorageHeredado({ dryRun: true, antiguedadMinimaDias: 7 })
+    if (!('elegibles' in seco) || !seco.elegibles || !seco.resumen) throw new Error('esperaba resultado de depuración')
+    expect(seco.elegibles.map((e) => e.archivoId)).toEqual([archOk])
+    expect(seco.rechazadosDrive).toEqual([{ archivoId: archPapelera, driveFileId: 'drv-e2e-trash', motivo: 'en_papelera' }])
+    expect(await t.run((ctx) => ctx.storage.getUrl(sOk))).toBeTruthy()
+    expect(await t.run((ctx) => ctx.storage.getUrl(sPapelera))).toBeTruthy()
+
+    // Modo real: borra únicamente sOk y deja sPapelera intacto en _storage.
+    const real = await files.depurarStorageHeredado({ dryRun: false, antiguedadMinimaDias: 7 })
+    if (!('borrados' in real)) throw new Error('esperaba resultado de depuración')
+    expect(real.borrados).toEqual([archOk])
+    expect(real.rechazadosDrive).toEqual([{ archivoId: archPapelera, driveFileId: 'drv-e2e-trash', motivo: 'en_papelera' }])
+    expect(await t.run((ctx) => ctx.storage.getUrl(sOk))).toBeNull()
+    expect(await t.run((ctx) => ctx.storage.getUrl(sPapelera))).toBeTruthy()
   })
 })
 
