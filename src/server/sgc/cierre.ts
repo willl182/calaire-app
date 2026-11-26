@@ -36,9 +36,13 @@ export type DriveCierreCalidad = {
 }
 
 /**
- * Alimenta el diagnóstico del explorador (pendientes críticos y advertencias).
- * La decisión de cierre se toma en `evaluarTransicionesDocumentales`, que combina
- * el avance del expediente y el checklist operativo.
+ * Clasifica los pendientes documentales del explorador de Drive en bloqueantes,
+ * pendientes críticos y advertencias según la política de cada documento.
+ * `evaluarTransicionesDocumentales` aplica la regla de transición en Convex.
+ * Desde activa, pasar a documentación pendiente exige los requisitos operativos
+ * y muestra los pendientes documentales como avisos. Para cerrar deben cumplirse
+ * todos los requisitos operativos y documentales exigibles y estar vigente la
+ * aprobación de EVID-CIERRE.
  */
 export function evaluateDriveCierreCalidad(
   documentos: readonly DriveCierreRecursoInput[],
