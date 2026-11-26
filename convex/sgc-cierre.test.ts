@@ -29,7 +29,10 @@ type T = ReturnType<typeof nuevaPrueba>
 async function sembrarRondaLista(t: T, estado: 'activa' | 'documentacion_pendiente' = 'documentacion_pendiente') {
   const admin = t.withIdentity(adminIdentity)
   const now = Date.now()
-  const rondaId = await admin.mutation(api.rondas.index.createRonda, { codigo: 'R-CIERRE', nombre: 'Ronda cierre', estado })
+  // Una ronda nueva no puede nacer en documentación pendiente: se crea activa y, si la prueba
+  // parte de documentación pendiente, se coloca directamente en ese estado.
+  const rondaId = await admin.mutation(api.rondas.index.createRonda, { codigo: 'R-CIERRE', nombre: 'Ronda cierre', estado: 'activa' })
+  if (estado === 'documentacion_pendiente') await t.run((ctx) => ctx.db.patch(rondaId, { estado }))
   await admin.mutation(api.rondas.index.addContaminante, { rondaId, contaminante: 'CO', niveles: 1, replicas: 2 })
   const participante = await admin.mutation(api.rondas.index.addParticipante, {
     rondaId, workosUserId: 'user_01PARTICIPANTE0001', email: 'lab@calaire.test', participantProfile: 'member', participantCode: 'P01',
@@ -345,5 +348,18 @@ describe('paso a documentación pendiente en todas las entradas', () => {
     expect(await estadoRonda(t, rondaId)).toBe('documentacion_pendiente')
     await expect(entrada.cerrar(t, rondaId)).rejects.toThrow(/No se puede cerrar.*EVID-SALIDAS.*F-PSEA-13.*EVID-ENVIO.*EVID-CIERRE/)
     expect(await estadoRonda(t, rondaId)).toBe('documentacion_pendiente')
+  })
+})
+
+describe('alta de ronda: no nace en un estado documental', () => {
+  test('createRonda (rondas y agente) rechaza documentación pendiente y cerrada', async () => {
+    const t = nuevaPrueba()
+    await sembrarAgente(t)
+    const admin = t.withIdentity(adminIdentity)
+    for (const estado of ['documentacion_pendiente', 'cerrada'] as const) {
+      await expect(admin.mutation(api.rondas.index.createRonda, { codigo: `R-${estado}`, nombre: 'x', estado })).rejects.toThrow(/solo puede crearse en borrador o activa/)
+      await expect(t.mutation(api.agent.index.createRonda, { apiKey: API_KEY, codigo: `A-${estado}`, nombre: 'x', estado })).rejects.toThrow(/solo puede crearse en borrador o activa/)
+    }
+    await expect(admin.mutation(api.rondas.index.createRonda, { codigo: 'R-BORRADOR', nombre: 'x', estado: 'borrador' })).resolves.toBeTruthy()
   })
 })

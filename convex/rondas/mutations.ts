@@ -5,7 +5,7 @@ import { asignarReplicateCodeAlta, assertReplicateCodeManual, generateUniquePart
 import { getDirectorioByLookup, normalizeEmail } from './directorio'
 import { assertAllowedEstadoTransition } from './state'
 import { assertNivelesPTCuadran } from './ptLevels'
-import { assertTransicionDocumental } from '../sgc/cierre'
+import { assertEstadoInicialRonda, assertTransicionDocumental } from '../sgc/cierre'
 import { requireManagerIdentity } from '../access'
 
 export const createRondaDefinition = defineRondaMutation({
@@ -20,6 +20,7 @@ export const createRondaDefinition = defineRondaMutation({
       .query('rondas')
       .withIndex('by_codigo', (q) => q.eq('codigo', codigo))
       .first()
+    assertEstadoInicialRonda(estado)
     if (existing) throw new Error('Ya existe una ronda con ese código.')
 
     return ctx.db.insert('rondas', { codigo, nombre, estado, createdAt: Date.now() })

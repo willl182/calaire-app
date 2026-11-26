@@ -141,3 +141,13 @@ export async function assertTransicionDocumental(
   }
   return null
 }
+
+/**
+ * Una ronda nueva no puede nacer en un estado documental: «documentación pendiente» y
+ * «cerrada» solo se alcanzan por transición, con la precondición de `assertTransicionDocumental`.
+ */
+export function assertEstadoInicialRonda(estado: string) {
+  if (estado === 'documentacion_pendiente' || estado === 'cerrada') {
+    throw new Error('Una ronda nueva solo puede crearse en borrador o activa; documentación pendiente y cerrada se alcanzan por transición.')
+  }
+}

@@ -4,7 +4,7 @@ import { defineAgentMutation } from './definitions'
 import { assertCapacidadNivelesPT, assertNivelesPTCuadran } from '../rondas/ptLevels'
 import { assertAllowedEstadoTransition, generateUniqueParticipantCode, getDirectorioByLookup, requireAgentAdmin } from './shared'
 import { asignarReplicateCodeAlta, assertReplicateCodeManual } from '../rondas/codes'
-import { assertTransicionDocumental } from '../sgc/cierre'
+import { assertEstadoInicialRonda, assertTransicionDocumental } from '../sgc/cierre'
 
 export const createRondaDefinition = defineAgentMutation({
   args: {
@@ -19,6 +19,7 @@ export const createRondaDefinition = defineAgentMutation({
       .query('rondas')
       .withIndex('by_codigo', (q) => q.eq('codigo', codigo))
       .first()
+    assertEstadoInicialRonda(estado)
     if (existing) throw new Error('Ya existe una ronda con ese código.')
     return ctx.db.insert('rondas', { codigo, nombre, estado, createdAt: Date.now() })
   },
