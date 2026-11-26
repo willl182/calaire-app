@@ -1,85 +1,112 @@
 // Guarda estática contra el error «NEXT_REDIRECT» mostrado tras guardar bien (hallazgo C-1 de
-// la ronda 1 de evaluación). `redirect()` de Next lanza una excepción: si la redirección de
-// éxito está dentro de un `try` cuyo `catch` no la relanza, el `catch` la convierte en un
-// mensaje de error. Esta prueba recorre las server actions y falla si:
-//   - en `sgc/_acciones/*.ts`, algún `catch` no empieza con `unstable_rethrow(<error>)`;
-//   - en cualquier otro archivo `'use server'`, un `try` que redirige tiene un `catch` que
-//     no relanza primero.
+// la ronda 1 de evaluación). Las redirecciones de Next lanzan excepciones que un catch
+// debe relanzar antes de convertir otros errores en mensajes. En sgc/_acciones se exige
+// unstable_rethrow al principio de todos los catch, incluso si el try no redirige.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import ts from 'typescript'
 import { describe, expect, test } from 'vitest'
 
 const RAIZ = join(__dirname)
 const ACCIONES_SGC = join(RAIZ, '(protected)/dashboard/rondas/[id]/sgc/_acciones')
+const REDIRECCIONES_NEXT = new Set(['redirect', 'permanentRedirect', 'notFound'])
 
-type Bloque = { tryBody: string; catchParam: string | null; catchBody: string; linea: number }
-
-/** Índice de la llave que cierra la que abre en `inicio`, saltando cadenas y comentarios. */
-function cierreDeLlave(src: string, inicio: number) {
-  let profundidad = 0
-  for (let i = inicio; i < src.length; i++) {
-    const c = src[i]
-    if (c === '/' && src[i + 1] === '/') {
-      i = src.indexOf('\n', i)
-      if (i === -1) return -1
-      continue
-    }
-    if (c === '/' && src[i + 1] === '*') {
-      i = src.indexOf('*/', i) + 1
-      continue
-    }
-    if (c === "'" || c === '"') {
-      for (i++; i < src.length && src[i] !== c; i++) if (src[i] === '\\') i++
-      continue
-    }
-    if (c === '`') {
-      // Las plantillas pueden tener `${…}` con llaves balanceadas: se cuentan igual.
-      for (i++; i < src.length && src[i] !== '`'; i++) {
-        if (src[i] === '\\') i++
-        else if (src[i] === '$' && src[i + 1] === '{') {
-          const fin = cierreDeLlave(src, i + 1)
-          i = fin
-        }
-      }
-      continue
-    }
-    if (c === '{') profundidad++
-    if (c === '}') {
-      profundidad--
-      if (profundidad === 0) return i
-    }
+function tieneDirectivaServer(sentencias: ts.NodeArray<ts.Statement>) {
+  for (const sentencia of sentencias) {
+    if (!ts.isExpressionStatement(sentencia) || !ts.isStringLiteral(sentencia.expression)) break
+    if (sentencia.expression.text === 'use server') return true
   }
-  return -1
+  return false
 }
 
-export function bloquesTryCatch(src: string): Bloque[] {
-  const bloques: Bloque[] = []
-  const re = /\btry\s*\{/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(src))) {
-    const abreTry = m.index + m[0].length - 1
-    const cierraTry = cierreDeLlave(src, abreTry)
-    const resto = src.slice(cierraTry + 1)
-    const catchMatch = /^\s*catch\s*(?:\(\s*(\w+)\s*\))?\s*\{/.exec(resto)
-    if (!catchMatch) continue
-    const abreCatch = cierraTry + 1 + catchMatch[0].length - 1
-    const cierraCatch = cierreDeLlave(src, abreCatch)
-    bloques.push({
-      tryBody: src.slice(abreTry + 1, cierraTry),
-      catchParam: catchMatch[1] ?? null,
-      catchBody: src.slice(abreCatch + 1, cierraCatch),
-      linea: src.slice(0, m.index).split('\n').length,
-    })
+function sinParentesis(expresion: ts.Expression) {
+  while (ts.isParenthesizedExpression(expresion)) expresion = expresion.expression
+  return expresion
+}
+
+function analizarCatch(archivo: string, contenido: string, revisarTodos = false) {
+  const fuente = ts.createSourceFile(archivo, contenido, ts.ScriptTarget.Latest, true)
+  const bloques: { linea: number; relanza: boolean }[] = []
+  let checker: ts.TypeChecker | undefined
+
+  function declaracionDe(id: ts.Identifier) {
+    if (!checker) {
+      // Para reconocer el origen de una llamada basta con enlazar los símbolos del archivo.
+      const opciones = { noResolve: true, noLib: true, types: [] }
+      const host = ts.createCompilerHost(opciones)
+      host.getSourceFile = (nombre) => nombre === archivo ? fuente : undefined
+      checker = ts.createProgram([archivo], opciones, host).getTypeChecker()
+    }
+    return checker.getSymbolAtLocation(id)?.declarations?.[0]
   }
+
+  function nombreDeNavegacion(llamada: ts.CallExpression) {
+    const destino = sinParentesis(llamada.expression)
+    let nombre: string
+    let declaracion: ts.Declaration | undefined
+    if (ts.isIdentifier(destino)) {
+      declaracion = declaracionDe(destino)
+      if (!declaracion || !ts.isImportSpecifier(declaracion) || declaracion.isTypeOnly) return
+      nombre = (declaracion.propertyName ?? declaracion.name).text
+    } else if (ts.isPropertyAccessExpression(destino) || ts.isElementAccessExpression(destino)) {
+      const base = sinParentesis(destino.expression)
+      if (!ts.isIdentifier(base)) return
+      if (ts.isPropertyAccessExpression(destino)) nombre = destino.name.text
+      else if (ts.isStringLiteral(destino.argumentExpression)) nombre = destino.argumentExpression.text
+      else return
+      declaracion = declaracionDe(base)
+      if (!declaracion || !ts.isNamespaceImport(declaracion)) return
+    } else {
+      return
+    }
+
+    const importacion = ts.findAncestor(declaracion, ts.isImportDeclaration)
+    if (!importacion || importacion.importClause?.isTypeOnly || !ts.isStringLiteral(importacion.moduleSpecifier)) return
+    const modulo = importacion.moduleSpecifier.text
+    if (modulo === 'next/navigation' && (REDIRECCIONES_NEXT.has(nombre) || nombre === 'unstable_rethrow')) return nombre
+    if (nombre === 'redirectWith' && modulo.startsWith('.')
+      && join(dirname(archivo), modulo) === join(ACCIONES_SGC, 'comunes')) return nombre
+  }
+
+  function contieneRedireccion(nodo: ts.Node): true | undefined {
+    // Las funciones anidadas y los callbacks se revisan en su propio cuerpo, sin
+    // inferir cuándo se invocan para atribuir sus redirecciones al try que los contiene.
+    if (ts.isFunctionLike(nodo)) return
+    if (ts.isCallExpression(nodo)) {
+      const nombre = nombreDeNavegacion(nodo)
+      if (nombre && (REDIRECCIONES_NEXT.has(nombre) || nombre === 'redirectWith')) return true
+    }
+    return ts.forEachChild(nodo, contieneRedireccion)
+  }
+
+  function relanzaPrimero(captura: ts.CatchClause) {
+    const variable = captura.variableDeclaration?.name
+    const primera = captura.block.statements[0]
+    if (!variable || !ts.isIdentifier(variable) || !primera || !ts.isExpressionStatement(primera)) return false
+    const llamada = sinParentesis(primera.expression)
+    if (!ts.isCallExpression(llamada) || ts.isCallChain(llamada)
+      || nombreDeNavegacion(llamada) !== 'unstable_rethrow' || llamada.arguments.length !== 1) return false
+    const argumento = sinParentesis(llamada.arguments[0])
+    return ts.isIdentifier(argumento) && argumento.text === variable.text
+  }
+
+  function visitar(nodo: ts.Node, enAccion: boolean) {
+    if (ts.isTryStatement(nodo) && nodo.catchClause
+      && (revisarTodos || (enAccion && contieneRedireccion(nodo.tryBlock)))) {
+      const captura = nodo.catchClause
+      bloques.push({
+        linea: fuente.getLineAndCharacterOfPosition(captura.getStart(fuente)).line + 1,
+        relanza: relanzaPrimero(captura),
+      })
+    }
+    const cuerpo = ts.isFunctionLike(nodo) && 'body' in nodo ? nodo.body : undefined
+    const accionInline = cuerpo && ts.isBlock(cuerpo) && tieneDirectivaServer(cuerpo.statements)
+    ts.forEachChild(nodo, (hijo) => visitar(hijo, enAccion || (accionInline === true && hijo === cuerpo)))
+  }
+
+  visitar(fuente, tieneDirectivaServer(fuente.statements))
   return bloques
 }
-
-export function relanzaPrimero(bloque: Bloque) {
-  if (!bloque.catchParam) return false
-  return new RegExp(`^\\s*unstable_rethrow\\(\\s*${bloque.catchParam}\\s*\\)`).test(bloque.catchBody)
-}
-
-const REDIRIGE = /\b(redirect|redirectWith|permanentRedirect|notFound)\s*\(/
 
 function archivosTs(dir: string): string[] {
   return readdirSync(dir).flatMap((nombre) => {
@@ -90,20 +117,146 @@ function archivosTs(dir: string): string[] {
 }
 
 describe('server actions: la redirección de éxito no termina como error', () => {
-  test('el analizador detecta el patrón defectuoso y acepta el corregido', () => {
-    const malo = `try { await x(); redirectWith(id, 'success', 'ok') } catch (error) { redirectWith(id, 'error', String(error)) }`
-    const bueno = `try { await x(); redirectWith(id, 'success', \`ok \${a}\`) } catch (error) {\n unstable_rethrow(error)\n redirectWith(id, 'error', 'x') }`
-    expect(bloquesTryCatch(malo).map(relanzaPrimero)).toEqual([false])
-    expect(bloquesTryCatch(bueno).map(relanzaPrimero)).toEqual([true])
+  const importacionNext = "import { redirect, permanentRedirect, notFound, unstable_rethrow } from 'next/navigation'"
+
+  test.each([
+    ['catch tipado y comentarios', 'try { redirect("/") } /* motivo */ catch (e: unknown) { /* antes */ unstable_rethrow(e) }', [true]],
+    ['catch tipado sin relanzar', 'try { redirect("/") } catch (e: unknown) {}', [false]],
+    ['catch sin variable', 'try { redirect("/") } catch {}', [false]],
+    ['variable equivocada', 'try { redirect("/") } catch (e) { unstable_rethrow(otro) }', [false]],
+    ['relanzamiento tardío', 'try { redirect("/") } catch (e) { log(e); unstable_rethrow(e) }', [false]],
+    ['relanzamiento condicional', 'try { redirect("/") } catch (e) { e && unstable_rethrow(e) }', [false]],
+    ['relanzamiento como parte de otra expresión', 'try { redirect("/") } catch (e) { unstable_rethrow(e) && log(e) }', [false]],
+    ['variantes de navegación', 'try { permanentRedirect("/") } catch (e) {}\ntry { notFound() } catch (e) {}', [false, false]],
+    ['llamada en una interpolación', 'try { void `destino ${redirect("/")}` } catch (e) {}', [false]],
+  ])('analiza %s', (_, contenido, esperado) => {
+    expect(analizarCatch('acciones.ts', `'use server'\n${importacionNext}\n${contenido}`).map(({ relanza }) => relanza)).toEqual(esperado)
+  })
+
+  test('reconoce el helper redirectWith de SGC y un relanzamiento con espacio antes del paréntesis', () => {
+    const contenido = `'use server'
+import { unstable_rethrow } from 'next/navigation'
+import { redirectWith } from '../_acciones/comunes'
+try { redirectWith(id, 'success', \`ok \${a}\`) } catch (e) { unstable_rethrow (e) }`
+    expect(analizarCatch(join(ACCIONES_SGC, '../f-psea-19/page.tsx'), contenido)).toEqual([{ linea: 4, relanza: true }])
+  })
+
+  test('distingue las llamadas del texto de comentarios, cadenas, plantillas y regex', () => {
+    const contenido = [
+      "'use server'",
+      importacionNext,
+      'try {',
+      '  // redirect("/"), catch { /*',
+      '  /* try { redirect("/") } catch (e) {} */',
+      '  void "redirect(/ catch {"',
+      '  void `redirect(/ catch } /*`',
+      '  void /[redirect( catch {}/*]/',
+      '} catch {}',
+      'try { void /[}]/; redirect("/") } catch {}',
+    ].join('\n')
+    expect(analizarCatch('acciones.ts', contenido)).toEqual([{ linea: 10, relanza: false }])
+  })
+
+  test('un comentario de bloque sin cierre dentro de un try no impide analizar los bloques anteriores', () => {
+    const contenido = [
+      "'use server'",
+      importacionNext,
+      'try { redirect("/") } catch {}',
+      'try { redirect("/"); /* sin cierre',
+    ].join('\n')
+    expect(analizarCatch('acciones.ts', contenido)).toEqual([{ linea: 3, relanza: false }])
+  })
+
+  test('reconoce la directiva de módulo tras comentarios y otras directivas', () => {
+    const contenido = `/* acciones */
+'use strict'
+'use server'
+${importacionNext}
+export async function guardar() {
+  try { redirect('/') } catch {}
+}`
+    expect(analizarCatch('acciones.ts', contenido)).toEqual([{ linea: 6, relanza: false }])
+  })
+
+  test('distingue las importaciones de Next de funciones con el mismo nombre', () => {
+    const contenido = `'use server'
+import { redirect } from 'otra-biblioteca'
+import { redirect as navegar, unstable_rethrow } from 'next/navigation'
+export async function guardar(navegar: (url: string) => void) {
+  try { redirect('/') } catch {}
+  try { navegar('/') } catch {}
+}
+export async function publicar() {
+  try { navegar('/') } catch (e) {
+    unstable_rethrow(e)
+    function unstable_rethrow(error: unknown) { console.error(error) }
+  }
+}`
+    expect(analizarCatch('acciones.ts', contenido)).toEqual([{ linea: 9, relanza: false }])
+  })
+
+  test('revisa las acciones inline en TSX y los prólogos de sus funciones', () => {
+    const contenido = `
+import { redirect as navegar, unstable_rethrow as relanzar } from 'next/navigation'
+import * as next from 'next/navigation'
+export default function Page() {
+  try { next.notFound() } catch {}
+  async function guardar() {
+    /* guardar */
+    'use server'
+    try { navegar('/') } catch (e: unknown) { relanzar(e) }
+  }
+  return <form action={async () => {
+    'use strict'
+    'use server'
+    try { next['permanentRedirect']('/') }
+    catch {}
+  }} />
+}`
+    expect(analizarCatch('page.tsx', contenido)).toEqual([
+      { linea: 9, relanza: true },
+      { linea: 15, relanza: false },
+    ])
+  })
+
+  test('una cadena use server fuera de un prólogo de función no activa la guarda', () => {
+    const contenido = `${importacionNext}
+export function Page() {
+  if (mostrar) {
+    'use server'
+    try { redirect('/') } catch {}
+  }
+  function cargar() {
+    preparar()
+    'use server'
+    try { redirect('/') } catch {}
+  }
+}`
+    expect(analizarCatch('page.tsx', contenido)).toEqual([])
+  })
+
+  test('los callbacks y funciones anidadas solo afectan a sus propios try', () => {
+    const contenido = `'use server'
+${importacionNext}
+export async function guardar() {
+  try {
+    function navegar() { redirect('/') }
+    setTimeout(() => redirect('/'), 10)
+    setTimeout(() => {
+      try { redirect('/') } catch {}
+    }, 10)
+  } catch {}
+}`
+    expect(analizarCatch('acciones.ts', contenido)).toEqual([{ linea: 8, relanza: false }])
   })
 
   test('sgc/_acciones: todo catch empieza con unstable_rethrow', () => {
     const fallos: string[] = []
     let total = 0
     for (const archivo of archivosTs(ACCIONES_SGC)) {
-      for (const bloque of bloquesTryCatch(readFileSync(archivo, 'utf8'))) {
+      for (const { linea, relanza } of analizarCatch(archivo, readFileSync(archivo, 'utf8'), true)) {
         total++
-        if (!relanzaPrimero(bloque)) fallos.push(`${relative(RAIZ, archivo)}:${bloque.linea}`)
+        if (!relanza) fallos.push(`${relative(RAIZ, archivo)}:${linea}`)
       }
     }
     expect(total).toBeGreaterThan(30)
@@ -113,10 +266,8 @@ describe('server actions: la redirección de éxito no termina como error', () =
   test('resto de server actions: un try que redirige relanza en su catch', () => {
     const fallos: string[] = []
     for (const archivo of archivosTs(RAIZ)) {
-      const src = readFileSync(archivo, 'utf8')
-      if (!/(?:^|\{)\s*['"]use server['"]/.test(src)) continue
-      for (const bloque of bloquesTryCatch(src)) {
-        if (REDIRIGE.test(bloque.tryBody) && !relanzaPrimero(bloque)) fallos.push(`${relative(RAIZ, archivo)}:${bloque.linea}`)
+      for (const { linea, relanza } of analizarCatch(archivo, readFileSync(archivo, 'utf8'))) {
+        if (!relanza) fallos.push(`${relative(RAIZ, archivo)}:${linea}`)
       }
     }
     expect(fallos).toEqual([])
