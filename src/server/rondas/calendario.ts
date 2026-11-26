@@ -1,3 +1,5 @@
+import 'server-only'
+
 // Calendario del participante.
 import { api } from '@/convex/_generated/api'
 import { authedQuery as fetchQuery } from '@/server/convex'

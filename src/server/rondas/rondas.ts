@@ -1,3 +1,5 @@
+import 'server-only'
+
 // Rondas: lectura y configuración (crear, editar, transicionar, borrar).
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'

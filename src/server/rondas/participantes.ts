@@ -1,3 +1,5 @@
+import 'server-only'
+
 // Participantes: cupos de la ronda, directorio y asignación.
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'

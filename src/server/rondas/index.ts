@@ -1,3 +1,5 @@
+import 'server-only'
+
 export * from './constants'
 export type * from './types'
 export { filtrarParticipantes } from './filtros'

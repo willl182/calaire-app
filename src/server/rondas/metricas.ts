@@ -1,3 +1,5 @@
+import 'server-only'
+
 // Métricas operativas de la ronda (la derivación pura está en ./estados).
 import { dataOf } from '@/server/convex'
 import { derivarEstadoOperativo } from './estados'

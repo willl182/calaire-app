@@ -1,3 +1,5 @@
+import 'server-only'
+
 // Resultados: envíos regulares, resultados por ronda y evaluación PT (scores).
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'

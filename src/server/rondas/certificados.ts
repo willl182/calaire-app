@@ -1,3 +1,5 @@
+import 'server-only'
+
 // Certificados PT del participante.
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'

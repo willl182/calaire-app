@@ -1,3 +1,5 @@
+import 'server-only'
+
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { safeConvexCall } from '@/lib/convex-fallback'
