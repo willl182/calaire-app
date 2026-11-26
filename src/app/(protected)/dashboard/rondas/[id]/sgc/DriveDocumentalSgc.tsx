@@ -228,7 +228,7 @@ function RecursoForms({ recurso, rondaId }: { recurso: SgcDriveRecurso; rondaId:
             <input type="hidden" name="ronda_id" value={rondaId} />
             <input type="hidden" name="recurso_id" value={recurso._id} />
             <input type="hidden" name="estado" value="diligenciado" />
-            <SubmitButton className="btn-outline w-full px-3 text-xs" disabled={!recurso.webUrl || recurso.estado === 'diligenciado'}>
+            <SubmitButton className="btn-outline w-full px-3 text-xs" disabled={(!recurso.webUrl && faltaArchivo) || recurso.estado === 'diligenciado'}>
               Marcar diligenciado
             </SubmitButton>
           </form>
