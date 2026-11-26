@@ -10,7 +10,13 @@ const m = vi.hoisted(() => ({
     (o: { dryRun?: boolean; limite?: number; cursor?: string | null; maxBytes?: number }) => Promise<unknown>
   >(async () => ({ fase: 2, dryRun: true, resumen: {} })),
   depurar: vi.fn<
-    (o: { dryRun?: boolean; limite?: number; cursor?: string | null; antiguedadMinimaDias?: number }) => Promise<unknown>
+    (o: {
+      dryRun?: boolean
+      limite?: number
+      cursor?: string | null
+      antiguedadMinimaDias?: number
+      reverificarSinResumen?: boolean
+    }) => Promise<unknown>
   >(async () => ({ fase: 3, dryRun: true, resumen: {} })),
 }))
 vi.mock('@/server/auth', () => ({ getAuthUser: vi.fn(async () => m.usuario) }))
@@ -56,18 +62,30 @@ describe('POST /api/admin/archivos/migrar-heredados', () => {
     expect(m.copiar).toHaveBeenLastCalledWith({ dryRun: false, limite: 20, cursor: null, maxBytes: 200 * 1024 * 1024 })
   })
 
-  test('fase 3: en seco por defecto incluso con ejecutar:true; solo dryRun:false ejecuta borrado real', async () => {
+  test('fase 3: en seco por defecto (lote 10, máx 20), exige antiguedadMinimaDias >= 1 y soporta reverificarSinResumen', async () => {
     expect((await POST(peticion({ fase: 3 }))).status).toBe(200)
-    expect(m.depurar).toHaveBeenCalledWith({ dryRun: true, limite: 20, cursor: null, antiguedadMinimaDias: 7 })
+    expect(m.depurar).toHaveBeenCalledWith({ dryRun: true, limite: 10, cursor: null, antiguedadMinimaDias: 7 })
     expect(m.copiar).not.toHaveBeenCalled()
 
     // `ejecutar: true` NO debe activar borrado real en fase 3; exige `dryRun: false` explícito.
-    await POST(peticion({ fase: 3, ejecutar: true }))
+    await POST(peticion({ fase: 3, ejecutar: true, limite: 99 }))
     expect(m.depurar).toHaveBeenLastCalledWith({ dryRun: true, limite: 20, cursor: null, antiguedadMinimaDias: 7 })
 
     await POST(peticion({ fase: 3, dryRun: false, limite: 10, cursor: 'p2', antiguedadMinimaDias: 14 }))
     expect(m.depurar).toHaveBeenLastCalledWith({ dryRun: false, limite: 10, cursor: 'p2', antiguedadMinimaDias: 14 })
 
+    // M3: reverificación explícita en seco por defecto y real solo con dryRun: false.
+    await POST(peticion({ fase: 3, reverificarSinResumen: true }))
+    expect(m.depurar).toHaveBeenLastCalledWith({
+      dryRun: true,
+      limite: 10,
+      cursor: null,
+      antiguedadMinimaDias: 7,
+      reverificarSinResumen: true,
+    })
+
+    // M5: antiguedadMinimaDias debe ser >= 1 (0 y negativos se rechazan con 400).
+    expect((await POST(peticion({ fase: 3, antiguedadMinimaDias: 0 }))).status).toBe(400)
     expect((await POST(peticion({ fase: 3, antiguedadMinimaDias: -1 }))).status).toBe(400)
     expect((await POST(peticion({ fase: 99 }))).status).toBe(400)
   })

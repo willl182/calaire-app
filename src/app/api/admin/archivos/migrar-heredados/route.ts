@@ -13,8 +13,9 @@ export const maxDuration = 300
 
 // F4 (punto 4) / Hito 4: punto de entrada de la migración de `_storage`:
 // - fase 2 (por defecto): copia verificada de Convex Storage a Google Drive.
-// - fase 3 (explícita, `fase: 3`): borrado verificado de originales en `_storage`
-//   ya copiados a Drive (exige confirmación explícita `dryRun: false`).
+// - fase 3 (explícita, `fase: 3`): borrado verificado en dos pasos de originales en `_storage`
+//   ya copiados a Drive (exige confirmación explícita `dryRun: false` y verificación en Drive;
+//   opcionalmente `reverificarSinResumen: true` para regularizar copias previas sin resumen).
 //
 // Autorización: se exige deliberadamente `role === 'admin'` (más estricto que
 // `ADMIN_ROLES` en Convex, que incluye `admin_sgc` y `coordinador_proceso`),
@@ -25,7 +26,7 @@ export const maxDuration = 300
 //   POST /api/admin/archivos/migrar-heredados
 //   Content-Type: application/json
 //   Fase 2: { "fase": 2, "ejecutar": false, "limite": 20, "cursor": null, "maxBytes": 209715200 }
-//   Fase 3: { "fase": 3, "dryRun": true, "limite": 20, "cursor": null, "antiguedadMinimaDias": 7 }
+//   Fase 3: { "fase": 3, "dryRun": true, "limite": 10, "cursor": null, "antiguedadMinimaDias": 7 }
 export async function POST(request: Request) {
   try {
     // JSON obligatorio: un formulario de otro sitio no puede enviar este tipo (CSRF).
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
       cursor?: unknown
       maxBytes?: unknown
       antiguedadMinimaDias?: unknown
+      reverificarSinResumen?: unknown
     }
 
     const fase = cuerpo.fase === undefined ? 2 : cuerpo.fase
@@ -54,29 +56,41 @@ export async function POST(request: Request) {
       throw new ArchivoError(400, 'Fase de migración no válida. Use 2 (copia a Drive) o 3 (depuración de _storage).')
     }
 
-    const limite =
-      typeof cuerpo.limite === 'number' && Number.isInteger(cuerpo.limite)
-        ? Math.min(Math.max(cuerpo.limite, 1), 50)
-        : 20
     const cursor = typeof cuerpo.cursor === 'string' && cuerpo.cursor ? cuerpo.cursor : null
 
     if (fase === 3) {
+      const limite =
+        typeof cuerpo.limite === 'number' && Number.isInteger(cuerpo.limite)
+          ? Math.min(Math.max(cuerpo.limite, 1), 20)
+          : 10
       let antiguedadMinimaDias = 7
       if (cuerpo.antiguedadMinimaDias !== undefined) {
         if (
           typeof cuerpo.antiguedadMinimaDias !== 'number' ||
           !Number.isFinite(cuerpo.antiguedadMinimaDias) ||
-          cuerpo.antiguedadMinimaDias < 0
+          cuerpo.antiguedadMinimaDias < 1
         ) {
-          throw new ArchivoError(400, 'antiguedadMinimaDias debe ser un número mayor o igual a 0.')
+          throw new ArchivoError(400, 'antiguedadMinimaDias debe ser un número mayor o igual a 1.')
         }
         antiguedadMinimaDias = cuerpo.antiguedadMinimaDias
       }
-      // En fase 3 SOLO `dryRun: false` explícito autoriza el borrado real.
+      // En fase 3 SOLO `dryRun: false` explícito autoriza el borrado real (o guardado de reverificación).
       const dryRun = cuerpo.dryRun !== false
-      const resultado = await depurarStorageHeredado({ dryRun, limite, cursor, antiguedadMinimaDias })
+      const reverificarSinResumen = cuerpo.reverificarSinResumen === true
+      const resultado = await depurarStorageHeredado({
+        dryRun,
+        limite,
+        cursor,
+        antiguedadMinimaDias,
+        ...(reverificarSinResumen ? { reverificarSinResumen: true } : {}),
+      })
       return Response.json(resultado)
     }
+
+    const limite =
+      typeof cuerpo.limite === 'number' && Number.isInteger(cuerpo.limite)
+        ? Math.min(Math.max(cuerpo.limite, 1), 50)
+        : 20
 
     let maxBytes: number | undefined
     if (cuerpo.maxBytes !== undefined) {

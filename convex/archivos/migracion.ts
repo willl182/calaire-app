@@ -1,8 +1,8 @@
 import type { Doc, Id, TableNames } from '../_generated/dataModel'
-import type { MutationCtx } from '../_generated/server'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { inferirMimeType } from '../../src/lib/archivos'
 
-// F3 (DIAG 4.6): migración de archivos heredados de Convex Storage al objeto `archivos`.
+// F3 (DIAG 4.6) / Hito 4: migración de archivos heredados de Convex Storage al objeto `archivos`.
 //
 // Fase 1 (esta, solo Convex): por cada `...StorageId` sin `...ArchivoId` crea un registro
 // `archivos` con `proveedor: 'convex'` (mismo binario, mismos permisos de dominio) y lo
@@ -13,10 +13,23 @@ import { inferirMimeType } from '../../src/lib/archivos'
 // Drive verificando resumen criptográfico y cambia `proveedor` a `drive`, conservando
 // `storageId` hasta la fase 3.
 //
-// Fase 3 (`depurarStorageMigrado` en `convex/archivos/index.ts`): borra de `_storage`
-// los originales ya copiados a Drive, verificados y con antigüedad mínima cumplida.
+// Fase 3 (`candidatosDepuracionStorage` -> verificación en Drive en Next -> `depurarStorageMigrado`):
+// borra de `_storage` únicamente los originales ya copiados a Drive, verificados tanto en
+// Convex como en la API de Drive (`trashed === false`, tamaño, resumen y vínculo `calaireArchivoId`),
+// con antigüedad mínima cumplida (>= 1 día) y sin referencias pendientes en tablas de dominio.
+//
+// Casos fuera de alcance (M3, reportados con contadores propios en modo en seco):
+// - Archivos mayores a 200 MiB (`MAX_BYTES_MIGRACION_DRIVE`): nunca se migran en fase 2 por
+//   el tope de memoria de Next; quedan contados en `superaLimiteTamano`.
+// - Archivos copiados a Drive antes del Hito 4 sin `md5`/`sha256` o sin `copiadoADriveAt`:
+//   la fase 3 los omite en `sinVerificacion` (`sinVerificacionPreHito4`) y pueden regularizarse
+//   mediante el paso explícito de reverificación (`reverificarSinResumen: true`) que contrasta
+//   el binario de `_storage` contra Drive y guarda los resúmenes antes de habilitar el borrado.
 //
 // Idempotente: un campo con `...ArchivoId` ya lleno se omite. Por lotes con cursor.
+
+/** Tope de tamaño migrable en fase 2 (200 MiB), alineado con `MAX_BYTES_LOTE_MIGRACION` en Next. */
+export const MAX_BYTES_MIGRACION_DRIVE = 200 * 1024 * 1024
 
 type Fila = Record<string, unknown> & { _id: string }
 type Visibilidad = 'interna' | 'participante' | 'publica'
@@ -197,6 +210,7 @@ async function procesarFilasTabla(
   const sinBinario: string[] = []
   let migrados = 0
   let bytes = 0
+  let superaLimiteTamano = 0
 
   for (const doc of docs) {
     const fila = doc as unknown as Fila
@@ -208,6 +222,7 @@ async function procesarFilasTabla(
       // F4 (#13): también en seco se comprueba el binario, para que `sinBinario` sea fiable.
       const meta = await ctx.db.system.get(definitivo.storageId)
       if (!meta) { sinBinario.push(`${fila._id}.definitivo`); continue }
+      if (meta.size > MAX_BYTES_MIGRACION_DRIVE) superaLimiteTamano += 1
       const mimeType = resolverMimeType(nombre, meta.contentType, definitivo.contentType, fila)
       bytes += meta.size
       plan.push({ tabla, filaId: fila._id, campo: 'definitivo', storageId: definitivo.storageId, nombre, mimeType, tamano: meta.size, visibilidad: contexto.visibilidad })
@@ -230,6 +245,7 @@ async function procesarFilasTabla(
       const nombre = campo.nombre(fila)?.trim() || `${tabla}-${fila._id}`
       const meta = await ctx.db.system.get(storageId)
       if (!meta) { sinBinario.push(`${fila._id}.${campo.storage}`); continue }
+      if (meta.size > MAX_BYTES_MIGRACION_DRIVE) superaLimiteTamano += 1
       const campoTipo = campo.storage === 'storageId' ? 'contentType' : campo.storage.replace(/StorageId$/, 'ContentType')
       const tipoDeclarado = fila[campoTipo] as string | null | undefined
       const mimeType = resolverMimeType(nombre, meta.contentType, tipoDeclarado, fila)
@@ -245,7 +261,7 @@ async function procesarFilasTabla(
     }
   }
 
-  return { plan, sinBinario, migrados, bytes }
+  return { plan, sinBinario, migrados, bytes, superaLimiteTamano }
 }
 
 /** Procesa un lote de `tabla`. Con `dryRun` solo devuelve el plan, sin escribir. */
@@ -254,7 +270,7 @@ export async function migrarLote(
   args: { tabla: TablaMigrable; dryRun: boolean; cursor: string | null; limite: number },
 ) {
   const pagina = await ctx.db.query(args.tabla).paginate({ cursor: args.cursor, numItems: args.limite })
-  const { plan, sinBinario, migrados, bytes } = await procesarFilasTabla(ctx, args.tabla, pagina.page, args.dryRun)
+  const { plan, sinBinario, migrados, bytes, superaLimiteTamano } = await procesarFilasTabla(ctx, args.tabla, pagina.page, args.dryRun)
 
   const resumenTabla: ResumenTablaMigracion = {
     revisadas: pagina.page.length,
@@ -273,8 +289,10 @@ export async function migrarLote(
     migrados,
     sinBinario,
     plan: args.dryRun ? plan : [],
+    fueraDeAlcance: { superaLimiteTamano },
     resumen: {
       ...resumenTabla,
+      superaLimiteTamano,
       porTabla: { [args.tabla]: resumenTabla },
     },
     cursor: pagina.isDone ? null : pagina.continueCursor,
@@ -282,38 +300,135 @@ export async function migrarLote(
   }
 }
 
+type CursorGlobal = { tablaIndex: number; cursor: string | null }
+
+function parsearCursorGlobal(raw: string | null): CursorGlobal | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<CursorGlobal>
+    if (
+      typeof parsed.tablaIndex === 'number' &&
+      Number.isInteger(parsed.tablaIndex) &&
+      parsed.tablaIndex >= 0 &&
+      parsed.tablaIndex < TABLAS_MIGRABLES.length &&
+      (parsed.cursor === null || typeof parsed.cursor === 'string')
+    ) {
+      return { tablaIndex: parsed.tablaIndex, cursor: parsed.cursor }
+    }
+  } catch {
+    // cursor inválido
+  }
+  throw new Error('Cursor de inventario global inválido.')
+}
+
 /**
- * Ensayo en seco consolidado sobre todas las tablas migrables, agregado por tabla.
- * Usa `.take(limite + 1)` en lugar de `.paginate()` para respetar el límite de una sola
- * consulta paginada por ejecución de Convex.
+ * Ensayo en seco consolidado y paginable sobre todas las tablas migrables (M6).
+ * Respeta el límite de una sola consulta `.paginate()` por ejecución de Convex:
+ * - Las tablas con `<= limitePorTabla` filas se recorren completas en la misma llamada.
+ * - Cuando alguna tabla supera `limitePorTabla`, se pagina con `.paginate()` y devuelve
+ *   `cursor` + `parcial: true` + `tablasIncompletas` para continuar hasta `terminado: true`.
  */
-export async function resumenMigracionTodasLasTablas(ctx: MutationCtx, limitePorTabla: number) {
+export async function resumenMigracionTodasLasTablas(
+  ctx: MutationCtx,
+  limitePorTabla: number,
+  cursor: string | null = null,
+) {
+  const estadoCursor = parsearCursorGlobal(cursor)
   const porTabla: Record<string, ResumenTablaMigracion & { terminado: boolean }> = {}
   const sinBinario: string[] = []
   let revisadas = 0
   let pendientes = 0
   let bytes = 0
-  let terminado = true
+  let superaLimiteTamano = 0
+  let cursorSiguiente: string | null = null
+  let tablasIncompletas: TablaMigrable[] = []
+  let yaPagino = false
+  let indiceInicio = 0
 
-  for (const tabla of TABLAS_MIGRABLES) {
-    const tomados = await ctx.db.query(tabla).take(limitePorTabla + 1)
-    const tablaTerminada = tomados.length <= limitePorTabla
-    const docs = tablaTerminada ? tomados : tomados.slice(0, limitePorTabla)
-    const r = await procesarFilasTabla(ctx, tabla, docs, true)
+  if (estadoCursor) {
+    const tabla = TABLAS_MIGRABLES[estadoCursor.tablaIndex]!
+    const pagina = await ctx.db.query(tabla).paginate({ cursor: estadoCursor.cursor, numItems: limitePorTabla })
+    yaPagino = true
+    const r = await procesarFilasTabla(ctx, tabla, pagina.page, true)
     porTabla[tabla] = {
-      revisadas: docs.length,
+      revisadas: pagina.page.length,
       pendientes: r.plan.length,
       bytes: r.bytes,
       migrados: 0,
       sinBinario: r.sinBinario.length,
-      terminado: tablaTerminada,
+      terminado: pagina.isDone,
     }
-    revisadas += docs.length
+    revisadas += pagina.page.length
     pendientes += r.plan.length
     bytes += r.bytes
-    if (!tablaTerminada) terminado = false
+    superaLimiteTamano += r.superaLimiteTamano
     for (const s of r.sinBinario) sinBinario.push(`${tabla}:${s}`)
+
+    if (!pagina.isDone) {
+      cursorSiguiente = JSON.stringify({ tablaIndex: estadoCursor.tablaIndex, cursor: pagina.continueCursor })
+      tablasIncompletas = TABLAS_MIGRABLES.slice(estadoCursor.tablaIndex)
+      indiceInicio = TABLAS_MIGRABLES.length
+    } else {
+      indiceInicio = estadoCursor.tablaIndex + 1
+    }
   }
+
+  for (let i = indiceInicio; i < TABLAS_MIGRABLES.length; i += 1) {
+    const tabla = TABLAS_MIGRABLES[i]!
+    const tomados = await ctx.db.query(tabla).take(limitePorTabla + 1)
+    if (tomados.length <= limitePorTabla) {
+      const r = await procesarFilasTabla(ctx, tabla, tomados, true)
+      porTabla[tabla] = {
+        revisadas: tomados.length,
+        pendientes: r.plan.length,
+        bytes: r.bytes,
+        migrados: 0,
+        sinBinario: r.sinBinario.length,
+        terminado: true,
+      }
+      revisadas += tomados.length
+      pendientes += r.plan.length
+      bytes += r.bytes
+      superaLimiteTamano += r.superaLimiteTamano
+      for (const s of r.sinBinario) sinBinario.push(`${tabla}:${s}`)
+      continue
+    }
+
+    if (!yaPagino) {
+      const pagina = await ctx.db.query(tabla).paginate({ cursor: null, numItems: limitePorTabla })
+      yaPagino = true
+      const r = await procesarFilasTabla(ctx, tabla, pagina.page, true)
+      porTabla[tabla] = {
+        revisadas: pagina.page.length,
+        pendientes: r.plan.length,
+        bytes: r.bytes,
+        migrados: 0,
+        sinBinario: r.sinBinario.length,
+        terminado: pagina.isDone,
+      }
+      revisadas += pagina.page.length
+      pendientes += r.plan.length
+      bytes += r.bytes
+      superaLimiteTamano += r.superaLimiteTamano
+      for (const s of r.sinBinario) sinBinario.push(`${tabla}:${s}`)
+
+      if (!pagina.isDone) {
+        cursorSiguiente = JSON.stringify({ tablaIndex: i, cursor: pagina.continueCursor })
+        tablasIncompletas = TABLAS_MIGRABLES.slice(i)
+        break
+      }
+      continue
+    }
+
+    // Ya se usó la única consulta `.paginate()` de esta ejecución: detener antes de esta tabla
+    // y devolver un cursor que la inicie desde cero en la siguiente llamada.
+    cursorSiguiente = JSON.stringify({ tablaIndex: i, cursor: null })
+    tablasIncompletas = TABLAS_MIGRABLES.slice(i)
+    break
+  }
+
+  const terminado = cursorSiguiente === null
+  const parcial = !terminado
 
   return {
     tabla: 'todas' as const,
@@ -324,72 +439,239 @@ export async function resumenMigracionTodasLasTablas(ctx: MutationCtx, limitePor
     migrados: 0,
     sinBinario,
     plan: [] as PlanMigracion[],
+    fueraDeAlcance: { superaLimiteTamano },
+    parcial,
+    tablasIncompletas,
+    instruccionesContinuacion: parcial
+      ? 'Inventario parcial: vuelva a invocar migrarStorageAArchivos({ tabla: "todas", cursor }) hasta terminado === true.'
+      : null,
     resumen: {
       revisadas,
       pendientes,
       bytes,
       migrados: 0,
       sinBinario: sinBinario.length,
+      superaLimiteTamano,
       porTabla,
     },
-    cursor: null,
+    cursor: cursorSiguiente,
     terminado,
   }
 }
 
 // ---------------------------------------------------------------------------
-// Fase 3: comprobación de referencias y coherencia de tablas de dominio antes
-// de borrar un binario original de `_storage`.
+// Fase 3 (B3): comprobación indexada y fail-closed de referencias en tablas
+// de dominio y en `archivos` antes de borrar un binario original de `_storage`.
 // ---------------------------------------------------------------------------
 
-const LIMITE_BARRIDO_DOMINIO = 2000
+/** Máximo de filas con el mismo `storageId` inspeccionadas por índice antes de fallar cerrado. */
+export const LIMITE_REFS_POR_INDICE = 50
 
-/**
- * Recolecta una sola vez por lote qué `storageId` candidatos siguen apareciendo en
- * cualquier tabla de dominio sin su campo hermano `...ArchivoId` (único origen).
- */
-export async function storageIdsUnicoOrigenEnDominio(
-  ctx: MutationCtx,
-  candidatos: ReadonlySet<Id<'_storage'>>,
-): Promise<Map<Id<'_storage'>, string>> {
-  const encontrados = new Map<Id<'_storage'>, string>()
-  if (candidatos.size === 0) return encontrados
-  for (const tabla of TABLAS_MIGRABLES) {
-    const filas = await ctx.db.query(tabla).take(LIMITE_BARRIDO_DOMINIO)
-    for (const doc of filas) {
-      const fila = doc as unknown as Fila
-      if (tabla === 'sgcDriveRecursos') {
-        const definitivo = fila.definitivo as { storageId?: Id<'_storage'>; archivoId?: Id<'archivos'> } | null | undefined
-        if (definitivo?.storageId && !definitivo.archivoId && candidatos.has(definitivo.storageId)) {
-          encontrados.set(definitivo.storageId, `dominio_sin_archivo_id:${tabla}`)
-        }
-        continue
-      }
-      const descriptor: Descriptor = MIGRACION_ARCHIVOS[tabla]
-      for (const campo of descriptor.campos) {
-        const sid = fila[campo.storage] as Id<'_storage'> | null | undefined
-        if (sid && !fila[campo.archivo] && candidatos.has(sid)) {
-          encontrados.set(sid, `dominio_sin_archivo_id:${tabla}`)
-        }
-      }
+async function esArchivoDriveVerificado(
+  ctx: QueryCtx | MutationCtx,
+  archivoId: Id<'archivos'> | null | undefined,
+): Promise<boolean> {
+  if (!archivoId) return false
+  const archivo = await ctx.db.get(archivoId)
+  return Boolean(
+    archivo &&
+      archivo.estado === 'activo' &&
+      archivo.proveedor === 'drive' &&
+      archivo.driveFileId &&
+      (archivo.md5 || archivo.sha256),
+  )
+}
+
+async function verificarFilasDominio<T>(
+  ctx: QueryCtx | MutationCtx,
+  tabla: string,
+  filas: readonly T[],
+  obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
+): Promise<string | null> {
+  if (filas.length > LIMITE_REFS_POR_INDICE) {
+    return `busqueda_incompleta:${tabla}`
+  }
+  for (const fila of filas) {
+    const archivoId = obtenerArchivoId(fila)
+    if (!(await esArchivoDriveVerificado(ctx, archivoId))) {
+      return `dominio_sin_archivo_verificado:${tabla}`
     }
   }
-  return encontrados
+  return null
 }
 
 /**
- * Comprueba si otro registro en `archivos` comparte el mismo `storageId` y aún no tiene
- * copia verificada en Drive (o sigue como `convex` activo).
+ * Verifica por índice en TODAS las tablas de dominio (incluyendo `sgcDriveRecursos.definitivo.storageId`)
+ * y en `archivos` que ningún registro referencie `storageId` sin contar con un `archivo` activo en Drive
+ * con resumen verificado. Falla cerrado si alguna búsqueda excede `LIMITE_REFS_POR_INDICE`.
+ *
+ * Devuelve `null` si es seguro borrar el binario, o el motivo de bloqueo en caso contrario.
  */
-export async function storageCompartidoSinCopiaVerificada(
-  ctx: MutationCtx,
+export async function verificarReferenciasStorage(
+  ctx: QueryCtx | MutationCtx,
   storageId: Id<'_storage'>,
   archivoActualId: Id<'archivos'>,
-): Promise<boolean> {
+): Promise<string | null> {
+  const limite = LIMITE_REFS_POR_INDICE + 1
+
+  const chequeos: Array<() => Promise<string | null>> = [
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcEvidenciaVersiones',
+        await ctx.db.query('sgcEvidenciaVersiones').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
+        (r) => r.archivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'documentoSgcVersiones',
+        await ctx.db.query('documentoSgcVersiones').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
+        (r) => r.archivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'documentoSgcAnexos',
+        await ctx.db.query('documentoSgcAnexos').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
+        (r) => r.archivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'registrosSgc',
+        await ctx.db.query('registrosSgc').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
+        (r) => r.archivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcActasInicio.docxStorageId',
+        await ctx.db.query('sgcActasInicio').withIndex('by_docxStorageId', (q) => q.eq('docxStorageId', storageId)).take(limite),
+        (r) => r.docxArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcActasInicio.pdfStorageId',
+        await ctx.db.query('sgcActasInicio').withIndex('by_pdfStorageId', (q) => q.eq('pdfStorageId', storageId)).take(limite),
+        (r) => r.pdfArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcInstrumentosRonda.pdfStorageId',
+        await ctx.db.query('sgcInstrumentosRonda').withIndex('by_pdfStorageId', (q) => q.eq('pdfStorageId', storageId)).take(limite),
+        (r) => r.pdfArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcInstrumentosRonda.xlsxStorageId',
+        await ctx.db.query('sgcInstrumentosRonda').withIndex('by_xlsxStorageId', (q) => q.eq('xlsxStorageId', storageId)).take(limite),
+        (r) => r.xlsxArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcInstrumentosRondaItems.fotoGeneralStorageId',
+        await ctx.db
+          .query('sgcInstrumentosRondaItems')
+          .withIndex('by_fotoGeneralStorageId', (q) => q.eq('fotoGeneralStorageId', storageId))
+          .take(limite),
+        (r) => r.fotoGeneralArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcInstrumentosRondaItems.fotoPlacaStorageId',
+        await ctx.db
+          .query('sgcInstrumentosRondaItems')
+          .withIndex('by_fotoPlacaStorageId', (q) => q.eq('fotoPlacaStorageId', storageId))
+          .take(limite),
+        (r) => r.fotoPlacaArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'ptEvaluaciones.informeStorageId',
+        await ctx.db
+          .query('ptEvaluaciones')
+          .withIndex('by_informeStorageId', (q) => q.eq('informeStorageId', storageId))
+          .take(limite),
+        (r) => r.informeArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'ptEvaluaciones.csvStorageId',
+        await ctx.db
+          .query('ptEvaluaciones')
+          .withIndex('by_csvStorageId', (q) => q.eq('csvStorageId', storageId))
+          .take(limite),
+        (r) => r.csvArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'ptInformes',
+        await ctx.db.query('ptInformes').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
+        (r) => r.archivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'ptCertificados',
+        await ctx.db.query('ptCertificados').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).take(limite),
+        (r) => r.archivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'casoDocumentoVersiones',
+        await ctx.db
+          .query('casoDocumentoVersiones')
+          .withIndex('by_storageId', (q) => q.eq('storageId', storageId))
+          .take(limite),
+        (r) => r.archivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'fichasAcompanantes',
+        await ctx.db
+          .query('fichasAcompanantes')
+          .withIndex('by_seguridadSocialArlStorageId', (q) => q.eq('seguridadSocialArlStorageId', storageId))
+          .take(limite),
+        (r) => r.seguridadSocialArlArchivoId,
+      ),
+    async () =>
+      verificarFilasDominio(
+        ctx,
+        'sgcDriveRecursos',
+        await ctx.db
+          .query('sgcDriveRecursos')
+          .withIndex('by_definitivo_storageId', (q) => q.eq('definitivo.storageId', storageId))
+          .take(limite),
+        (r) => {
+          const def = r.definitivo as { archivoId?: Id<'archivos'> } | null | undefined
+          return def?.archivoId
+        },
+      ),
+  ]
+
+  for (const chequear of chequeos) {
+    const bloqueo = await chequear()
+    if (bloqueo) return bloqueo
+  }
+
   const otrosArchivos = await ctx.db
     .query('archivos')
     .withIndex('by_storageId', (q) => q.eq('storageId', storageId))
-    .take(50)
+    .take(limite)
+  if (otrosArchivos.length > LIMITE_REFS_POR_INDICE) {
+    return 'busqueda_incompleta:archivos'
+  }
   for (const otro of otrosArchivos) {
     if (otro._id === archivoActualId) continue
     if (otro.estado === 'retirado' || otro.estado === 'fallido') continue
@@ -398,9 +680,10 @@ export async function storageCompartidoSinCopiaVerificada(
       otro.proveedor === 'drive' &&
       Boolean(otro.driveFileId) &&
       Boolean(otro.md5 || otro.sha256)
-    if (!copiaVerificada) return true
+    if (!copiaVerificada) return 'archivo_compartido_sin_copia_verificada'
   }
-  return false
+
+  return null
 }
 
 /**

@@ -2,7 +2,10 @@
 
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
+import { api } from '@/convex/_generated/api'
+import type { Id } from '@/convex/_generated/dataModel'
 import { isAdmin, requireAuth } from '@/server/auth'
+import { authedMutation } from '@/server/convex'
 import { importPtScoreDraft, previewPtScoreImport, publishPtResults, registrarPtGeneralReport } from '@/server/rondas'
 import { rutaDeRonda } from '@/server/archivos-rutas'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
@@ -69,5 +72,24 @@ export async function publishPtResultsAction(formData: FormData) {
   } catch (error) {
     if (error && typeof error === 'object' && 'digest' in error) throw error
     redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo publicar.'))
+  }
+}
+
+export async function retryPtCertificatesAction(formData: FormData) {
+  await admin()
+  const rondaId = String(formData.get('ronda_id') ?? '')
+  try {
+    const { reprogramados } = await authedMutation(api.pt.certificates.retryRoundCertificates, {
+      rondaId: rondaId as Id<'rondas'>,
+    })
+    revalidatePath(`/dashboard/rondas/${rondaId}/resultados`)
+    const mensaje =
+      reprogramados > 0
+        ? `Se reprogramaron ${reprogramados} certificado${reprogramados === 1 ? '' : 's'}.`
+        : 'No hay certificados fallidos ni atascados para reintentar.'
+    redirect(url(rondaId, 'success', mensaje))
+  } catch (error) {
+    if (error && typeof error === 'object' && 'digest' in error) throw error
+    redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudieron reintentar los certificados.'))
   }
 }

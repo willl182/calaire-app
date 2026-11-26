@@ -6,6 +6,7 @@ import { api, internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
 import schema from './schema'
 import { GENERACION_TTL_MS } from './pt/certificates'
+import { decidirAccionTrasErrorConfirmacion } from './pt/certificate_generation'
 import { RECLAMO_COPIA_TTL_MS } from './archivos/index'
 
 const SERVIDOR = process.env.ARCHIVOS_SERVER_SECRET!
@@ -362,20 +363,19 @@ describe('migrarStorageAArchivos', () => {
     await expect(a.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-d', driveFolderId: 'c', tamano: 999, ejecucionId: 'ej-2' })).rejects.toThrow(/no coincide/)
 
     await a.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-d', driveFolderId: 'c', tamano: 15, ejecucionId: 'ej-2', md5: 'a'.repeat(32), sha256: 'b'.repeat(64) })
-    // Ya no es `convex`: un segundo marcado falla.
-    await expect(a.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-d2', driveFolderId: 'c', tamano: 15 })).rejects.toThrow(/no está pendiente/)
+    // Ya no es `convex`: un segundo marcado falla (con ejecucionId obligatorio, M1).
+    await expect(a.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-d2', driveFolderId: 'c', tamano: 15, ejecucionId: 'ej-2' })).rejects.toThrow(/no está pendiente/)
 
-    // Paginación limitada por `maxBytes` (#8): quedan 2 de 15 bytes -> con maxBytes=20 devuelve 1 por página.
+    // Paginación opaca con `.paginate()` (I1): quedan 2 -> con limite=1 devuelve 1 por página.
     const vistos: string[] = []
     let cursor: string | null = null
     let paginas = 0
     do {
-      const r: { pendientes: Array<{ archivoId: string }>; cursor: string | null; detenidoPorBytes: boolean } = await a.query(
+      const r: { pendientes: Array<{ archivoId: string }>; cursor: string | null } = await a.query(
         api.archivos.index.heredadosPendientesDeCopia,
-        { servidor: SERVIDOR, limite: 10, maxBytes: 20, cursor },
+        { servidor: SERVIDOR, limite: 1, cursor },
       )
       vistos.push(...r.pendientes.map((p) => p.archivoId))
-      if (paginas === 0) expect(r.detenidoPorBytes).toBe(true)
       cursor = r.cursor
       paginas += 1
     } while (cursor)
@@ -390,7 +390,128 @@ describe('migrarStorageAArchivos', () => {
     })
   })
 
-  test('Hito 4 (#11): fase 3 en seco y real borra solo originales verificados, maduros y sin único origen ajeno', async () => {
+  test('M1 / M7: reclamo atómico concurrente real en Convex y rechazo de marcarCopiadoADrive sin reclamo', async () => {
+    const { t, rondaId, rpA, admin: a } = await preparar()
+    await sembrar(t, rondaId, rpA)
+    await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcEvidenciaVersiones', dryRun: false })
+    const lote = await a.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR })
+    const archivoId = lote.pendientes[0].archivoId
+
+    // Sin reclamo previo, marcarCopiadoADrive falla siempre (ejecucionId obligatorio).
+    await expect(
+      a.mutation(api.archivos.index.marcarCopiadoADrive, {
+        servidor: SERVIDOR, archivoId, driveFileId: 'drive-sin-reclamo-1', driveFolderId: 'c', tamano: 15, ejecucionId: 'ej-sin-reclamo',
+      }),
+    ).rejects.toThrow(/no pertenece/)
+
+    // Dos ejecuciones reclaman concurrentemente contra Convex real: solo una gana.
+    const [r1, r2] = await Promise.all([
+      a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-A', ahora: 10_000 }),
+      a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-B', ahora: 10_000 }),
+    ])
+    expect([r1.reclamado, r2.reclamado].filter(Boolean)).toHaveLength(1)
+    const ganadora = r1.reclamado ? 'ej-A' : 'ej-B'
+    const perdedora = r1.reclamado ? 'ej-B' : 'ej-A'
+
+    await expect(
+      a.mutation(api.archivos.index.marcarCopiadoADrive, {
+        servidor: SERVIDOR, archivoId, driveFileId: 'drive-perdedor-1', driveFolderId: 'c', tamano: 15, ejecucionId: perdedora,
+      }),
+    ).rejects.toThrow(/no pertenece/)
+
+    await a.mutation(api.archivos.index.marcarCopiadoADrive, {
+      servidor: SERVIDOR, archivoId, driveFileId: 'drive-ganador-1', driveFolderId: 'c', tamano: 15, ejecucionId: ganadora, md5: 'a'.repeat(32),
+    })
+    expect(await a.query(api.archivos.index.estadoArchivoMigracion, { servidor: SERVIDOR, archivoId })).toMatchObject({
+      estado: 'activo',
+      proveedor: 'drive',
+      driveFileId: 'drive-ganador-1',
+    })
+  })
+
+  test('I1: >200 filas empatadas en subidoAt se recorren todas exactamente una vez en seco y en real', async () => {
+    const { t, rondaId, admin: a } = await preparar()
+    const subidoEmpatado = 1_700_000_000_000
+    const total = 220
+
+    const creados = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      const ids: Array<Id<'archivos'>> = []
+      for (let i = 0; i < total; i += 1) {
+        ids.push(
+          await ctx.db.insert('archivos', {
+            proveedor: 'convex',
+            driveFileId: null,
+            driveFolderId: null,
+            storageId,
+            nombre: `empate-${i}.pdf`,
+            mimeType: 'application/pdf',
+            tamano: 15,
+            rondaId,
+            entidadTipo: 'sgcEvidenciaVersiones',
+            entidadId: `e-${i}`,
+            visibilidad: 'interna',
+            rondaParticipanteId: null,
+            estado: 'activo',
+            subidoPor: 'migracion',
+            subidoAt: subidoEmpatado,
+          }),
+        )
+      }
+      return ids
+    })
+
+    // En seco: sin mutar registros, todas las 220 filas empatadas se visitan exactamente una vez.
+    const vistosSeco: string[] = []
+    let cursorSeco: string | null = null
+    let paginasSeco = 0
+    do {
+      const res: { pendientes: Array<{ archivoId: Id<'archivos'> }>; cursor: string | null } = await a.query(
+        api.archivos.index.heredadosPendientesDeCopia,
+        { servidor: SERVIDOR, limite: 25, cursor: cursorSeco },
+      )
+      vistosSeco.push(...res.pendientes.map((p) => p.archivoId))
+      cursorSeco = res.cursor
+      paginasSeco += 1
+    } while (cursorSeco)
+    expect(paginasSeco).toBeGreaterThanOrEqual(9)
+    expect(vistosSeco).toHaveLength(total)
+    expect(new Set(vistosSeco).size).toBe(total)
+    expect(new Set(vistosSeco)).toEqual(new Set(creados))
+
+    // En real: mutando cada página a proveedor=drive a medida que se avanza con el cursor.
+    const vistosReal: string[] = []
+    let cursorReal: string | null = null
+    do {
+      const res: { pendientes: Array<{ archivoId: Id<'archivos'> }>; cursor: string | null } = await a.query(
+        api.archivos.index.heredadosPendientesDeCopia,
+        { servidor: SERVIDOR, limite: 25, cursor: cursorReal },
+      )
+      for (const item of res.pendientes) {
+        const ej = `ej-${vistosReal.length}`
+        const rec = await a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId: item.archivoId, ejecucionId: ej })
+        expect(rec.reclamado).toBe(true)
+        await a.mutation(api.archivos.index.marcarCopiadoADrive, {
+          servidor: SERVIDOR,
+          archivoId: item.archivoId,
+          driveFileId: `drive-empate-${String(vistosReal.length).padStart(4, '0')}`,
+          driveFolderId: 'carp',
+          tamano: 15,
+          ejecucionId: ej,
+          md5: 'a'.repeat(32),
+        })
+        vistosReal.push(item.archivoId)
+      }
+      cursorReal = res.cursor
+    } while (cursorReal)
+    expect(vistosReal).toHaveLength(total)
+    expect(new Set(vistosReal).size).toBe(total)
+
+    const restantes = await a.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: SERVIDOR, limite: 50 })
+    expect(restantes.pendientes).toHaveLength(0)
+  })
+
+  test('B1 / M4 / M5: fase 3 exige comprobante verificado, rechaza antiguedad 0, desduplica storageId compartido y conserva lectura Drive', async () => {
     const { t, rondaId, rpA, admin: a, adminSgc: sgc, userA } = await preparar()
     const ahora = 20 * 24 * 60 * 60 * 1000 // día 20
     const diezDiasAtras = ahora - 10 * 24 * 60 * 60 * 1000
@@ -401,6 +522,7 @@ describe('migrarStorageAArchivos', () => {
       const sReciente = await ctx.storage.store(pdf())
       const sSinHash = await ctx.storage.store(pdf())
       const sCompartido = await ctx.storage.store(pdf())
+      const sDuplicado = await ctx.storage.store(pdf())
 
       const certElegible = await ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpA, estado: 'generado', storageId: sElegible, intentos: 1, createdAt: 0, createdBy: 's', updatedAt: 0 })
       const archElegible = await ctx.db.insert('archivos', {
@@ -419,7 +541,7 @@ describe('migrarStorageAArchivos', () => {
         copiadoADriveAt: dosDiasAtras, md5: '3'.repeat(32),
       })
 
-      // Sin verificación de resumen: debe omitirse.
+      // Sin verificación de resumen (pre-Hito-4): debe omitirse y contarse en fueraDeAlcance.
       const archSinHash = await ctx.db.insert('archivos', {
         proveedor: 'drive', driveFileId: 'drive-sinhash-3', driveFolderId: 'c', storageId: sSinHash,
         nombre: 'sinhash.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'sgcEvidenciaVersiones', entidadId: 'y',
@@ -436,40 +558,102 @@ describe('migrarStorageAArchivos', () => {
       })
       await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: sCompartido, nombreArchivo: 'huerfano.pdf', publicado: false, createdAt: 0, createdBy: 's' })
 
-      return { sElegible, sReciente, sSinHash, sCompartido, certElegible, archElegible, archReciente, archSinHash, archCompartido }
+      // Dos registros verificados que comparten el mismo storageId (M4: bytesRecuperables desduplicado).
+      const archDup1 = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-dup-5', driveFolderId: 'c', storageId: sDuplicado,
+        nombre: 'dup1.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'registrosSgc', entidadId: 'd1',
+        visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 5,
+        copiadoADriveAt: diezDiasAtras, md5: '5'.repeat(32),
+      })
+      const archDup2 = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-dup-6', driveFolderId: 'c', storageId: sDuplicado,
+        nombre: 'dup2.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'registrosSgc', entidadId: 'd2',
+        visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 6,
+        copiadoADriveAt: diezDiasAtras, md5: '5'.repeat(32),
+      })
+
+      return { sElegible, sReciente, sSinHash, sCompartido, sDuplicado, certElegible, archElegible, archReciente, archSinHash, archCompartido, archDup1, archDup2 }
     })
 
-    // Rol `admin_sgc` rechazado (solo `admin` estricto).
-    await expect(sgc.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora })).rejects.toThrow(/rol admin/)
+    // Rol `admin_sgc` rechazado en ambos pasos (solo `admin` estricto).
+    await expect(sgc.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora })).rejects.toThrow(/rol admin/)
+    await expect(sgc.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, verificados: [] })).rejects.toThrow(/rol admin/)
 
-    // En seco (por defecto): no borra nada y reporta elegible + motivos de omisión.
-    const seco = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora })
-    expect(seco).toMatchObject({
-      fase: 3,
-      dryRun: true,
-      borrados: [],
+    // M5: antiguedadMinimaDias < 1 rechazado en ambos pasos.
+    await expect(a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora, antiguedadMinimaDias: 0 })).rejects.toThrow(/mayor o igual a 1/)
+    await expect(a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, antiguedadMinimaDias: 0, verificados: [] })).rejects.toThrow(/mayor o igual a 1/)
+
+    // Paso 1: consulta de candidatos (sin borrar nada).
+    const paso1 = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora })
+    expect(paso1).toMatchObject({
       omitidos: {
         sinVerificacion: 1,
         antiguedadInsuficiente: 1,
         referenciadoComoUnicoOrigen: 1,
         sinBinarioStorage: 0,
       },
-      resumen: { elegibles: 1, borrados: 0, bytesRecuperables: 15, omitidos: 3 },
+      fueraDeAlcance: { sinVerificacionPreHito4: 1, superaLimiteTamano: 0 },
     })
-    expect(seco.elegibles.map((e) => e.archivoId)).toEqual([datos.archElegible])
+    expect(paso1.candidatos.map((c) => c.archivoId)).toEqual([datos.archElegible, datos.archDup1, datos.archDup2])
     expect(await t.run((ctx) => ctx.db.system.get(datos.sElegible))).not.toBeNull()
 
-    // Ejecución real (`dryRun: false` explícito): borra solo sElegible y mantiene la lectura vía Drive.
-    const real = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, dryRun: false, ahora })
-    expect(real).toMatchObject({
-      fase: 3,
-      dryRun: false,
-      borrados: [datos.archElegible],
-      resumen: { elegibles: 1, borrados: 1, bytesRecuperables: 15, omitidos: 3 },
+    // B1: la mutación de borrado rechaza un comprobante manipulado (resumen distinto) y NO borra `_storage`.
+    const intentoInvalido = await a.mutation(api.archivos.index.depurarStorageMigrado, {
+      servidor: SERVIDOR,
+      ahora,
+      verificados: [
+        {
+          archivoId: datos.archElegible,
+          driveFileId: 'drive-elegible-1',
+          tamanoVerificado: 15,
+          md5Verificado: 'f'.repeat(32),
+          sha256Verificado: null,
+          appPropertyArchivoId: datos.archElegible,
+        },
+      ],
     })
+    expect(intentoInvalido.borrados).toEqual([])
+    expect(intentoInvalido.rechazadosRevalidacion).toEqual([{ archivoId: datos.archElegible, motivo: 'comprobante_invalido' }])
+    expect(await t.run((ctx) => ctx.db.system.get(datos.sElegible))).not.toBeNull()
+
+    // Paso 3: ejecución real con comprobantes verificados válidos.
+    const real = await a.mutation(api.archivos.index.depurarStorageMigrado, {
+      servidor: SERVIDOR,
+      ahora,
+      verificados: [
+        {
+          archivoId: datos.archElegible,
+          driveFileId: 'drive-elegible-1',
+          tamanoVerificado: 15,
+          md5Verificado: '1'.repeat(32),
+          sha256Verificado: '2'.repeat(64),
+          appPropertyArchivoId: datos.archElegible,
+        },
+        {
+          archivoId: datos.archDup1,
+          driveFileId: 'drive-dup-5',
+          tamanoVerificado: 15,
+          md5Verificado: '5'.repeat(32),
+          sha256Verificado: null,
+          appPropertyArchivoId: datos.archDup1,
+        },
+        {
+          archivoId: datos.archDup2,
+          driveFileId: 'drive-dup-6',
+          tamanoVerificado: 15,
+          md5Verificado: '5'.repeat(32),
+          sha256Verificado: null,
+          appPropertyArchivoId: datos.archDup2,
+        },
+      ],
+    })
+    expect(real.borrados).toEqual([datos.archElegible, datos.archDup1, datos.archDup2])
+    // M4: sElegible (15) + sDuplicado contado UNA sola vez (15) = 30, no 45.
+    expect(real.bytesRecuperables).toBe(30)
 
     // sElegible borrado en `_storage`, constancia en `archivos.storageBorradoAt`, y dominio coherente sin puntero roto.
     expect(await t.run((ctx) => ctx.db.system.get(datos.sElegible))).toBeNull()
+    expect(await t.run((ctx) => ctx.db.system.get(datos.sDuplicado))).toBeNull()
     expect(await t.run((ctx) => ctx.db.get(datos.archElegible))).toMatchObject({ storageBorradoAt: ahora, proveedor: 'drive' })
     expect(await t.run((ctx) => ctx.db.get(datos.certElegible))).toMatchObject({ archivoId: datos.archElegible, storageId: null })
     // El participante sigue leyendo su certificado por Drive (`/api/archivos/<id>`).
@@ -479,5 +663,325 @@ describe('migrarStorageAArchivos', () => {
     expect(await t.run((ctx) => ctx.db.system.get(datos.sReciente))).not.toBeNull()
     expect(await t.run((ctx) => ctx.db.system.get(datos.sSinHash))).not.toBeNull()
     expect(await t.run((ctx) => ctx.db.system.get(datos.sCompartido))).not.toBeNull()
+
+    // M3: registrarVerificacionDrive regulariza archSinHash sin borrar su _storage.
+    await a.mutation(api.archivos.index.registrarVerificacionDrive, {
+      servidor: SERVIDOR,
+      archivoId: datos.archSinHash,
+      driveFileId: 'drive-sinhash-3',
+      tamanoVerificado: 15,
+      md5: '9'.repeat(32),
+      sha256: '8'.repeat(64),
+      copiadoADriveAt: diezDiasAtras,
+    })
+    expect(await t.run((ctx) => ctx.db.get(datos.archSinHash))).toMatchObject({ md5: '9'.repeat(32), sha256: '8'.repeat(64) })
+    expect(await t.run((ctx) => ctx.db.system.get(datos.sSinHash))).not.toBeNull()
+  })
+
+  test('B3: búsqueda indexada detecta referencias más allá de 2000 filas, en sgcDriveRecursos.definitivo.storageId, con archivoId no verificado y falla cerrado sobre >50 refs', async () => {
+    const { t, rondaId, admin: a } = await preparar()
+    const ahora = 20 * 24 * 60 * 60 * 1000
+    const diezDiasAtras = ahora - 10 * 24 * 60 * 60 * 1000
+
+    const datos = await t.run(async (ctx) => {
+      const sMasAllaDe2000 = await ctx.storage.store(pdf())
+      const sActaRecurso = await ctx.storage.store(pdf())
+      const sHermanoNoVerificado = await ctx.storage.store(pdf())
+      const sSobrecargado = await ctx.storage.store(pdf())
+
+      // 2005 filas de relleno en ptInformes antes de la fila que referencia sMasAllaDe2000.
+      for (let i = 0; i < 2005; i += 1) {
+        await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: null, nombreArchivo: `r-${i}.pdf`, publicado: false, createdAt: i, createdBy: 's' })
+      }
+      await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: sMasAllaDe2000, nombreArchivo: 'tardia.pdf', publicado: false, createdAt: 9999, createdBy: 's' })
+      const arch2000 = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-2000-file-1', driveFolderId: 'c', storageId: sMasAllaDe2000,
+        nombre: 'tardia.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'ptInformes', entidadId: 'x',
+        visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 1,
+        copiadoADriveAt: diezDiasAtras, md5: '1'.repeat(32),
+      })
+
+      // Caso real de convex/sgc/actaInicio.ts: sgcDriveRecursos.definitivo.storageId sin archivoId.
+      await ctx.db.insert('sgcDriveRecursos', {
+        rondaId,
+        proveedor: 'google_drive',
+        tipo: 'documento',
+        codigo: 'F-PSEA-19',
+        nombre: 'Acta de inicio',
+        driveFileId: 'drive-editable-1',
+        webUrl: 'https://drive.google.com/open?id=1',
+        publicaParticipante: false,
+        definitivo: { storageId: sActaRecurso, fileName: 'acta.pdf', contentType: 'application/pdf', size: 15, tipo: 'pdf' },
+        estado: 'diligenciado',
+        createdAt: 0,
+        createdBy: 's',
+        updatedAt: 0,
+        updatedBy: 's',
+      })
+      const archActa = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-acta-file-2', driveFolderId: 'c', storageId: sActaRecurso,
+        nombre: 'acta.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'sgcActasInicio', entidadId: 'a',
+        visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 2,
+        copiadoADriveAt: diezDiasAtras, md5: '2'.repeat(32),
+      })
+
+      // Hermano archivoId presente pero apuntando a un archivo `convex` (no drive verificado).
+      const archNoVerificado = await ctx.db.insert('archivos', {
+        proveedor: 'convex', driveFileId: null, driveFolderId: null, storageId: null,
+        nombre: 'hermano.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'ptInformes', entidadId: 'h',
+        visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 3,
+      })
+      await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: sHermanoNoVerificado, archivoId: archNoVerificado, nombreArchivo: 'h.pdf', publicado: false, createdAt: 0, createdBy: 's' })
+      const archHermano = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-herm-file-3', driveFolderId: 'c', storageId: sHermanoNoVerificado,
+        nombre: 'h.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'ptInformes', entidadId: 'h2',
+        visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 4,
+        copiadoADriveAt: diezDiasAtras, md5: '3'.repeat(32),
+      })
+
+      // >50 filas en ptInformes referenciando el mismo storageId (todas incluso con archivoId verificado): falla cerrado.
+      const archSobre = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-sobre-file-4', driveFolderId: 'c', storageId: sSobrecargado,
+        nombre: 'sobre.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'ptInformes', entidadId: 's0',
+        visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 5,
+        copiadoADriveAt: diezDiasAtras, md5: '4'.repeat(32),
+      })
+      for (let i = 0; i < 51; i += 1) {
+        await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: sSobrecargado, archivoId: archSobre, nombreArchivo: `m-${i}.pdf`, publicado: false, createdAt: i, createdBy: 's' })
+      }
+
+      return { sMasAllaDe2000, sActaRecurso, sHermanoNoVerificado, sSobrecargado, arch2000, archActa, archHermano, archSobre }
+    })
+
+    const paso1 = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora, limite: 20 })
+    expect(paso1.candidatos).toEqual([])
+    expect(paso1.omitidos.referenciadoComoUnicoOrigen).toBe(4)
+    expect(paso1.bloqueadosDominio).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ archivoId: datos.arch2000, motivo: 'dominio_sin_archivo_verificado:ptInformes' }),
+        expect.objectContaining({ archivoId: datos.archActa, motivo: 'dominio_sin_archivo_verificado:sgcDriveRecursos' }),
+        expect.objectContaining({ archivoId: datos.archHermano, motivo: 'dominio_sin_archivo_verificado:ptInformes' }),
+        expect.objectContaining({ archivoId: datos.archSobre, motivo: 'busqueda_incompleta:ptInformes' }),
+      ]),
+    )
+
+    // Incluso pasando comprobantes válidos directo a depurarStorageMigrado, la revalidación bloquea los 4.
+    const real = await a.mutation(api.archivos.index.depurarStorageMigrado, {
+      servidor: SERVIDOR,
+      ahora,
+      verificados: [
+        { archivoId: datos.arch2000, driveFileId: 'drive-2000-file-1', tamanoVerificado: 15, md5Verificado: '1'.repeat(32), sha256Verificado: null, appPropertyArchivoId: datos.arch2000 },
+        { archivoId: datos.archActa, driveFileId: 'drive-acta-file-2', tamanoVerificado: 15, md5Verificado: '2'.repeat(32), sha256Verificado: null, appPropertyArchivoId: datos.archActa },
+        { archivoId: datos.archHermano, driveFileId: 'drive-herm-file-3', tamanoVerificado: 15, md5Verificado: '3'.repeat(32), sha256Verificado: null, appPropertyArchivoId: datos.archHermano },
+        { archivoId: datos.archSobre, driveFileId: 'drive-sobre-file-4', tamanoVerificado: 15, md5Verificado: '4'.repeat(32), sha256Verificado: null, appPropertyArchivoId: datos.archSobre },
+      ],
+    })
+    expect(real.borrados).toEqual([])
+    expect(real.rechazadosRevalidacion).toHaveLength(4)
+    expect(await t.run((ctx) => ctx.db.system.get(datos.sMasAllaDe2000))).not.toBeNull()
+    expect(await t.run((ctx) => ctx.db.system.get(datos.sActaRecurso))).not.toBeNull()
+    expect(await t.run((ctx) => ctx.db.system.get(datos.sHermanoNoVerificado))).not.toBeNull()
+    expect(await t.run((ctx) => ctx.db.system.get(datos.sSobrecargado))).not.toBeNull()
+  })
+
+  test('M6: inventario global tabla=todas es paginable por completo entre tablas sin truncar silenciosamente', async () => {
+    const { t, rondaId } = await preparar()
+    await t.run(async (ctx) => {
+      const serieId = await ctx.db.insert('sgcEvidenciaSeries', { rondaId, formato: 'F-PSEA-20', seccion: null, nombre: 'F20', requerida: true, publicaParticipante: false, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' })
+      for (let i = 1; i <= 5; i += 1) {
+        await ctx.db.insert('sgcEvidenciaVersiones', { serieId, rondaId, storageId: await ctx.storage.store(pdf()), version: i, estado: 'vigente', fileName: `ev-${i}.pdf`, contentType: 'application/pdf', size: 15, createdAt: i, createdBy: 's', updatedAt: 0, updatedBy: 's' })
+      }
+      for (let i = 1; i <= 4; i += 1) {
+        await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: await ctx.storage.store(pdf()), nombreArchivo: `inf-${i}.pdf`, publicado: false, createdAt: i, createdBy: 's' })
+      }
+    })
+
+    let cursor: string | null = null
+    let totalPendientes = 0
+    let paginas = 0
+    let vioParcial = false
+    do {
+      const r: {
+        pendientes: number
+        cursor: string | null
+        terminado: boolean
+        parcial?: boolean
+        tablasIncompletas?: string[]
+        instruccionesContinuacion?: string | null
+      } = await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'todas', limite: 2, cursor })
+      totalPendientes += r.pendientes
+      if (!r.terminado) {
+        vioParcial = true
+        expect(r.parcial).toBe(true)
+        expect(r.cursor).toBeTruthy()
+        expect(r.tablasIncompletas?.length).toBeGreaterThan(0)
+        expect(r.instruccionesContinuacion).toBeTruthy()
+      } else {
+        expect(r.parcial).toBe(false)
+        expect(r.cursor).toBeNull()
+      }
+      cursor = r.cursor
+      paginas += 1
+    } while (cursor)
+
+    expect(vioParcial).toBe(true)
+    expect(paginas).toBeGreaterThanOrEqual(4)
+    expect(totalPendientes).toBe(9)
+  })
+})
+
+describe('Hito 4 — correcciones B2, I3 e I4 en certificados PT', () => {
+  test('B2: ante error tras markResultDrive, relee el estado antes de mandar a la papelera', async () => {
+    expect(
+      await decidirAccionTrasErrorConfirmacion({
+        driveFileId: 'drive-ok-1',
+        releerEstado: async () => ({ archivoEstado: 'activo', archivoDriveFileId: 'drive-ok-1' }),
+      }),
+    ).toBe('ya_confirmado')
+
+    expect(
+      await decidirAccionTrasErrorConfirmacion({
+        driveFileId: 'drive-ok-1',
+        releerEstado: async () => ({ archivoEstado: 'pendiente', archivoDriveFileId: null }),
+      }),
+    ).toBe('papelera')
+
+    expect(
+      await decidirAccionTrasErrorConfirmacion({
+        driveFileId: 'drive-ok-1',
+        releerEstado: async () => {
+          throw new Error('timeout de red')
+        },
+      }),
+    ).toBe('incierto')
+  })
+
+  test('I3: si la carpeta de certificados cacheada devuelve 404 al subir, la invalida, resuelve de nuevo una vez y completa la subida', async () => {
+    for (const [k, val] of Object.entries(driveEnv)) vi.stubEnv(k, val)
+    const { t, rondaId, rpA } = await preparar()
+    await t.run((ctx) => ctx.db.patch(rondaId, { certificadosDriveFolderId: 'carpeta-borrada-404' }))
+    const certId = await t.run((ctx) =>
+      ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpA, estado: 'pendiente', intentos: 0, createdAt: 0, createdBy: 's', updatedAt: 0 }),
+    )
+
+    let subidas404 = 0
+    let subidasOk = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) return Response.json({ files: [] })
+      if (u.includes('/drive/v3/files?supportsAllDrives=true&fields=id') && init?.method === 'POST') {
+        const nombre = JSON.parse(String(init.body)).name as string
+        return Response.json({ id: `nueva-${nombre}` })
+      }
+      if (u.includes('uploadType=multipart')) {
+        const bodyText = await (init?.body as Blob).text()
+        if (bodyText.includes('carpeta-borrada-404')) {
+          subidas404 += 1
+          return Response.json({ error: { message: 'File not found: carpeta-borrada-404' } }, { status: 404 })
+        }
+        subidasOk += 1
+        return Response.json({ id: 'drive-cert-recuperado-1', size: '500', trashed: false })
+      }
+      return new Response('no', { status: 404 })
+    }))
+
+    await t.action(internal.pt.certificate_generation.generate, { certificateId: certId, driveFolderId: 'carpeta-borrada-404' })
+    expect(subidas404).toBe(1)
+    expect(subidasOk).toBe(1)
+    expect((await t.run((ctx) => ctx.db.get(rondaId)))?.certificadosDriveFolderId).toBe('nueva-Certificados')
+    const cert = await t.run((ctx) => ctx.db.get(certId))
+    expect(cert?.estado).toBe('generado')
+    expect(await t.run((ctx) => ctx.db.get(cert!.archivoId!))).toMatchObject({
+      estado: 'activo',
+      driveFileId: 'drive-cert-recuperado-1',
+      driveFolderId: 'nueva-Certificados',
+    })
+  })
+
+  test('I3: si la carpeta cacheada está en la papelera (subida devuelve trashed=true), descarta la copia, invalida la carpeta y reintenta una vez', async () => {
+    for (const [k, val] of Object.entries(driveEnv)) vi.stubEnv(k, val)
+    const { t, rondaId, rpA } = await preparar()
+    await t.run((ctx) => ctx.db.patch(rondaId, { certificadosDriveFolderId: 'carpeta-en-papelera' }))
+    const certId = await t.run((ctx) =>
+      ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpA, estado: 'pendiente', intentos: 0, createdAt: 0, createdBy: 's', updatedAt: 0 }),
+    )
+
+    const trashedIds: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      if (u.includes('/drive/v3/files?') && (!init?.method || init.method === 'GET')) return Response.json({ files: [] })
+      if (u.includes('/drive/v3/files?supportsAllDrives=true&fields=id') && init?.method === 'POST') {
+        const nombre = JSON.parse(String(init.body)).name as string
+        return Response.json({ id: `limpia-${nombre}` })
+      }
+      if (init?.method === 'PATCH') {
+        trashedIds.push(u)
+        return Response.json({ id: 'ok' })
+      }
+      if (u.includes('uploadType=multipart')) {
+        const bodyText = await (init?.body as Blob).text()
+        if (bodyText.includes('carpeta-en-papelera')) {
+          return Response.json({ id: 'drive-en-papelera-1', size: '500', trashed: true })
+        }
+        return Response.json({ id: 'drive-cert-limpio-2', size: '500', trashed: false })
+      }
+      return new Response('no', { status: 404 })
+    }))
+
+    await t.action(internal.pt.certificate_generation.generate, { certificateId: certId, driveFolderId: 'carpeta-en-papelera' })
+    expect(trashedIds.some((u) => u.includes('drive-en-papelera-1'))).toBe(true)
+    expect((await t.run((ctx) => ctx.db.get(rondaId)))?.certificadosDriveFolderId).toBe('limpia-Certificados')
+    expect(await t.run((ctx) => ctx.db.get(certId))).toMatchObject({ estado: 'generado' })
+  })
+
+  test('I4: prepareCertificates y retryRoundCertificates reprograman fallidos y generando caducados sin tocar generados ni vigentes', async () => {
+    const { t, rondaId, rpA, rpB, admin: a, userA } = await preparar()
+    const base = 100_000
+    const ahora = base + GENERACION_TTL_MS + 5_000
+
+    const ids = await t.run(async (ctx) => {
+      await ctx.db.patch(rondaId, { certificadosDriveFolderId: 'carpeta-ronda-ok' })
+      const rpC = await ctx.db.insert('rondaParticipantes', { rondaId, workosUserId: 'user-c', email: 'c@lab.test', invitadoAt: 0, participantProfile: 'member', participantCode: 'LAB-C' })
+      const rpD = await ctx.db.insert('rondaParticipantes', { rondaId, workosUserId: 'user-d', email: 'd@lab.test', invitadoAt: 0, participantProfile: 'member', participantCode: 'LAB-D' })
+      const itemId = await ctx.db.insert('rondaPtItems', { rondaId, contaminante: 'CO', runCode: 'R1', levelLabel: 'N1', sortOrder: 1, createdAt: 0 })
+      const groupId = await ctx.db.insert('rondaPtSampleGroups', { rondaId, sampleGroup: 'G1', sortOrder: 1, createdAt: 0 })
+      for (const rp of [rpA, rpB, rpC, rpD]) {
+        await ctx.db.insert('enviosPt', { rondaId, rondaParticipanteId: rp, ptItemId: itemId, sampleGroupId: groupId, meanValue: 1, sdValue: 0, draftSavedAt: 0, finalSubmittedAt: 1, updatedAt: 1 })
+      }
+      const cGenerado = await ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpA, estado: 'generado', intentos: 1, createdAt: 0, createdBy: 's', updatedAt: base })
+      const cFallido = await ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpB, estado: 'fallido', error: '404', intentos: 1, createdAt: 0, createdBy: 's', updatedAt: base })
+      const cCaducado = await ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpC, estado: 'generando', intentos: 1, intentoActivo: 1, generandoDesde: base, createdAt: 0, createdBy: 's', updatedAt: base })
+      const cVigente = await ctx.db.insert('ptCertificados', { rondaId, rondaParticipanteId: rpD, estado: 'generando', intentos: 1, intentoActivo: 1, generandoDesde: ahora - 1_000, createdAt: 0, createdBy: 's', updatedAt: ahora - 1_000 })
+      return { cGenerado, cFallido, cCaducado, cVigente }
+    })
+
+    // Resumen de administración cuenta exactamente fallidos y atascados (caducados).
+    await expect(userA.query(api.pt.certificates.getRoundCertificatesSummary, { rondaId, ahora })).rejects.toThrow()
+    expect(await a.query(api.pt.certificates.getRoundCertificatesSummary, { rondaId, ahora })).toEqual({
+      total: 4,
+      generados: 1,
+      pendientes: 0,
+      generando: 1,
+      fallidos: 1,
+      atascados: 1,
+      reintentables: 2,
+    })
+
+    // prepareCertificates reprograma fallido y generando caducado reservando nuevo intento.
+    const rPrep = await t.mutation(internal.pt.scores.prepareCertificates, { rondaId, actor: 'admin', ahora })
+    expect(rPrep).toEqual({ programados: 2 })
+    expect(await t.run((ctx) => ctx.db.get(ids.cGenerado))).toMatchObject({ estado: 'generado', intentos: 1 })
+    expect(await t.run((ctx) => ctx.db.get(ids.cVigente))).toMatchObject({ estado: 'generando', intentos: 1, intentoActivo: 1 })
+    expect(await t.run((ctx) => ctx.db.get(ids.cFallido))).toMatchObject({ estado: 'generando', intentos: 2, intentoActivo: 2, error: null })
+    expect(await t.run((ctx) => ctx.db.get(ids.cCaducado))).toMatchObject({ estado: 'generando', intentos: 2, intentoActivo: 2, error: null })
+
+    // Volvemos a marcar uno como fallido y probamos la mutación admin retryRoundCertificates (I4 UI).
+    await t.run((ctx) => ctx.db.patch(ids.cFallido, { estado: 'fallido', intentoActivo: null, error: 'error transitorio' }))
+    await expect(userA.mutation(api.pt.certificates.retryRoundCertificates, { rondaId, ahora })).rejects.toThrow()
+    const rRetry = await a.mutation(api.pt.certificates.retryRoundCertificates, { rondaId, ahora })
+    expect(rRetry).toEqual({ reprogramados: 1 })
+    expect(await t.run((ctx) => ctx.db.get(ids.cFallido))).toMatchObject({ estado: 'generando', intentos: 3, intentoActivo: 3, error: null })
   })
 })

@@ -20,6 +20,7 @@ import {
   findGoogleDriveFolder,
   fetchGoogleDriveFileMedia,
   getGoogleDriveFileAppProperties,
+  getGoogleDriveFileMetadata,
   GoogleDriveHttpError,
   googleDriveRootFolderId,
   trashGoogleDriveFile,
@@ -581,31 +582,178 @@ function construirPorEntidad(
   return porEntidad
 }
 
+type PendienteCopia = {
+  archivoId: Id<'archivos'>
+  nombre: string
+  mimeType: string
+  tamano: number
+  rondaId: Id<'rondas'> | null
+  rondaCodigo: string | null
+  entidadTipo: string | null
+  storageUrl: string | null
+  superaLimiteTamano?: boolean
+}
+
+type SinBinarioCopia = {
+  archivoId: Id<'archivos'>
+  nombre: string
+  entidadTipo: string | null
+}
+
+/**
+ * Consume páginas de `heredadosPendientesDeCopia` (`.paginate()` en Convex, I1) aplicando
+ * el corte por bytes acumulados en Next sin saltar ningún elemento ni inventar cursores.
+ */
+async function recolectarLoteFase2(args: {
+  cursorInicial: string | null
+  limiteItems: number
+  limiteBytes: number
+}) {
+  const pendientes: PendienteCopia[] = []
+  const sinBinario: SinBinarioCopia[] = []
+  let revisados = 0
+  let bytesAcumulados = 0
+  let superaLimiteTamano = 0
+  let detenidoPorBytes = false
+  let cursorActual: string | null = args.cursorInicial
+  let terminado = false
+
+  const consumirPaginaUnoAUno = async () => {
+    while (pendientes.length + sinBinario.length < args.limiteItems) {
+      const pagina = await convex((token) =>
+        fetchQuery(
+          api.archivos.index.heredadosPendientesDeCopia,
+          { servidor: servidor(), limite: 1, cursor: cursorActual },
+          { token },
+        ),
+      )
+      const itemsPagina = pagina.pendientes ?? []
+      const sinBinPagina = pagina.sinBinario ?? []
+
+      if (itemsPagina.length === 1) {
+        const item = itemsPagina[0]!
+        if (
+          item.tamano > 0 &&
+          item.tamano <= args.limiteBytes &&
+          bytesAcumulados > 0 &&
+          bytesAcumulados + item.tamano > args.limiteBytes
+        ) {
+          detenidoPorBytes = true
+          terminado = false
+          return
+        }
+        if (item.tamano > MAX_BYTES_LOTE_MIGRACION || item.superaLimiteTamano) {
+          superaLimiteTamano += 1
+        }
+        if (item.tamano > 0 && item.tamano <= args.limiteBytes) {
+          bytesAcumulados += item.tamano
+        }
+        pendientes.push(item)
+      }
+      for (const sb of sinBinPagina) sinBinario.push(sb)
+      revisados += pagina.revisados ?? itemsPagina.length + sinBinPagina.length
+
+      const siguienteCursor: string | null = pagina.cursor ?? null
+      const fin = pagina.terminado === true || siguienteCursor === null
+      if (fin) {
+        cursorActual = null
+        terminado = true
+        return
+      }
+      if (siguienteCursor === cursorActual) {
+        cursorActual = null
+        terminado = true
+        return
+      }
+      cursorActual = siguienteCursor
+    }
+  }
+
+  while (pendientes.length + sinBinario.length < args.limiteItems) {
+    const restantes = args.limiteItems - (pendientes.length + sinBinario.length)
+    const pagina = await convex((token) =>
+      fetchQuery(
+        api.archivos.index.heredadosPendientesDeCopia,
+        { servidor: servidor(), limite: Math.min(restantes, 20), cursor: cursorActual },
+        { token },
+      ),
+    )
+    const itemsPagina = pagina.pendientes ?? []
+    const sinBinPagina = pagina.sinBinario ?? []
+    const bytesPagina = itemsPagina
+      .filter((p) => p.tamano > 0 && p.tamano <= args.limiteBytes)
+      .reduce((acc, p) => acc + p.tamano, 0)
+
+    const excedeTope = bytesAcumulados + bytesPagina > args.limiteBytes
+    if (excedeTope && (itemsPagina.length > 1 || bytesAcumulados > 0)) {
+      if (itemsPagina.length === 1 && bytesAcumulados > 0) {
+        detenidoPorBytes = true
+        terminado = false
+        break
+      }
+      await consumirPaginaUnoAUno()
+      break
+    }
+
+    for (const item of itemsPagina) {
+      if (item.tamano > MAX_BYTES_LOTE_MIGRACION || item.superaLimiteTamano) {
+        superaLimiteTamano += 1
+      }
+      if (item.tamano > 0 && item.tamano <= args.limiteBytes) {
+        bytesAcumulados += item.tamano
+      }
+      pendientes.push(item)
+    }
+    for (const sb of sinBinPagina) sinBinario.push(sb)
+    revisados += pagina.revisados ?? itemsPagina.length + sinBinPagina.length
+
+    const siguienteCursor: string | null = pagina.cursor ?? null
+    const fin = pagina.terminado === true || siguienteCursor === null
+    if (fin) {
+      cursorActual = null
+      terminado = true
+      break
+    }
+    if (siguienteCursor === cursorActual) {
+      cursorActual = null
+      terminado = true
+      break
+    }
+    cursorActual = siguienteCursor
+  }
+
+  return {
+    pendientes,
+    sinBinario,
+    revisados,
+    bytesAcumulados,
+    superaLimiteTamano,
+    detenidoPorBytes,
+    cursor: terminado ? null : cursorActual,
+    terminado,
+  }
+}
+
 /**
  * F3 / Hito 4, fase 2 de la migración: copia a Drive los archivos heredados ya enlazados
  * (`proveedor: 'convex'`) y cambia su proveedor. `dryRun = true` por defecto: solo inventaría.
  * Conserva el `storageId` (el borrado es explícito en fase 3). Solo administración.
- * Reclama cada copia antes de subir, verifica MD5/SHA-256 contra Drive, manda a la papelera
- * si falla el marcado, usa rutas legibles por código de ronda y limita bytes acumulados.
+ * Reclama cada copia antes de subir, verifica MD5/SHA-256 contra Drive (con fallback `files.get`,
+ * I2), relee Convex antes de mandar a la papelera si `marcarCopiadoADrive` falla (B2),
+ * usa rutas legibles por código de ronda y limita bytes acumulados con cursores exactos (I1).
  */
 export async function copiarHeredadosADrive(
   opciones: { dryRun?: boolean; limite?: number; cursor?: string | null; maxBytes?: number } = {},
 ) {
   const { dryRun = true, limite = 20, cursor = null, maxBytes = MAX_BYTES_LOTE_MIGRACION } = opciones
+  const limiteItems = Math.min(Math.max(Math.trunc(limite), 1), 100)
   const limiteBytes =
     typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0
       ? Math.min(Math.trunc(maxBytes), MAX_BYTES_LOTE_MIGRACION)
       : MAX_BYTES_LOTE_MIGRACION
 
-  const lote = await convex((token) =>
-    fetchQuery(
-      api.archivos.index.heredadosPendientesDeCopia,
-      { servidor: servidor(), limite, cursor, maxBytes: limiteBytes },
-      { token },
-    ),
-  )
-
-  const sinBinarioBase = [...(lote.sinBinario ?? [])]
+  const lote = await recolectarLoteFase2({ cursorInicial: cursor, limiteItems, limiteBytes })
+  const sinBinarioBase = [...lote.sinBinario]
 
   if (dryRun) {
     const pendientes = []
@@ -631,20 +779,26 @@ export async function copiarHeredadosADrive(
       dryRun: true,
       revisados: lote.revisados,
       cursor: lote.cursor,
-      terminado: lote.cursor === null,
-      detenidoPorBytes: Boolean(lote.detenidoPorBytes),
+      terminado: lote.terminado,
+      detenidoPorBytes: lote.detenidoPorBytes,
       pendientes,
       sinBinario: sinBinarioBase,
       copiados: [] as string[],
       omitidos: [] as string[],
-      fallidos: [] as Array<{ archivoId: string; error: string }>,
+      fallidos: [] as Array<{ archivoId: string; error: string; driveFileId?: string }>,
+      reconciliar: [] as Array<{ archivoId: string; driveFileId: string; motivo: string }>,
+      fueraDeAlcance: {
+        superaLimiteTamano: lote.superaLimiteTamano,
+      },
       resumen: {
         pendientes: pendientes.length,
         bytes,
         sinBinario: sinBinarioBase.length,
+        superaLimiteTamano: lote.superaLimiteTamano,
         copiados: 0,
         omitidos: 0,
         fallidos: 0,
+        reconciliar: 0,
         porEntidad,
       },
     }
@@ -653,17 +807,14 @@ export async function copiarHeredadosADrive(
   const ejecucionId = randomUUID()
   const copiados: string[] = []
   const omitidos: string[] = []
-  const fallidos: Array<{ archivoId: string; error: string }> = []
+  const fallidos: Array<{ archivoId: string; error: string; driveFileId?: string }> = []
+  const reconciliar: Array<{ archivoId: string; driveFileId: string; motivo: string }> = []
   let bytesProcesados = 0
-  let detenidoPorBytes = Boolean(lote.detenidoPorBytes)
-  let cursorSalida: string | null = lote.cursor
-  let ultimoCursorProcesado: string | null = cursor
-  const porEntidad = lote.porEntidad ?? construirPorEntidad(lote.pendientes, sinBinarioBase)
+  const porEntidad = construirPorEntidad(lote.pendientes, sinBinarioBase)
 
   for (const archivo of lote.pendientes) {
     if (archivo.tamano <= 0) {
       fallidos.push({ archivoId: archivo.archivoId, error: 'Archivo vacío: no se copia.' })
-      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
       continue
     }
     if (archivo.tamano > limiteBytes) {
@@ -671,13 +822,7 @@ export async function copiarHeredadosADrive(
         archivoId: archivo.archivoId,
         error: `El archivo supera el límite de memoria por lote (${limiteBytes} bytes).`,
       })
-      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
       continue
-    }
-    if (bytesProcesados > 0 && bytesProcesados + archivo.tamano > limiteBytes) {
-      detenidoPorBytes = true
-      cursorSalida = ultimoCursorProcesado ?? cursor ?? 'continuar'
-      break
     }
 
     const reclamo = await convex((token) =>
@@ -689,11 +834,11 @@ export async function copiarHeredadosADrive(
     )
     if (!reclamo?.reclamado) {
       omitidos.push(archivo.archivoId)
-      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
       continue
     }
 
     let subidoFileId: string | null = null
+    let intentoConfirmar = false
     try {
       if (!archivo.storageUrl) throw new Error('Sin URL de Convex Storage.')
       const respuesta = await fetch(archivo.storageUrl)
@@ -718,16 +863,33 @@ export async function copiarHeredadosADrive(
       })
       subidoFileId = subido.fileId
 
-      if (!subido.sha256Checksum && !subido.md5Checksum) {
-        throw new Error('Google Drive no devolvió resumen de integridad (MD5/SHA-256).')
+      // I2: si la respuesta resumable no incluye checksums, consultar files.get antes de rechazar.
+      let md5Drive = subido.md5Checksum ?? null
+      let sha256Drive = subido.sha256Checksum ?? null
+      let sizeDrive = subido.size
+      if (!sha256Drive && !md5Drive) {
+        const metaDrive = await getGoogleDriveFileMetadata(subido.fileId)
+        if (metaDrive && !metaDrive.trashed) {
+          md5Drive = metaDrive.md5Checksum
+          sha256Drive = metaDrive.sha256Checksum
+          if (metaDrive.size !== null) sizeDrive = metaDrive.size
+        }
       }
-      if (subido.sha256Checksum && subido.sha256Checksum.toLowerCase() !== sha256Local) {
+
+      if (!sha256Drive && !md5Drive) {
+        throw new Error('Google Drive no devolvió resumen de integridad (MD5/SHA-256) ni en la subida ni al consultar metadatos.')
+      }
+      if (sizeDrive !== archivo.tamano) {
+        throw new Error('El tamaño confirmado por Google Drive no coincide con el original.')
+      }
+      if (sha256Drive && sha256Drive.toLowerCase() !== sha256Local) {
         throw new Error('El resumen SHA-256 en Drive no coincide con el original.')
       }
-      if (subido.md5Checksum && subido.md5Checksum.toLowerCase() !== md5Local) {
+      if (md5Drive && md5Drive.toLowerCase() !== md5Local) {
         throw new Error('El resumen MD5 en Drive no coincide con el original.')
       }
 
+      intentoConfirmar = true
       await convex((token) =>
         fetchMutation(
           api.archivos.index.marcarCopiadoADrive,
@@ -736,7 +898,7 @@ export async function copiarHeredadosADrive(
             archivoId: archivo.archivoId,
             driveFileId: subido.fileId,
             driveFolderId: carpeta,
-            tamano: subido.size,
+            tamano: sizeDrive,
             ejecucionId,
             md5: md5Local,
             sha256: sha256Local,
@@ -746,6 +908,63 @@ export async function copiarHeredadosADrive(
       )
       copiados.push(archivo.archivoId)
     } catch (error) {
+      if (subidoFileId && intentoConfirmar) {
+        // B2: si marcarCopiadoADrive pudo haberse aplicado antes de perderse la respuesta,
+        // releer Convex antes de mandar el binario a la papelera de Drive.
+        let estadoActual: { estado: string; proveedor: string; driveFileId: string | null } | null = null
+        let errorRelectura: unknown = null
+        try {
+          estadoActual = await convex((token) =>
+            fetchQuery(
+              api.archivos.index.estadoArchivoMigracion,
+              { servidor: servidor(), archivoId: archivo.archivoId },
+              { token },
+            ),
+          )
+        } catch (e) {
+          errorRelectura = e
+        }
+
+        if (
+          !errorRelectura &&
+          estadoActual?.estado === 'activo' &&
+          estadoActual.proveedor === 'drive' &&
+          estadoActual.driveFileId === subidoFileId
+        ) {
+          copiados.push(archivo.archivoId)
+          continue
+        }
+
+        if (!errorRelectura && estadoActual?.proveedor === 'convex') {
+          await trashGoogleDriveFile(subidoFileId).catch((e) =>
+            console.error('[archivos] no se pudo mandar copia fallida a la papelera de Drive', e),
+          )
+          await convex((token) =>
+            fetchMutation(
+              api.archivos.index.liberarReclamoCopia,
+              { servidor: servidor(), archivoId: archivo.archivoId, ejecucionId },
+              { token },
+            ),
+          ).catch(() => {})
+          fallidos.push({
+            archivoId: archivo.archivoId,
+            error: error instanceof Error ? error.message : 'Error desconocido.',
+          })
+          continue
+        }
+
+        const motivo = errorRelectura
+          ? `Relectura fallida (${errorRelectura instanceof Error ? errorRelectura.message : 'error desconocido'})`
+          : `Estado incierto en Convex (${estadoActual ? `${estadoActual.proveedor}/${estadoActual.estado}` : 'inexistente'})`
+        reconciliar.push({ archivoId: archivo.archivoId, driveFileId: subidoFileId, motivo })
+        fallidos.push({
+          archivoId: archivo.archivoId,
+          driveFileId: subidoFileId,
+          error: `${error instanceof Error ? error.message : 'Error desconocido.'} — No se envió a papelera (reconciliar archivoId=${archivo.archivoId}, driveFileId=${subidoFileId}): ${motivo}`,
+        })
+        continue
+      }
+
       if (subidoFileId) {
         await trashGoogleDriveFile(subidoFileId).catch((e) =>
           console.error('[archivos] no se pudo mandar copia fallida a la papelera de Drive', e),
@@ -762,8 +981,6 @@ export async function copiarHeredadosADrive(
         archivoId: archivo.archivoId,
         error: error instanceof Error ? error.message : 'Error desconocido.',
       })
-    } finally {
-      ultimoCursorProcesado = archivo.cursorItem ?? ultimoCursorProcesado
     }
   }
 
@@ -771,39 +988,377 @@ export async function copiarHeredadosADrive(
     fase: 2 as const,
     dryRun: false,
     revisados: lote.revisados,
-    cursor: cursorSalida,
-    terminado: cursorSalida === null,
-    detenidoPorBytes,
+    cursor: lote.cursor,
+    terminado: lote.terminado,
+    detenidoPorBytes: lote.detenidoPorBytes,
     pendientes: [],
     sinBinario: sinBinarioBase,
     copiados,
     omitidos,
     fallidos,
+    reconciliar,
+    fueraDeAlcance: {
+      superaLimiteTamano: lote.superaLimiteTamano,
+    },
     resumen: {
       pendientes: lote.pendientes.length,
       bytes: bytesProcesados,
       sinBinario: sinBinarioBase.length,
+      superaLimiteTamano: lote.superaLimiteTamano,
       copiados: copiados.length,
       omitidos: omitidos.length,
       fallidos: fallidos.length,
+      reconciliar: reconciliar.length,
       porEntidad,
     },
   }
 }
 
+export type MotivoRechazoDrive =
+  | 'en_papelera'
+  | 'no_existe'
+  | 'resumen_distinto'
+  | 'tamano_distinto'
+  | 'sin_vinculo'
+  | 'error_drive'
+
+function verificarResumenesDrive(
+  esperado: { md5: string | null; sha256: string | null },
+  driveMeta: { md5Checksum: string | null; sha256Checksum: string | null },
+): boolean {
+  const mEsp = esperado.md5?.toLowerCase() ?? null
+  const sEsp = esperado.sha256?.toLowerCase() ?? null
+  const mDrv = driveMeta.md5Checksum?.toLowerCase() ?? null
+  const sDrv = driveMeta.sha256Checksum?.toLowerCase() ?? null
+  const cmpMd5 = mEsp !== null && mDrv !== null ? mEsp === mDrv : null
+  const cmpSha256 = sEsp !== null && sDrv !== null ? sEsp === sDrv : null
+  if (cmpMd5 === false || cmpSha256 === false) return false
+  return cmpMd5 === true || cmpSha256 === true
+}
+
 /**
- * Hito 4, fase 3: borrado verificado de binarios originales en `_storage`.
- * En seco por defecto (`dryRun = true`); solo rol `admin` estricto.
+ * Hito 4, fase 3 (B1, B3, M3, M4, M5): borrado verificado en dos pasos de binarios originales
+ * en `_storage`.
+ * 1) Consulta candidatos elegibles en Convex (`candidatosDepuracionStorage`).
+ * 2) Verifica CADA candidato en Google Drive (`files.get`: no en papelera, tamaño, resumen y
+ *    `appProperties.calaireArchivoId === archivoId`), tanto en modo seco como en modo real.
+ * 3) Solo en modo real (`dryRun: false`) envía los verificados con su comprobante a
+ *    `depurarStorageMigrado`, que revalida todas las condiciones antes de `ctx.storage.delete`.
+ *
+ * Con `reverificarSinResumen: true` (M3), NO borra nada: contrasta copias pre-Hito-4 contra
+ * `_storage` y Drive y (si `dryRun: false`) registra sus resúmenes para habilitar fase 3 futura.
  */
 export async function depurarStorageHeredado(
-  opciones: { dryRun?: boolean; limite?: number; cursor?: string | null; antiguedadMinimaDias?: number } = {},
+  opciones: {
+    dryRun?: boolean
+    limite?: number
+    cursor?: string | null
+    antiguedadMinimaDias?: number
+    reverificarSinResumen?: boolean
+  } = {},
 ) {
-  const { dryRun = true, limite = 20, cursor = null, antiguedadMinimaDias = 7 } = opciones
-  return convex((token) =>
-    fetchMutation(
-      api.archivos.index.depurarStorageMigrado,
-      { servidor: servidor(), dryRun, limite, cursor, antiguedadMinimaDias },
+  const {
+    dryRun = true,
+    limite = 10,
+    cursor = null,
+    antiguedadMinimaDias = 7,
+    reverificarSinResumen = false,
+  } = opciones
+  if (!Number.isFinite(antiguedadMinimaDias) || antiguedadMinimaDias < 1) {
+    throw new ArchivoError(400, 'antiguedadMinimaDias debe ser un número mayor o igual a 1.')
+  }
+
+  const lote = await convex((token) =>
+    fetchQuery(
+      api.archivos.index.candidatosDepuracionStorage,
+      { servidor: servidor(), limite, cursor, antiguedadMinimaDias },
       { token },
     ),
   )
+
+  if (reverificarSinResumen) {
+    const reverificables: Array<{ archivoId: Id<'archivos'>; driveFileId: string; tamano: number; md5: string; sha256: string }> = []
+    const reverificados: Array<Id<'archivos'>> = []
+    const rechazadosDrive: Array<{ archivoId: Id<'archivos'>; driveFileId: string; motivo: MotivoRechazoDrive; detalle?: string }> = []
+
+    for (const cand of lote.candidatosReverificacion ?? []) {
+      try {
+        const meta = await getGoogleDriveFileMetadata(cand.driveFileId)
+        if (!meta) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'no_existe' })
+          continue
+        }
+        if (meta.trashed) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'en_papelera' })
+          continue
+        }
+        if (meta.appProperties.calaireArchivoId !== cand.archivoId) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'sin_vinculo' })
+          continue
+        }
+        if (meta.size === null || meta.size !== cand.tamano || meta.size !== cand.tamanoStorage) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'tamano_distinto' })
+          continue
+        }
+        if (!cand.storageUrl) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'error_drive', detalle: 'Sin URL de Convex Storage.' })
+          continue
+        }
+        const resp = await fetch(cand.storageUrl)
+        if (!resp.ok) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'error_drive', detalle: `Convex Storage respondió ${resp.status}.` })
+          continue
+        }
+        const bytes = new Uint8Array(await resp.arrayBuffer())
+        if (bytes.byteLength !== cand.tamano) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'tamano_distinto' })
+          continue
+        }
+        const md5Local = createHash('md5').update(bytes).digest('hex')
+        const sha256Local = createHash('sha256').update(bytes).digest('hex')
+        if (!verificarResumenesDrive({ md5: md5Local, sha256: sha256Local }, meta)) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'resumen_distinto' })
+          continue
+        }
+        if (dryRun) {
+          reverificables.push({ archivoId: cand.archivoId, driveFileId: meta.id, tamano: meta.size, md5: md5Local, sha256: sha256Local })
+        } else {
+          await convex((token) =>
+            fetchMutation(
+              api.archivos.index.registrarVerificacionDrive,
+              {
+                servidor: servidor(),
+                archivoId: cand.archivoId,
+                driveFileId: meta.id,
+                tamanoVerificado: meta.size!,
+                md5: md5Local,
+                sha256: sha256Local,
+                copiadoADriveAt: cand.copiadoADriveAtSugerido,
+              },
+              { token },
+            ),
+          )
+          reverificados.push(cand.archivoId)
+        }
+      } catch (error) {
+        rechazadosDrive.push({
+          archivoId: cand.archivoId,
+          driveFileId: cand.driveFileId,
+          motivo: 'error_drive',
+          detalle: error instanceof Error ? error.message : 'Error desconocido.',
+        })
+      }
+    }
+
+    return {
+      fase: 3 as const,
+      modo: 'reverificacion' as const,
+      dryRun,
+      antiguedadMinimaDias: lote.antiguedadMinimaDias,
+      revisados: lote.revisados,
+      reverificables: dryRun ? reverificables : [],
+      reverificados,
+      rechazadosDrive,
+      fueraDeAlcance: lote.fueraDeAlcance,
+      cursor: lote.cursor,
+      terminado: lote.terminado,
+    }
+  }
+
+  const elegiblesVerificados: Array<{
+    archivoId: Id<'archivos'>
+    storageId: Id<'_storage'>
+    driveFileId: string
+    nombre: string
+    entidadTipo: string | null
+    tamano: number
+    copiadoADriveAt: number
+  }> = []
+  const comprobantesParaBorrar: Array<{
+    archivoId: Id<'archivos'>
+    driveFileId: string
+    tamanoVerificado: number
+    md5Verificado: string | null
+    sha256Verificado: string | null
+    appPropertyArchivoId: string
+  }> = []
+  const rechazadosDrive: Array<{
+    archivoId: Id<'archivos'>
+    driveFileId: string
+    motivo: MotivoRechazoDrive
+    detalle?: string
+  }> = []
+  const omitidosDrive: Record<MotivoRechazoDrive, number> = {
+    en_papelera: 0,
+    no_existe: 0,
+    resumen_distinto: 0,
+    tamano_distinto: 0,
+    sin_vinculo: 0,
+    error_drive: 0,
+  }
+
+  for (const cand of lote.candidatos) {
+    try {
+      const meta = await getGoogleDriveFileMetadata(cand.driveFileId)
+      if (!meta) {
+        omitidosDrive.no_existe += 1
+        rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'no_existe' })
+        continue
+      }
+      if (meta.trashed) {
+        omitidosDrive.en_papelera += 1
+        rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'en_papelera' })
+        continue
+      }
+      if (meta.appProperties.calaireArchivoId !== cand.archivoId) {
+        omitidosDrive.sin_vinculo += 1
+        rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'sin_vinculo' })
+        continue
+      }
+      if (meta.size === null || meta.size !== cand.tamano || meta.size !== cand.tamanoStorage) {
+        omitidosDrive.tamano_distinto += 1
+        rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'tamano_distinto' })
+        continue
+      }
+      if (!verificarResumenesDrive({ md5: cand.md5, sha256: cand.sha256 }, meta)) {
+        omitidosDrive.resumen_distinto += 1
+        rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'resumen_distinto' })
+        continue
+      }
+
+      elegiblesVerificados.push({
+        archivoId: cand.archivoId,
+        storageId: cand.storageId,
+        driveFileId: meta.id,
+        nombre: cand.nombre,
+        entidadTipo: cand.entidadTipo,
+        tamano: cand.tamanoStorage,
+        copiadoADriveAt: cand.copiadoADriveAt,
+      })
+      comprobantesParaBorrar.push({
+        archivoId: cand.archivoId,
+        driveFileId: meta.id,
+        tamanoVerificado: meta.size,
+        md5Verificado: meta.md5Checksum,
+        sha256Verificado: meta.sha256Checksum,
+        appPropertyArchivoId: meta.appProperties.calaireArchivoId,
+      })
+    } catch (error) {
+      omitidosDrive.error_drive += 1
+      rechazadosDrive.push({
+        archivoId: cand.archivoId,
+        driveFileId: cand.driveFileId,
+        motivo: 'error_drive',
+        detalle: error instanceof Error ? error.message : 'Error desconocido.',
+      })
+    }
+  }
+
+  const totalOmitidosConvex =
+    lote.omitidos.sinVerificacion +
+    lote.omitidos.antiguedadInsuficiente +
+    lote.omitidos.referenciadoComoUnicoOrigen +
+    lote.omitidos.sinBinarioStorage
+
+  if (dryRun) {
+    // M4: desduplicar bytes recuperables cuando varios registros comparten el mismo storageId.
+    const storageIdsContados = new Set<string>()
+    const porEntidad: Record<string, { elegibles: number; borrados: number; bytes: number }> = {}
+    let bytesRecuperables = 0
+    for (const e of elegiblesVerificados) {
+      const claveEntidad = e.entidadTipo ?? 'sin_entidad'
+      const bucket = porEntidad[claveEntidad] ?? { elegibles: 0, borrados: 0, bytes: 0 }
+      bucket.elegibles += 1
+      if (!storageIdsContados.has(e.storageId)) {
+        storageIdsContados.add(e.storageId)
+        bytesRecuperables += e.tamano
+        bucket.bytes += e.tamano
+      }
+      porEntidad[claveEntidad] = bucket
+    }
+    return {
+      fase: 3 as const,
+      dryRun: true,
+      antiguedadMinimaDias: lote.antiguedadMinimaDias,
+      revisados: lote.revisados,
+      elegibles: elegiblesVerificados,
+      borrados: [] as Array<Id<'archivos'>>,
+      rechazadosDrive,
+      rechazadosRevalidacion: [] as Array<{ archivoId: Id<'archivos'>; motivo: string }>,
+      bloqueadosDominio: lote.bloqueadosDominio,
+      omitidos: lote.omitidos,
+      omitidosDrive,
+      fueraDeAlcance: lote.fueraDeAlcance,
+      resumen: {
+        elegibles: elegiblesVerificados.length,
+        borrados: 0,
+        bytesRecuperables,
+        omitidos: totalOmitidosConvex + rechazadosDrive.length,
+        rechazadosDrive: rechazadosDrive.length,
+        porEntidad,
+      },
+      cursor: lote.cursor,
+      terminado: lote.terminado,
+    }
+  }
+
+  const resultadoMutacion =
+    comprobantesParaBorrar.length > 0 || lote.sinBinarioIds.length > 0
+      ? await convex((token) =>
+          fetchMutation(
+            api.archivos.index.depurarStorageMigrado,
+            {
+              servidor: servidor(),
+              antiguedadMinimaDias,
+              verificados: comprobantesParaBorrar,
+              sinBinarioIds: lote.sinBinarioIds,
+            },
+            { token },
+          ),
+        )
+      : {
+          borrados: [] as Array<Id<'archivos'>>,
+          rechazadosRevalidacion: [] as Array<{ archivoId: Id<'archivos'>; motivo: string }>,
+          omitidos: { sinVerificacion: 0, antiguedadInsuficiente: 0, referenciadoComoUnicoOrigen: 0, sinBinarioStorage: 0 },
+          bytesRecuperables: 0,
+          porEntidad: {} as Record<string, { elegibles: number; borrados: number; bytes: number }>,
+        }
+
+  const omitidosCombinados = {
+    sinVerificacion: lote.omitidos.sinVerificacion + resultadoMutacion.omitidos.sinVerificacion,
+    antiguedadInsuficiente: lote.omitidos.antiguedadInsuficiente + resultadoMutacion.omitidos.antiguedadInsuficiente,
+    referenciadoComoUnicoOrigen: lote.omitidos.referenciadoComoUnicoOrigen + resultadoMutacion.omitidos.referenciadoComoUnicoOrigen,
+    sinBinarioStorage: lote.omitidos.sinBinarioStorage + resultadoMutacion.omitidos.sinBinarioStorage,
+  }
+  const totalOmitidosFinal =
+    omitidosCombinados.sinVerificacion +
+    omitidosCombinados.antiguedadInsuficiente +
+    omitidosCombinados.referenciadoComoUnicoOrigen +
+    omitidosCombinados.sinBinarioStorage +
+    rechazadosDrive.length
+
+  return {
+    fase: 3 as const,
+    dryRun: false,
+    antiguedadMinimaDias: lote.antiguedadMinimaDias,
+    revisados: lote.revisados,
+    elegibles: [] as typeof elegiblesVerificados,
+    borrados: resultadoMutacion.borrados,
+    rechazadosDrive,
+    rechazadosRevalidacion: resultadoMutacion.rechazadosRevalidacion,
+    bloqueadosDominio: lote.bloqueadosDominio,
+    omitidos: omitidosCombinados,
+    omitidosDrive,
+    fueraDeAlcance: lote.fueraDeAlcance,
+    resumen: {
+      elegibles: resultadoMutacion.borrados.length,
+      borrados: resultadoMutacion.borrados.length,
+      bytesRecuperables: resultadoMutacion.bytesRecuperables,
+      omitidos: totalOmitidosFinal,
+      rechazadosDrive: rechazadosDrive.length,
+      porEntidad: resultadoMutacion.porEntidad,
+    },
+    cursor: lote.cursor,
+    terminado: lote.terminado,
+  }
 }

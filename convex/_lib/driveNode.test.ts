@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { carpetaArchivosDrive, driveConfigurado, moverAPapeleraDrive, subirArchivoDrive } from './driveNode'
+import { carpetaArchivosDrive, driveConfigurado, DriveHttpError, esErrorCarpetaPadreInvalida, moverAPapeleraDrive, subirArchivoDrive } from './driveNode'
 
 const env = {
   GOOGLE_DRIVE_AUTH_MODE: 'oauth',
@@ -37,7 +37,7 @@ describe('driveNode (Convex)', () => {
       return new Response('no', { status: 404 })
     }))
     const r = await subirArchivoDrive({ nombre: 'c.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([1, 2, 3, 4]), ruta: ['Rondas', 'R-1', 'Certificados'] }, env)
-    expect(r).toEqual({ driveFileId: 'pdf-1', driveFolderId: 'carpeta-Certificados', tamano: 4 })
+    expect(r).toEqual({ driveFileId: 'pdf-1', driveFolderId: 'carpeta-Certificados', tamano: 4, trashed: false })
     const creadas = llamadas.filter((l) => l.init?.method === 'POST' && l.url.includes('fields=id') && !l.url.includes('upload')).map((l) => JSON.parse(String(l.init?.body)))
     expect(creadas.map((c) => [c.name, c.parents[0]])).toEqual([['Rondas', 'app'], ['R-1', 'carpeta-Rondas'], ['Certificados', 'carpeta-R-1']])
     const subida = llamadas.find((l) => l.url.includes('uploadType=multipart'))!
@@ -99,5 +99,31 @@ describe('driveNode (Convex)', () => {
     expect(patch.url).toContain('/drive/v3/files/f1?supportsAllDrives=true')
     expect(JSON.parse(String(patch.init?.body))).toEqual({ trashed: true })
     await expect(moverAPapeleraDrive('malo', env)).rejects.toThrow('(404)')
+  })
+
+  test('I3: subirArchivoDrive lanza DriveHttpError con status 404 detectable por esErrorCarpetaPadreInvalida y propaga trashed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      if (u.includes('uploadType=multipart')) return new Response('File not found', { status: 404 })
+      return new Response('no', { status: 404 })
+    }))
+    let capturado: unknown
+    try {
+      await subirArchivoDrive({ nombre: 'c.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([1]), carpetaId: 'carpeta-borrada' }, env)
+    } catch (e) {
+      capturado = e
+    }
+    expect(capturado).toBeInstanceOf(DriveHttpError)
+    expect(esErrorCarpetaPadreInvalida(capturado)).toBe(true)
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      if (u.includes('uploadType=multipart')) return Response.json({ id: 'pdf-trash', size: '1', trashed: true })
+      return new Response('no', { status: 404 })
+    }))
+    const r = await subirArchivoDrive({ nombre: 'c.pdf', mimeType: 'application/pdf', bytes: new Uint8Array([1]), carpetaId: 'carpeta-papelera' }, env)
+    expect(r.trashed).toBe(true)
   })
 })

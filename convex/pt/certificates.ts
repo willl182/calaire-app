@@ -8,13 +8,24 @@ import { urlDeRef } from '../archivos/vinculo'
 /** Caducidad de una generación en curso antes de permitir un nuevo intento (trabajos muertos). */
 export const GENERACION_TTL_MS = 10 * 60 * 1000
 
-function generacionVigente(
+export function generacionVigente(
   row: { estado: string; generandoDesde?: number | null; updatedAt: number },
   now: number,
 ) {
   if (row.estado !== 'generando') return false
   const inicio = row.generandoDesde ?? row.updatedAt
   return now - inicio < GENERACION_TTL_MS
+}
+
+export function certificadoReintentable(
+  row: { estado: string; generandoDesde?: number | null; updatedAt: number },
+  now: number,
+) {
+  return (
+    row.estado === 'pendiente' ||
+    row.estado === 'fallido' ||
+    (row.estado === 'generando' && !generacionVigente(row, now))
+  )
 }
 
 export const getGenerationData = internalQuery({
@@ -43,6 +54,20 @@ export const getGenerationData = internalQuery({
   },
 })
 
+/** Relectura autoritativa para B2: comprobar si `markResultDrive` persistió antes de mandar a la papelera. */
+export const getConfirmationState = internalQuery({
+  args: { certificateId: v.id('ptCertificados'), archivoId: v.id('archivos') },
+  handler: async (ctx, { certificateId, archivoId }) => {
+    const [certificado, archivo] = await Promise.all([ctx.db.get(certificateId), ctx.db.get(archivoId)])
+    return {
+      certificadoEstado: certificado?.estado ?? null,
+      certificadoArchivoId: certificado?.archivoId ?? null,
+      archivoEstado: archivo?.estado ?? null,
+      archivoDriveFileId: archivo?.driveFileId ?? null,
+    }
+  },
+})
+
 export const getRondaFolderInfo = internalQuery({
   args: { rondaId: v.id('rondas') },
   handler: async (ctx, { rondaId }) => {
@@ -66,23 +91,42 @@ export const saveRondaCertificatesFolder = internalMutation({
 })
 
 /**
- * Programa un lote de certificados ya creados usando una carpeta de Drive resuelta
- * una sola vez (sin retrasos arbitrarios ni carreras de carpetas), o los marca fallidos
- * si la resolución de carpeta o la configuración de Drive falló.
+ * I3: invalida la carpeta de certificados cacheada en `rondas` cuando Drive indica que fue
+ * eliminada (404) o enviada a la papelera. Si se pasa `expectedDriveFolderId`, solo limpia
+ * si sigue coincidiendo para no pisar una carpeta nueva resuelta por otro intento concurrente.
+ */
+export const clearRondaCertificatesFolder = internalMutation({
+  args: { rondaId: v.id('rondas'), expectedDriveFolderId: v.optional(v.string()) },
+  handler: async (ctx, { rondaId, expectedDriveFolderId }) => {
+    const ronda = await ctx.db.get(rondaId)
+    if (!ronda) return null
+    if (expectedDriveFolderId && ronda.certificadosDriveFolderId !== expectedDriveFolderId) {
+      return ronda.certificadosDriveFolderId ?? null
+    }
+    await ctx.db.patch(rondaId, { certificadosDriveFolderId: null })
+    return null
+  },
+})
+
+/**
+ * Programa un lote de certificados (`pendiente`, `fallido` o `generando` caducado) usando una
+ * carpeta de Drive resuelta una sola vez (sin retrasos arbitrarios ni carreras de carpetas), o
+ * los marca fallidos si la resolución de carpeta o la configuración de Drive falló.
  */
 export const scheduleCertificatesBatch = internalMutation({
   args: {
     certificateIds: v.array(v.id('ptCertificados')),
     driveFolderId: v.optional(v.string()),
     errorCarpeta: v.optional(v.string()),
+    ahora: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const now = Date.now()
+    const now = args.ahora ?? Date.now()
     if (args.errorCarpeta) {
       let fallidos = 0
       for (const certificateId of args.certificateIds) {
         const row = await ctx.db.get(certificateId)
-        if (!row || row.estado !== 'pendiente') continue
+        if (!row || !certificadoReintentable(row, now)) continue
         await ctx.db.patch(certificateId, {
           estado: 'fallido',
           intentoActivo: null,
@@ -97,7 +141,7 @@ export const scheduleCertificatesBatch = internalMutation({
     let programados = 0
     for (const certificateId of args.certificateIds) {
       const row = await ctx.db.get(certificateId)
-      if (!row || row.estado !== 'pendiente') continue
+      if (!row || !certificadoReintentable(row, now)) continue
       const intento = row.intentos + 1
       await ctx.db.patch(certificateId, {
         estado: 'generando',
@@ -322,12 +366,9 @@ export const retry = mutation({
     await requireAdminIdentity(ctx)
     const row = await ctx.db.get(certificateId)
     const now = Date.now()
-    const disponible =
-      row &&
-      (row.estado === 'pendiente' ||
-        row.estado === 'fallido' ||
-        (row.estado === 'generando' && !generacionVigente(row, now)))
-    if (!disponible) throw new Error('El certificado no está disponible para reintento.')
+    if (!row || !certificadoReintentable(row, now)) {
+      throw new Error('El certificado no está disponible para reintento.')
+    }
     const intento = row.intentos + 1
     await ctx.db.patch(certificateId, {
       estado: 'generando',
@@ -344,6 +385,85 @@ export const retry = mutation({
       ...(ronda?.certificadosDriveFolderId ? { driveFolderId: ronda.certificadosDriveFolderId } : {}),
     })
     return null
+  },
+})
+
+/** I4: resumen del estado de certificados de una ronda para administración. */
+export const getRoundCertificatesSummary = query({
+  args: { rondaId: v.id('rondas'), ahora: v.optional(v.number()) },
+  handler: async (ctx, { rondaId, ahora }) => {
+    await requireAdminIdentity(ctx)
+    const now = ahora ?? Date.now()
+    const rows = await ctx.db
+      .query('ptCertificados')
+      .withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId))
+      .take(5000)
+    let generados = 0
+    let pendientes = 0
+    let generando = 0
+    let fallidos = 0
+    let atascados = 0
+    for (const row of rows) {
+      if (row.estado === 'generado') generados += 1
+      else if (row.estado === 'pendiente') pendientes += 1
+      else if (row.estado === 'fallido') fallidos += 1
+      else if (row.estado === 'generando') {
+        if (generacionVigente(row, now)) generando += 1
+        else atascados += 1
+      }
+    }
+    return {
+      total: rows.length,
+      generados,
+      pendientes,
+      generando,
+      fallidos,
+      atascados,
+      reintentables: fallidos + atascados + pendientes,
+    }
+  },
+})
+
+/**
+ * I4: reprograma todos los certificados `fallido`, `generando` caducados o `pendiente`
+ * de una ronda desde administración, reservando intento igual que `retry`.
+ */
+export const retryRoundCertificates = mutation({
+  args: { rondaId: v.id('rondas'), ahora: v.optional(v.number()) },
+  handler: async (ctx, { rondaId, ahora }) => {
+    await requireAdminIdentity(ctx)
+    const [ronda, rows] = await Promise.all([
+      ctx.db.get(rondaId),
+      ctx.db.query('ptCertificados').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).take(5000),
+    ])
+    if (!ronda) throw new Error('Ronda no encontrada.')
+    const now = ahora ?? Date.now()
+    const elegibles = rows.filter((row) => certificadoReintentable(row, now))
+    if (!elegibles.length) return { reprogramados: 0 }
+    if (ronda.certificadosDriveFolderId) {
+      for (const row of elegibles) {
+        const intento = row.intentos + 1
+        await ctx.db.patch(row._id, {
+          estado: 'generando',
+          intentos: intento,
+          intentoActivo: intento,
+          generandoDesde: now,
+          error: null,
+          updatedAt: now,
+        })
+        await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, {
+          certificateId: row._id,
+          intento,
+          driveFolderId: ronda.certificadosDriveFolderId,
+        })
+      }
+      return { reprogramados: elegibles.length }
+    }
+    await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.prepareBatch, {
+      rondaId,
+      certificateIds: elegibles.map((row) => row._id),
+    })
+    return { reprogramados: elegibles.length }
   },
 })
 

@@ -109,7 +109,10 @@ describe('crítico #3: sesionSubida y accesoArchivo no filtran driveSesionUrl, d
   test('la migración (fase 2) también exige el secreto', async () => {
     const { admin, ajeno } = await preparar()
     await expect(admin.query(api.archivos.index.heredadosPendientesDeCopia, { servidor: '' })).rejects.toThrow(/reservada al servidor/)
-    await expect(admin.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: '', archivoId: ajeno, driveFileId: 'drive-archivo-1', driveFolderId: 'c', tamano: 10 })).rejects.toThrow(/reservada al servidor/)
+    await expect(admin.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: '', archivoId: ajeno, driveFileId: 'drive-archivo-1', driveFolderId: 'c', tamano: 10, ejecucionId: 'ej-1' })).rejects.toThrow(/reservada al servidor/)
+    await expect(admin.query(api.archivos.index.estadoArchivoMigracion, { servidor: '', archivoId: ajeno })).rejects.toThrow(/reservada al servidor/)
+    await expect(admin.query(api.archivos.index.candidatosDepuracionStorage, { servidor: '' })).rejects.toThrow(/reservada al servidor/)
+    await expect(admin.mutation(api.archivos.index.depurarStorageMigrado, { servidor: '', verificados: [] })).rejects.toThrow(/reservada al servidor/)
   })
 })
 

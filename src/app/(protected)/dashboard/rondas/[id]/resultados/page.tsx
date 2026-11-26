@@ -1,7 +1,10 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 
+import { api } from '@/convex/_generated/api'
+import type { Id } from '@/convex/_generated/dataModel'
 import { isAdmin, requireAuth } from '@/server/auth'
+import { authedQuery } from '@/server/convex'
 import {
   getRonda,
   getPtEvaluationAdmin,
@@ -10,7 +13,7 @@ import {
   listResultadosPTRonda,
   type ResultadoParticipantePT,
 } from '@/server/rondas'
-import { importPtScoresAction, iniciarSubidaInformePtAction, publishPtResultsAction, uploadPtReportAction } from './actions'
+import { importPtScoresAction, iniciarSubidaInformePtAction, publishPtResultsAction, retryPtCertificatesAction, uploadPtReportAction } from './actions'
 import { CampoArchivo } from '@/components/ui/CampoArchivo'
 import { RondaContextNav } from '../RondaContextNav'
 import { RondaPageHeader } from '../RondaPageHeader'
@@ -223,12 +226,13 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
   const ronda = await getRonda(rondaId)
   if (!ronda) notFound()
 
-  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios] = await Promise.all([
+  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados] = await Promise.all([
     listPTItems(rondaId),
     listPTSampleGroups(rondaId),
     listResultadosPTRonda(rondaId),
     getPtEvaluationAdmin(rondaId),
     getNombresUsuarios(),
+    authedQuery(api.pt.certificates.getRoundCertificatesSummary, { rondaId: rondaId as Id<'rondas'> }).catch(() => null),
   ])
 
   const columnas: ColumnaPT[] = ptItems.flatMap((item) =>
@@ -306,7 +310,36 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
               <input id="pt-publicar-confirmacion" required name="confirmacion" placeholder="Escriba PUBLICAR" className="w-full rounded-lg border border-warning-border bg-white px-3 py-2 text-sm" />
               <SubmitButton disabled={evaluacion?.estado !== 'borrador_validado' || (!evaluacion.informeStorageId && !evaluacion.informeArchivoId)} className="btn-primary mt-4" pendingLabel="Publicando…">Publicar resultados</SubmitButton>
             </form>
-          </div> : <p className="text-sm text-success-strong">Publicada el {evaluacion.publicadaAt ? formatDate(new Date(evaluacion.publicadaAt).toISOString()) : '—'} por {evaluacion.publicadaBy ? nombresUsuarios[evaluacion.publicadaBy] ?? evaluacion.publicadaBy : '—'}.</p>}
+          </div> : (
+            <div className="space-y-4">
+              <p className="text-sm text-success-strong">Publicada el {evaluacion.publicadaAt ? formatDate(new Date(evaluacion.publicadaAt).toISOString()) : '—'} por {evaluacion.publicadaBy ? nombresUsuarios[evaluacion.publicadaBy] ?? evaluacion.publicadaBy : '—'}.</p>
+              {resumenCertificados && resumenCertificados.total > 0 && (
+                <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${resumenCertificados.reintentables > 0 ? 'border-warning-border bg-warning-soft' : 'border-[var(--border-soft)] bg-surface-muted/40'}`}>
+                  <div className="text-sm">
+                    <p className="font-semibold">
+                      Certificados de participación: {resumenCertificados.generados} de {resumenCertificados.total} generados
+                    </p>
+                    {resumenCertificados.reintentables > 0 && (
+                      <p className="mt-1 text-xs text-warning-strong">
+                        {resumenCertificados.fallidos} fallido{resumenCertificados.fallidos === 1 ? '' : 's'}
+                        {resumenCertificados.atascados > 0 ? ` · ${resumenCertificados.atascados} atascado${resumenCertificados.atascados === 1 ? '' : 's'}` : ''}
+                        {resumenCertificados.pendientes > 0 ? ` · ${resumenCertificados.pendientes} pendiente${resumenCertificados.pendientes === 1 ? '' : 's'}` : ''}
+                        . Puede reprogramarlos para completar la emisión en Drive.
+                      </p>
+                    )}
+                  </div>
+                  {resumenCertificados.reintentables > 0 && (
+                    <form action={retryPtCertificatesAction}>
+                      <input type="hidden" name="ronda_id" value={rondaId} />
+                      <SubmitButton className="btn-outline" pendingLabel="Reintentando…">
+                        Reintentar certificados ({resumenCertificados.reintentables})
+                      </SubmitButton>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         <section className="sgc-kpis">

@@ -410,6 +410,50 @@ export async function getGoogleDriveFileAppProperties(fileId: string): Promise<R
   return body?.appProperties ?? {}
 }
 
+export type GoogleDriveFileMetadata = {
+  id: string
+  trashed: boolean
+  size: number | null
+  md5Checksum: string | null
+  sha256Checksum: string | null
+  appProperties: Record<string, string>
+}
+
+/**
+ * Consulta metadatos e integridad de un archivo en Drive (`files.get`).
+ * Devuelve `null` cuando Drive responde 404 (inexistente o sin acceso) y lanza
+ * `GoogleDriveHttpError` ante otros códigos de error (falla cerrado).
+ */
+export async function getGoogleDriveFileMetadata(fileId: string): Promise<GoogleDriveFileMetadata | null> {
+  const accessToken = await getAccessToken()
+  const url = new URL(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`)
+  url.searchParams.set('fields', 'id,trashed,size,md5Checksum,sha256Checksum,appProperties')
+  url.searchParams.set('supportsAllDrives', 'true')
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } })
+  if (response.status === 404) return null
+  const body = (await response.json().catch(() => null)) as {
+    id?: string
+    trashed?: boolean
+    size?: string
+    md5Checksum?: string
+    sha256Checksum?: string
+    appProperties?: Record<string, string>
+    error?: { message?: string }
+  } | null
+  if (!response.ok || !body?.id) {
+    throw new GoogleDriveHttpError(response.status, driveErrorMessage(body, 'Google Drive no devolvió los metadatos del archivo.'))
+  }
+  const parsedSize = body.size !== undefined && body.size !== null ? Number(body.size) : null
+  return {
+    id: body.id,
+    trashed: Boolean(body.trashed),
+    size: parsedSize !== null && Number.isFinite(parsedSize) ? parsedSize : null,
+    md5Checksum: body.md5Checksum ?? null,
+    sha256Checksum: body.sha256Checksum ?? null,
+    appProperties: body.appProperties ?? {},
+  }
+}
+
 /** Manda el archivo a la papelera de Drive (recuperable; no es borrado definitivo). */
 export async function trashGoogleDriveFile(fileId: string) {
   await driveRequest(`/files/${encodeURIComponent(fileId)}`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) })

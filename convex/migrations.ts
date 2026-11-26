@@ -486,7 +486,7 @@ export const migrarStorageAArchivos = internalMutation({
     if (!Number.isInteger(limite) || limite < 1 || limite > 200) throw new Error('limite debe estar entre 1 y 200.')
     if (tabla === 'todas') {
       if (!dryRun) throw new Error('La ejecución real (dryRun: false) debe hacerse tabla por tabla.')
-      return resumenMigracionTodasLasTablas(ctx, limite)
+      return resumenMigracionTodasLasTablas(ctx, limite, cursor)
     }
     if (!TABLAS_MIGRABLES.includes(tabla as TablaMigrable)) throw new Error(`Tabla no migrable: ${tabla}`)
     return migrarLote(ctx, { tabla: tabla as TablaMigrable, dryRun, cursor, limite })
