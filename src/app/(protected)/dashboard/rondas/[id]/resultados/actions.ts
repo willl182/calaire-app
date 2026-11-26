@@ -6,6 +6,7 @@ import { isAdmin, requireAuth } from '@/server/auth'
 import { importPtScoreDraft, previewPtScoreImport, publishPtResults, registrarPtGeneralReport } from '@/server/rondas'
 import { rutaDeRonda } from '@/server/archivos-rutas'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
+import { TAMANO_MAXIMO_CSV_PUNTAJES } from '@/lib/archivos'
 import { parsePtScoresCsv } from '@/server/rondas/pt-scores-csv'
 
 async function admin() { const auth = await requireAuth(); if (!isAdmin(auth)) redirect('/denied?reason=role') }
@@ -17,7 +18,7 @@ export async function importPtScoresAction(formData: FormData) {
   try {
     const file = formData.get('csv')
     if (!(file instanceof File) || file.size === 0) throw new Error('Seleccione un CSV.')
-    if (file.size > 5 * 1024 * 1024) throw new Error('El CSV excede 5 MB.')
+    if (file.size > TAMANO_MAXIMO_CSV_PUNTAJES) throw new Error('El CSV excede el máximo de 3 MB.')
     const parsed = parsePtScoresCsv(await file.text())
     if (parsed.errors.length) throw new Error(parsed.errors.slice(0, 5).map((error) => `Fila ${error.fila}, ${error.campo}: ${error.mensaje}`).join(' | '))
     const preview = await previewPtScoreImport(rondaId, parsed.rows)

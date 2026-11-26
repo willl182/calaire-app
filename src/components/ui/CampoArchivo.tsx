@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
+import { descartarArchivoSubidoAction } from '@/app/_acciones/archivos'
 import type { ResultadoInicio } from '@/lib/subir-archivo'
 import { SubidaArchivo } from './SubidaArchivo'
 
@@ -32,23 +33,49 @@ export function CampoArchivo({ iniciar, nombre = 'archivo_id', etiqueta, descrip
   const ancla = useRef<HTMLInputElement>(null)
   const [archivo, setArchivo] = useState<{ id: string; nombre: string } | null>(null)
   const [aviso, setAviso] = useState('')
+  const [resetKey, setResetKey] = useState(0)
   const subido = useRef<string | null>(null)
+  const subiendo = useRef(false)
+
+  function descartarSiPendiente(archivoId: string | null) {
+    if (!archivoId) return
+    void descartarArchivoSubidoAction(archivoId).catch(() => undefined)
+  }
+
+  // Si el componente se desmonta con un archivo subido y sin enviar, se descarta en
+  // segundo plano. En un envío normal `subido.current` ya se limpió en `alEnviar`.
+  useEffect(() => () => {
+    descartarSiPendiente(subido.current)
+    subido.current = null
+  }, [])
 
   useEffect(() => {
     const form = ancla.current?.form
     if (!form) return
     // Corre antes que el manejador de React (que escucha en la raíz) y cancela el envío
-    // si falta el archivo; React no ejecuta la acción de un submit con preventDefault.
+    // si falta el archivo o si hay una subida en curso; React no ejecuta la acción si preventDefault.
     const alEnviar = (evento: SubmitEvent) => {
+      if (evento.defaultPrevented) return
+      if (subiendo.current) {
+        evento.preventDefault()
+        setAviso('Espere a que termine la subida del archivo antes de enviar.')
+        return
+      }
       if (requerido && !subido.current) {
         evento.preventDefault()
         setAviso('Suba el archivo antes de continuar.')
         document.getElementById(inputId)?.focus()
         return
       }
-      // El id ya va en el FormData; se limpia para no reutilizarlo en otro envío.
+      // El id ya va en el FormData; se limpia junto con el estado visual de SubidaArchivo
+      // para no reutilizarlo ni dejar un «se subió correctamente» engañoso si la pantalla no recarga.
+      const teniaArchivo = subido.current !== null
       subido.current = null
-      queueMicrotask(() => setArchivo(null))
+      queueMicrotask(() => {
+        setArchivo(null)
+        setAviso('')
+        if (teniaArchivo) setResetKey((k) => k + 1)
+      })
     }
     form.addEventListener('submit', alEnviar)
     return () => form.removeEventListener('submit', alEnviar)
@@ -62,6 +89,7 @@ export function CampoArchivo({ iniciar, nombre = 'archivo_id', etiqueta, descrip
       </span>
       <input ref={ancla} type="hidden" name={nombre} value={archivo?.id ?? ''} />
       <SubidaArchivo
+        key={resetKey}
         inputId={inputId}
         etiqueta={etiqueta}
         ariaLabel={`${etiqueta}: ${descripcion}`}
@@ -70,10 +98,22 @@ export function CampoArchivo({ iniciar, nombre = 'archivo_id', etiqueta, descrip
         tamanoMaximo={tamanoMaximo}
         disabled={disabled}
         iniciar={iniciar}
+        onSeleccion={() => {
+          const anterior = subido.current
+          subido.current = null
+          setArchivo(null)
+          setAviso('')
+          descartarSiPendiente(anterior)
+        }}
+        onSubiendoCambio={(enCurso) => {
+          subiendo.current = enCurso
+        }}
         onSubido={(r) => {
+          const anterior = subido.current
           subido.current = r.archivoId
           setArchivo({ id: r.archivoId, nombre: r.nombre })
           setAviso('')
+          if (anterior && anterior !== r.archivoId) descartarSiPendiente(anterior)
         }}
       />
       {aviso ? (

@@ -30,11 +30,6 @@ export type SgcDriveDefinitivoArchivoApp = {
 }
 export type SgcDriveDefinitivo = SgcDriveDefinitivoEnlace | SgcDriveDefinitivoArchivoApp | SgcDriveDefinitivoArchivo
 
-/** URL de descarga del definitivo cargado en la app (Drive o heredado), o null si es un enlace. */
-export function urlDefinitivoArchivo(definitivo: SgcDriveDefinitivo | null | undefined) {
-  return definitivo && 'archivoId' in definitivo ? `/api/archivos/${encodeURIComponent(definitivo.archivoId)}` : null
-}
-
 export type SgcDriveRecurso = {
   _id: string
   _creationTime: number

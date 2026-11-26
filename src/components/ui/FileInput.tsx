@@ -1,6 +1,7 @@
 'use client'
 
 import { useId, useState, type InputHTMLAttributes, type Ref } from 'react'
+import { formatearTamano } from '@/lib/archivos'
 
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & {
   /** Texto del botón (por defecto "Elegir archivo"). */
@@ -11,6 +12,8 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & {
    * por código tras importar). Si se omite, se usa el último archivo elegido.
    */
   fileName?: string | null
+  /** Tamaño máximo por archivo en bytes; si se supera se rechaza y limpia en cliente. */
+  maxSizeBytes?: number
 }
 
 /**
@@ -18,10 +21,23 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & {
  * `required`, validación) pero oculto visualmente; el nombre del archivo
  * elegido se muestra al lado del botón.
  */
-export function FileInput({ buttonLabel = 'Elegir archivo', multiple, onChange, className, id, disabled, fileName, ...props }: Props) {
+export function FileInput({
+  buttonLabel = 'Elegir archivo',
+  multiple,
+  onChange,
+  className,
+  id,
+  disabled,
+  fileName,
+  maxSizeBytes,
+  'aria-describedby': ariaDescribedBy,
+  ...props
+}: Props) {
   const autoId = useId()
+  const errorId = useId()
   const inputId = id ?? autoId
   const [nombres, setNombres] = useState<string[]>([])
+  const [errorTamano, setErrorTamano] = useState('')
 
   const elegidos = fileName !== undefined ? (fileName ? [fileName] : []) : nombres
   const texto =
@@ -31,6 +47,8 @@ export function FileInput({ buttonLabel = 'Elegir archivo', multiple, onChange, 
         ? elegidos[0]
         : `${elegidos.length} archivos seleccionados`
 
+  const describedBy = [ariaDescribedBy, errorTamano ? errorId : undefined].filter(Boolean).join(' ') || undefined
+
   return (
     <div className={`flex min-w-0 flex-wrap items-center gap-3 ${className ?? ''}`}>
       <input
@@ -39,9 +57,19 @@ export function FileInput({ buttonLabel = 'Elegir archivo', multiple, onChange, 
         type="file"
         multiple={multiple}
         disabled={disabled}
+        aria-describedby={describedBy}
+        aria-invalid={errorTamano ? true : props['aria-invalid']}
         className="peer sr-only"
         onChange={(event) => {
-          setNombres(Array.from(event.currentTarget.files ?? []).map((file) => file.name))
+          const archivos = Array.from(event.currentTarget.files ?? [])
+          if (maxSizeBytes !== undefined && archivos.some((file) => file.size > maxSizeBytes)) {
+            event.currentTarget.value = ''
+            setNombres([])
+            setErrorTamano(`El archivo supera el máximo de ${formatearTamano(maxSizeBytes)}.`)
+            return
+          }
+          setErrorTamano('')
+          setNombres(archivos.map((file) => file.name))
           onChange?.(event)
         }}
       />
@@ -57,6 +85,11 @@ export function FileInput({ buttonLabel = 'Elegir archivo', multiple, onChange, 
       <span className="min-w-0 truncate text-sm text-[var(--foreground-muted)]" aria-live="polite">
         {texto}
       </span>
+      {errorTamano ? (
+        <p id={errorId} className="w-full text-sm text-[var(--danger,#b91c1c)]" role="alert">
+          {errorTamano}
+        </p>
+      ) : null}
     </div>
   )
 }

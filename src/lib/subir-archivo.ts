@@ -9,13 +9,20 @@ export type SubidaCompleta = { archivoId: string; url: string }
 
 export class SubidaError extends Error {}
 
+export const ESPERA_REINTENTO_BASE_MS = 300
+export const ESPERA_REINTENTO_MAX_MS = 4_000
+
 type Opciones = {
   /** Debe llamar a `iniciarSubida` en el servidor (server action) con el destino ya decidido. */
   iniciar: (meta: { nombre: string; mimeType: string; tamano: number }) => Promise<ResultadoInicio>
   onProgreso?: (enviados: number, total: number) => void
+  /** Se llama si la subida se cancela tras crearse el pendiente (incluso si `iniciar` resuelve después). */
+  onCancelarPendiente?: (uploadId: string) => void
   signal?: AbortSignal
   fetchImpl?: typeof fetch
   reintentos?: number
+  /** Espera entre reintentos (inyectable para pruebas). Debe respetar `signal`. */
+  esperar?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
 async function leerError(respuesta: Response) {
@@ -23,35 +30,135 @@ async function leerError(respuesta: Response) {
   return cuerpo ?? {}
 }
 
+function esperarConAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new SubidaError('Subida cancelada.'))
+  return new Promise<void>((resolve, reject) => {
+    const alAbortar = () => {
+      clearTimeout(timer)
+      reject(new SubidaError('Subida cancelada.'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', alAbortar)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', alAbortar, { once: true })
+  })
+}
+
+function esperarInicioConCancelacion(
+  promesa: Promise<ResultadoInicio>,
+  signal: AbortSignal | undefined,
+  descartar: (uploadId: string) => void,
+): Promise<ResultadoInicio> {
+  if (!signal) return promesa
+  const descartarSiResuelve = () => {
+    void promesa.then(
+      (res) => {
+        if (res && !('error' in res)) descartar(res.uploadId)
+      },
+      () => undefined,
+    )
+  }
+  if (signal.aborted) {
+    descartarSiResuelve()
+    return Promise.reject(new SubidaError('Subida cancelada.'))
+  }
+  return new Promise<ResultadoInicio>((resolve, reject) => {
+    let terminado = false
+    const alAbortar = () => {
+      if (terminado) return
+      terminado = true
+      descartarSiResuelve()
+      reject(new SubidaError('Subida cancelada.'))
+    }
+    signal.addEventListener('abort', alAbortar, { once: true })
+    promesa.then(
+      (valor) => {
+        signal.removeEventListener('abort', alAbortar)
+        if (terminado) return
+        terminado = true
+        resolve(valor)
+      },
+      (error) => {
+        signal.removeEventListener('abort', alAbortar)
+        if (terminado) return
+        terminado = true
+        reject(error)
+      },
+    )
+  })
+}
+
 export async function subirArchivoEnTrozos(archivo: Blob & { name?: string; type: string }, opciones: Opciones): Promise<SubidaCompleta> {
   const fetchImpl = opciones.fetchImpl ?? fetch
+  const esperar = opciones.esperar ?? esperarConAbort
   const total = archivo.size
   const nombre = archivo.name ?? 'archivo'
-  const inicio = await opciones.iniciar({ nombre, mimeType: inferirMimeType(nombre, archivo.type), tamano: total })
+
+  if (opciones.signal?.aborted) throw new SubidaError('Subida cancelada.')
+
+  let descartado = false
+  const descartarPendiente = (uploadId: string) => {
+    if (descartado) return
+    descartado = true
+    opciones.onCancelarPendiente?.(uploadId)
+  }
+
+  const inicioPromesa = opciones.iniciar({ nombre, mimeType: inferirMimeType(nombre, archivo.type), tamano: total })
+  const inicio = await esperarInicioConCancelacion(inicioPromesa, opciones.signal, descartarPendiente)
   if ('error' in inicio) throw new SubidaError(inicio.error)
+  const { uploadId, tamanoTrozo } = inicio
+  if (opciones.signal?.aborted) {
+    descartarPendiente(uploadId)
+    throw new SubidaError('Subida cancelada.')
+  }
+
+  async function esperarReintento(intento: number) {
+    const ms = Math.min(ESPERA_REINTENTO_BASE_MS * 2 ** (intento - 1), ESPERA_REINTENTO_MAX_MS)
+    try {
+      await esperar(ms, opciones.signal)
+    } catch (error) {
+      if (opciones.signal?.aborted) {
+        descartarPendiente(uploadId)
+        throw new SubidaError('Subida cancelada.')
+      }
+      throw error
+    }
+    if (opciones.signal?.aborted) {
+      descartarPendiente(uploadId)
+      throw new SubidaError('Subida cancelada.')
+    }
+  }
 
   let enviados = 0
   let fallos = 0
   const maxReintentos = opciones.reintentos ?? 3
   // F4 (#9): tope absoluto de peticiones; `fallos` solo se reinicia cuando hay avance real.
-  const maxPeticiones = Math.ceil(total / inicio.tamanoTrozo) * (maxReintentos + 2) + 4
+  const maxPeticiones = Math.ceil(total / tamanoTrozo) * (maxReintentos + 2) + 4
   let peticiones = 0
   opciones.onProgreso?.(0, total)
   while (enviados < total) {
     if (++peticiones > maxPeticiones) throw new SubidaError('La subida no avanza. Intente de nuevo.')
-    if (opciones.signal?.aborted) throw new SubidaError('Subida cancelada.')
-    const trozo = archivo.slice(enviados, Math.min(enviados + inicio.tamanoTrozo, total))
+    if (opciones.signal?.aborted) {
+      descartarPendiente(uploadId)
+      throw new SubidaError('Subida cancelada.')
+    }
+    const trozo = archivo.slice(enviados, Math.min(enviados + tamanoTrozo, total))
     let respuesta: Response
     try {
-      respuesta = await fetchImpl(urlSubidaArchivo(inicio.uploadId), {
+      respuesta = await fetchImpl(urlSubidaArchivo(uploadId), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream', 'X-Inicio-Trozo': String(enviados) },
         body: trozo,
         signal: opciones.signal,
       })
     } catch {
-      if (opciones.signal?.aborted) throw new SubidaError('Subida cancelada.')
+      if (opciones.signal?.aborted) {
+        descartarPendiente(uploadId)
+        throw new SubidaError('Subida cancelada.')
+      }
       if (++fallos > maxReintentos) throw new SubidaError('Se perdió la conexión durante la subida. Intente de nuevo.')
+      await esperarReintento(fallos)
       continue
     }
     if (respuesta.status === 409) {
@@ -68,7 +175,10 @@ export async function subirArchivoEnTrozos(archivo: Blob & { name?: string; type
     }
     if (!respuesta.ok) {
       const { error } = await leerError(respuesta)
-      if (respuesta.status >= 500 && ++fallos <= maxReintentos) continue
+      if (respuesta.status >= 500 && ++fallos <= maxReintentos) {
+        await esperarReintento(fallos)
+        continue
+      }
       throw new SubidaError(error ?? 'No fue posible subir el archivo.')
     }
     const cuerpo = (await respuesta.json()) as { completo: boolean; recibidos?: number; archivoId?: string; url?: string }

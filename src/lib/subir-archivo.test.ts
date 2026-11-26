@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { subirArchivoEnTrozos } from './subir-archivo'
+import { ESPERA_REINTENTO_BASE_MS, ESPERA_REINTENTO_MAX_MS, subirArchivoEnTrozos } from './subir-archivo'
 
 const KiB = 1024
 function archivo(tamano: number) {
@@ -60,12 +60,14 @@ describe('subirArchivoEnTrozos', () => {
     expect(fetchImpl.mock.calls.length).toBeLessThanOrEqual(4)
   })
 
-  test('F4 #10: 410 (sesión caducada) no se reintenta', async () => {
+  test('F4 #10: 410 (sesión caducada) no se reintenta ni espera', async () => {
     const fetchImpl = vi.fn(async () => Response.json({ error: 'La sesión de subida caducó. Seleccione el archivo de nuevo.' }, { status: 410 }))
+    const esperar = vi.fn(async () => undefined)
     await expect(
-      subirArchivoEnTrozos(archivo(10), { iniciar: async () => ({ uploadId: 'up1', tamanoTrozo: 256 * KiB }), fetchImpl: fetchImpl as unknown as typeof fetch }),
+      subirArchivoEnTrozos(archivo(10), { iniciar: async () => ({ uploadId: 'up1', tamanoTrozo: 256 * KiB }), fetchImpl: fetchImpl as unknown as typeof fetch, esperar }),
     ).rejects.toThrow(/caducó/)
     expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(esperar).not.toHaveBeenCalled()
   })
 
   test('F4: .md sin tipo del navegador se inicia como text/markdown', async () => {
@@ -73,5 +75,74 @@ describe('subirArchivoEnTrozos', () => {
     const iniciar = vi.fn(async () => ({ error: 'parar' }))
     await expect(subirArchivoEnTrozos(md, { iniciar })).rejects.toThrow('parar')
     expect(iniciar).toHaveBeenCalledWith({ nombre: 'P-PSEA-01.md', mimeType: 'text/markdown', tamano: 3 })
+  })
+
+  test('5xx reintenta con espera exponencial acotada y se recupera si el siguiente intento responde 200', async () => {
+    const esperas: number[] = []
+    let intento = 0
+    const fetchImpl = vi.fn(async () => {
+      intento++
+      if (intento <= 5) return Response.json({ error: 'Temporal' }, { status: 502 })
+      return Response.json({ completo: true, archivoId: 'arch123456789', url: '/api/archivos/arch123456789' })
+    })
+    const res = await subirArchivoEnTrozos(archivo(10), {
+      iniciar: async () => ({ uploadId: 'arch123456789', tamanoTrozo: 256 * KiB }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      reintentos: 6,
+      esperar: async (ms) => { esperas.push(ms) },
+    })
+    expect(res).toEqual({ archivoId: 'arch123456789', url: '/api/archivos/arch123456789' })
+    expect(esperas).toEqual([
+      ESPERA_REINTENTO_BASE_MS,
+      ESPERA_REINTENTO_BASE_MS * 2,
+      ESPERA_REINTENTO_BASE_MS * 4,
+      ESPERA_REINTENTO_BASE_MS * 8,
+      ESPERA_REINTENTO_MAX_MS,
+    ])
+  })
+
+  test('cancelación durante la espera entre reintentos aborta de inmediato y descarta el pendiente', async () => {
+    const controlador = new AbortController()
+    const descartados: string[] = []
+    const fetchImpl = vi.fn(async () => Response.json({ error: '502' }, { status: 502 }))
+    const inicio = Date.now()
+    const promesa = subirArchivoEnTrozos(archivo(10), {
+      iniciar: async () => ({ uploadId: 'archpendiente01', tamanoTrozo: 256 * KiB }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      signal: controlador.signal,
+      onCancelarPendiente: (id) => descartados.push(id),
+    })
+    // Espera un tick para entrar en el backoff tras el primer 502 y cancela.
+    await new Promise((r) => setTimeout(r, 15))
+    controlador.abort()
+    await expect(promesa).rejects.toThrow('Subida cancelada.')
+    expect(Date.now() - inicio).toBeLessThan(ESPERA_REINTENTO_BASE_MS)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(descartados).toEqual(['archpendiente01'])
+  })
+
+  test('cancelar mientras `iniciar` está pendiente aborta y descarta el uploadId cuando `iniciar` resuelve', async () => {
+    const controlador = new AbortController()
+    const descartados: string[] = []
+    const fetchImpl = vi.fn()
+    let resolverInicio!: (v: { uploadId: string; tamanoTrozo: number }) => void
+    const iniciar = vi.fn(() => new Promise<{ uploadId: string; tamanoTrozo: number }>((resolve) => { resolverInicio = resolve }))
+
+    const promesa = subirArchivoEnTrozos(archivo(10), {
+      iniciar,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      signal: controlador.signal,
+      onCancelarPendiente: (id) => descartados.push(id),
+    })
+
+    controlador.abort()
+    await expect(promesa).rejects.toThrow('Subida cancelada.')
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(descartados).toEqual([])
+
+    // La server action de inicio termina más tarde: debe disparar el descarte.
+    resolverInicio({ uploadId: 'archtardio0001', tamanoTrozo: 256 * KiB })
+    await Promise.resolve()
+    expect(descartados).toEqual(['archtardio0001'])
   })
 })

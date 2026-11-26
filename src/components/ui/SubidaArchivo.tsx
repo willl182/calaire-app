@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { formatearTamano, inferirMimeType, TAMANO_MAXIMO_POR_DEFECTO } from '@/lib/archivos'
 import { subirArchivoEnTrozos, type ResultadoInicio, type SubidaCompleta } from '@/lib/subir-archivo'
 import { descartarArchivoSubidoAction } from '@/app/_acciones/archivos'
@@ -9,6 +9,10 @@ type Props = {
   /** Server action que llama a `iniciarSubida` con el destino (carpeta y permisos) decidido en el servidor. */
   iniciar: (meta: { nombre: string; mimeType: string; tamano: number }) => Promise<ResultadoInicio>
   onSubido?: (resultado: SubidaCompleta & { nombre: string; mimeType: string; tamano: number }) => void | Promise<void>
+  /** Se ejecuta en cuanto el usuario elige un archivo nuevo (antes de validar o subir). */
+  onSeleccion?: () => void
+  /** Notifica cuando comienza o termina una subida en curso. */
+  onSubiendoCambio?: (subiendo: boolean) => void
   etiqueta?: string
   accept?: string
   tamanoMaximo?: number
@@ -29,19 +33,50 @@ type Estado =
   | { tipo: 'error'; mensaje: string }
 
 /** Selector + subida por trozos con progreso accesible. El navegador solo habla con `/api/archivos`. */
-export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', accept, tamanoMaximo = TAMANO_MAXIMO_POR_DEFECTO, disabled, className, ariaDescribedBy, ariaLabel, inputId }: Props) {
+export function SubidaArchivo({
+  iniciar,
+  onSubido,
+  onSeleccion,
+  onSubiendoCambio,
+  etiqueta = 'Subir archivo',
+  accept,
+  tamanoMaximo = TAMANO_MAXIMO_POR_DEFECTO,
+  disabled,
+  className,
+  ariaDescribedBy,
+  ariaLabel,
+  inputId,
+}: Props) {
   const autoId = useId()
   const id = inputId ?? autoId
   const inputRef = useRef<HTMLInputElement>(null)
+  const cancelarRef = useRef<HTMLButtonElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const devolverFocoAlSelector = useRef(false)
   const [estado, setEstado] = useState<Estado>({ tipo: 'inactivo' })
   const subiendo = estado.tipo === 'subiendo'
+
+  useEffect(() => {
+    if (subiendo) {
+      cancelarRef.current?.focus()
+      return
+    }
+    if (devolverFocoAlSelector.current && !disabled) {
+      devolverFocoAlSelector.current = false
+      inputRef.current?.focus()
+    }
+  }, [subiendo, disabled])
+
+  useEffect(() => () => {
+    abortRef.current?.abort()
+  }, [])
 
   function limpiarSelector() {
     if (inputRef.current) inputRef.current.value = ''
   }
 
   async function subir(archivo: File) {
+    onSeleccion?.()
     if (archivo.size > tamanoMaximo) {
       // F4 (#17): se limpia para que volver a elegir el mismo archivo dispare `onChange`.
       limpiarSelector()
@@ -50,6 +85,8 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
     }
     const controlador = new AbortController()
     abortRef.current = controlador
+    devolverFocoAlSelector.current = false
+    onSubiendoCambio?.(true)
     setEstado({ tipo: 'subiendo', nombre: archivo.name, enviados: 0, total: archivo.size })
     let subido: SubidaCompleta | null = null
     try {
@@ -57,7 +94,15 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
         iniciar,
         signal: controlador.signal,
         onProgreso: (enviados, total) => setEstado({ tipo: 'subiendo', nombre: archivo.name, enviados, total }),
+        onCancelarPendiente: (uploadId) => {
+          void descartarArchivoSubidoAction(uploadId).catch(() => undefined)
+        },
       })
+      if (controlador.signal.aborted) {
+        await descartarArchivoSubidoAction(subido.archivoId).catch(() => undefined)
+        setEstado({ tipo: 'error', mensaje: 'Subida cancelada.' })
+        return
+      }
       await onSubido?.({ ...subido, nombre: archivo.name, mimeType: inferirMimeType(archivo.name, archivo.type), tamano: archivo.size })
       setEstado({ tipo: 'listo', nombre: archivo.name })
     } catch (error) {
@@ -71,14 +116,14 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
       }
     } finally {
       abortRef.current = null
+      onSubiendoCambio?.(false)
       limpiarSelector()
     }
   }
 
   function cancelar() {
+    devolverFocoAlSelector.current = true
     abortRef.current?.abort()
-    // F4 (#17): el botón Cancelar desaparece; el foco vuelve al selector (ya habilitado).
-    requestAnimationFrame(() => inputRef.current?.focus())
   }
 
   // F4 (#17, WCAG 2.5.3): el nombre accesible empieza por el texto visible del botón.
@@ -112,7 +157,7 @@ export function SubidaArchivo({ iniciar, onSubido, etiqueta = 'Subir archivo', a
           {etiqueta}
         </label>
         {subiendo ? (
-          <button type="button" className="btn-outline min-h-[44px]" onClick={cancelar}>
+          <button ref={cancelarRef} type="button" className="btn-outline min-h-[44px]" onClick={cancelar}>
             Cancelar
           </button>
         ) : null}

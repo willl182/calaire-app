@@ -4,6 +4,10 @@
 export const TAMANO_TROZO = 4 * 1024 * 1024
 export const MULTIPLO_TROZO_DRIVE = 256 * 1024
 export const TAMANO_MAXIMO_POR_DEFECTO = 100 * 1024 * 1024
+/** Límite del CSV de puntajes PT enviado por server action (margen bajo `serverActions.bodySizeLimit: "4mb"` para multipart). */
+export const TAMANO_MAXIMO_CSV_PUNTAJES = 3 * 1024 * 1024
+/** Presupuesto agregado máximo de binarios que se acumulan en memoria al generar el ZIP del expediente de caso. */
+export const LIMITE_BYTES_EXPEDIENTE_ZIP = 50 * 1024 * 1024
 
 export const TIPOS_PERMITIDOS_POR_DEFECTO = [
   'application/pdf',
