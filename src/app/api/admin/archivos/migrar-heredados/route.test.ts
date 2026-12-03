@@ -18,6 +18,8 @@ const m = vi.hoisted(() => ({
       reverificarSinResumen?: boolean
     }) => Promise<unknown>
   >(async () => ({ fase: 3, dryRun: true, resumen: {} })),
+  vinculos: vi.fn<(o: object) => Promise<unknown>>(async () => ({ fase: 'vinculos' })),
+  inventario: vi.fn<(o: object) => Promise<unknown>>(async () => ({ fase: 'inventario' })),
 }))
 vi.mock('@/server/auth', () => ({ getAuthUser: vi.fn(async () => m.usuario) }))
 vi.mock('@workos-inc/authkit-nextjs', () => ({ withAuth: vi.fn(async () => ({ role: m.role })) }))
@@ -25,13 +27,14 @@ vi.mock('@/server/files', async () => {
   class ArchivoError extends Error {
     constructor(public status: number, message: string, public extra: Record<string, unknown> = {}) { super(message) }
   }
-  return {
-    ArchivoError,
-    MAX_BYTES_LOTE_MIGRACION: 200 * 1024 * 1024,
-    copiarHeredadosADrive: m.copiar,
-    depurarStorageHeredado: m.depurar,
-  }
+  return { ArchivoError }
 })
+vi.mock('@/server/archivos-migracion', () => ({
+  copiarHeredadosADrive: m.copiar,
+  depurarStorageHeredado: m.depurar,
+  reconciliarVinculosDrive: m.vinculos,
+  inventariarStorage: m.inventario,
+}))
 vi.mock('@/server/files-http', async () => ({
   respuestaError: (e: { status?: number; message: string }) => Response.json({ error: e.message }, { status: e.status ?? 500 }),
 }))
@@ -49,6 +52,8 @@ beforeEach(() => {
   m.role = 'admin'
   m.copiar.mockClear()
   m.depurar.mockClear()
+  m.vinculos.mockClear()
+  m.inventario.mockClear()
 })
 
 // F4 (punto 4) / Hito 4: punto de entrada de fase 2 (copiarHeredadosADrive) y fase 3 (depurarStorageHeredado).
@@ -88,6 +93,28 @@ describe('POST /api/admin/archivos/migrar-heredados', () => {
     expect((await POST(peticion({ fase: 3, antiguedadMinimaDias: 0 }))).status).toBe(400)
     expect((await POST(peticion({ fase: 3, antiguedadMinimaDias: -1 }))).status).toBe(400)
     expect((await POST(peticion({ fase: 99 }))).status).toBe(400)
+  })
+
+  test('vínculos e inventario: en seco por defecto; borrar sin referencia exige confirmación literal', async () => {
+    await POST(peticion({ fase: 'vinculos', ejecutar: true }))
+    expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: true, limite: 20, cursor: null })
+    await POST(peticion({ fase: 'vinculos', dryRun: false, limite: 999, cursor: 'c' }))
+    expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: false, limite: 50, cursor: 'c' })
+
+    const base = { limite: 20, cursor: null, antiguedadMinimaDias: 7 }
+    await POST(peticion({ fase: 'inventario' }))
+    expect(m.inventario).toHaveBeenLastCalledWith({ ...base, dryRun: true })
+    m.inventario.mockClear()
+    expect((await POST(peticion({ fase: 'inventario', dryRun: false }))).status).toBe(400)
+    expect((await POST(peticion({ fase: 'inventario', dryRun: false, confirmacion: true }))).status).toBe(400)
+    expect((await POST(peticion({ fase: 'inventario', antiguedadMinimaDias: 0 }))).status).toBe(400)
+    expect(m.inventario).not.toHaveBeenCalled()
+    await POST(peticion({ fase: 'inventario', dryRun: false, confirmacion: 'BORRAR_SIN_REFERENCIA' }))
+    expect(m.inventario).toHaveBeenLastCalledWith({ ...base, dryRun: false, confirmacion: 'BORRAR_SIN_REFERENCIA' })
+
+    m.role = 'admin_sgc'
+    expect((await POST(peticion({ fase: 'vinculos' }))).status).toBe(403)
+    expect((await POST(peticion({ fase: 'inventario' }))).status).toBe(403)
   })
 
   test('N7: los identificadores de reconciliación se devuelven con Cache-Control no-store', async () => {

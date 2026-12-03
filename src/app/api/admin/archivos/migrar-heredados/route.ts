@@ -1,11 +1,13 @@
 import { getAuthUser } from '@/server/auth'
 import { withAuth } from '@workos-inc/authkit-nextjs'
+import { CONFIRMACION_BORRAR_SIN_REFERENCIA, MAX_BYTES_MIGRACION_DRIVE } from '@/lib/archivos-migracion'
 import {
-  ArchivoError,
   copiarHeredadosADrive,
   depurarStorageHeredado,
-  MAX_BYTES_LOTE_MIGRACION,
-} from '@/server/files'
+  inventariarStorage,
+  reconciliarVinculosDrive,
+} from '@/server/archivos-migracion'
+import { ArchivoError } from '@/server/files'
 import { respuestaError } from '@/server/files-http'
 
 export const dynamic = 'force-dynamic'
@@ -18,6 +20,13 @@ const headers = { 'Cache-Control': 'no-store' }
 // - fase 3 (explícita, `fase: 3`): borrado verificado en dos pasos de originales en `_storage`
 //   ya copiados a Drive (exige confirmación explícita `dryRun: false` y verificación en Drive;
 //   opcionalmente `reverificarSinResumen: true` para regularizar copias previas sin resumen).
+//   Al terminar los archivos activos, el cursor sigue con los retirados y fallidos.
+// - `fase: 'vinculos'`: fija `calaireArchivoId` en los binarios de Drive subidos por versiones previas.
+// - `fase: 'inventario'`: binarios de `_storage` sin referencia.
+//
+// ORDEN DE DESPLIEGUE: ejecute `fase: 'vinculos'` (en seco y luego en real, hasta `terminado: true`)
+// ANTES de abrir la versión nueva a los usuarios; sin ese vínculo, la descarga de los archivos
+// anteriores responde 404. El orden completo está en `convex/archivos/migracion.ts`.
 //
 // Autorización: se exige deliberadamente `role === 'admin'` (más estricto que
 // `ADMIN_ROLES` en Convex, que incluye `admin_sgc` y `coordinador_proceso`),
@@ -31,7 +40,31 @@ const headers = { 'Cache-Control': 'no-store' }
 //   POST /api/admin/archivos/migrar-heredados
 //   Content-Type: application/json
 //   Fase 2: { "fase": 2, "ejecutar": false, "limite": 20, "cursor": null, "maxBytes": 209715200 }
+//           (opcional "maxBytesArchivo": tope por archivo, 64 MiB por defecto)
 //   Fase 3: { "fase": 3, "dryRun": true, "limite": 10, "cursor": null, "antiguedadMinimaDias": 7 }
+//   Vínculos: { "fase": "vinculos", "dryRun": true, "limite": 20, "cursor": null }
+//   Inventario: { "fase": "inventario", "dryRun": true, "limite": 20, "cursor": null, "antiguedadMinimaDias": 7 }
+//     Para borrar: "dryRun": false y "confirmacion": "BORRAR_SIN_REFERENCIA".
+function enteroAcotado(valor: unknown, defecto: number, maximo: number) {
+  return typeof valor === 'number' && Number.isInteger(valor) ? Math.min(Math.max(valor, 1), maximo) : defecto
+}
+
+function bytesOpcionales(valor: unknown, nombre: string) {
+  if (valor === undefined) return undefined
+  if (typeof valor !== 'number' || !Number.isInteger(valor) || valor < 1) {
+    throw new ArchivoError(400, `${nombre} debe ser un entero positivo.`)
+  }
+  return Math.min(valor, MAX_BYTES_MIGRACION_DRIVE)
+}
+
+function diasMinimos(valor: unknown) {
+  if (valor === undefined) return 7
+  if (typeof valor !== 'number' || !Number.isFinite(valor) || valor < 1) {
+    throw new ArchivoError(400, 'antiguedadMinimaDias debe ser un número mayor o igual a 1.')
+  }
+  return valor
+}
+
 export async function POST(request: Request) {
   try {
     // JSON obligatorio: un formulario de otro sitio no puede enviar este tipo (CSRF).
@@ -52,33 +85,42 @@ export async function POST(request: Request) {
       limite?: unknown
       cursor?: unknown
       maxBytes?: unknown
+      maxBytesArchivo?: unknown
+      confirmacion?: unknown
       antiguedadMinimaDias?: unknown
       reverificarSinResumen?: unknown
     }
 
     const fase = cuerpo.fase === undefined ? 2 : cuerpo.fase
-    if (fase !== 2 && fase !== 3) {
-      throw new ArchivoError(400, 'Fase de migración no válida. Use 2 (copia a Drive) o 3 (depuración de _storage).')
+    if (fase !== 2 && fase !== 3 && fase !== 'vinculos' && fase !== 'inventario') {
+      throw new ArchivoError(400, "Fase de migración no válida. Use 'vinculos', 2 (copia a Drive), 3 (depuración de _storage) o 'inventario'.")
     }
 
     const cursor = typeof cuerpo.cursor === 'string' && cuerpo.cursor ? cuerpo.cursor : null
 
-    if (fase === 3) {
-      const limite =
-        typeof cuerpo.limite === 'number' && Number.isInteger(cuerpo.limite)
-          ? Math.min(Math.max(cuerpo.limite, 1), 20)
-          : 10
-      let antiguedadMinimaDias = 7
-      if (cuerpo.antiguedadMinimaDias !== undefined) {
-        if (
-          typeof cuerpo.antiguedadMinimaDias !== 'number' ||
-          !Number.isFinite(cuerpo.antiguedadMinimaDias) ||
-          cuerpo.antiguedadMinimaDias < 1
-        ) {
-          throw new ArchivoError(400, 'antiguedadMinimaDias debe ser un número mayor o igual a 1.')
-        }
-        antiguedadMinimaDias = cuerpo.antiguedadMinimaDias
+    if (fase === 'vinculos') {
+      const limite = enteroAcotado(cuerpo.limite, 20, 50)
+      return Response.json(await reconciliarVinculosDrive({ dryRun: cuerpo.dryRun !== false, limite, cursor }), { headers })
+    }
+
+    if (fase === 'inventario') {
+      const dryRun = cuerpo.dryRun !== false
+      if (!dryRun && cuerpo.confirmacion !== CONFIRMACION_BORRAR_SIN_REFERENCIA) {
+        throw new ArchivoError(400, `Para borrar envíe confirmacion: "${CONFIRMACION_BORRAR_SIN_REFERENCIA}".`)
       }
+      const resultado = await inventariarStorage({
+        dryRun,
+        limite: enteroAcotado(cuerpo.limite, 20, 50),
+        cursor,
+        antiguedadMinimaDias: diasMinimos(cuerpo.antiguedadMinimaDias),
+        ...(dryRun ? {} : { confirmacion: CONFIRMACION_BORRAR_SIN_REFERENCIA }),
+      })
+      return Response.json(resultado, { headers })
+    }
+
+    if (fase === 3) {
+      const limite = enteroAcotado(cuerpo.limite, 10, 20)
+      const antiguedadMinimaDias = diasMinimos(cuerpo.antiguedadMinimaDias)
       // En fase 3 SOLO `dryRun: false` explícito autoriza el borrado real (o guardado de reverificación).
       const dryRun = cuerpo.dryRun !== false
       const reverificarSinResumen = cuerpo.reverificarSinResumen === true
@@ -92,25 +134,16 @@ export async function POST(request: Request) {
       return Response.json(resultado, { headers })
     }
 
-    const limite =
-      typeof cuerpo.limite === 'number' && Number.isInteger(cuerpo.limite)
-        ? Math.min(Math.max(cuerpo.limite, 1), 50)
-        : 20
-
-    let maxBytes: number | undefined
-    if (cuerpo.maxBytes !== undefined) {
-      if (typeof cuerpo.maxBytes !== 'number' || !Number.isInteger(cuerpo.maxBytes) || cuerpo.maxBytes < 1) {
-        throw new ArchivoError(400, 'maxBytes debe ser un entero positivo.')
-      }
-      maxBytes = Math.min(cuerpo.maxBytes, MAX_BYTES_LOTE_MIGRACION)
-    }
-
+    const limite = enteroAcotado(cuerpo.limite, 20, 50)
+    const maxBytes = bytesOpcionales(cuerpo.maxBytes, 'maxBytes')
+    const maxBytesArchivo = bytesOpcionales(cuerpo.maxBytesArchivo, 'maxBytesArchivo')
     const dryRun = !(cuerpo.ejecutar === true || cuerpo.dryRun === false)
     const resultado = await copiarHeredadosADrive({
       dryRun,
       limite,
       cursor,
       ...(maxBytes !== undefined ? { maxBytes } : {}),
+      ...(maxBytesArchivo !== undefined ? { maxBytesArchivo } : {}),
     })
     return Response.json(resultado, { headers })
   } catch (error) {

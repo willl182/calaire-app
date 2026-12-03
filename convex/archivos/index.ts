@@ -8,7 +8,14 @@ import { esTipoArchivoAdmitido, esUrlSesionDrive, TAMANO_MAXIMO_POR_DEFECTO } fr
 import { MAX_INTENTOS_PAPELERA } from './limpieza'
 import { exigirServidor, servidorArg } from './servidor'
 import { esSubidaCaducadaPorCron, requierePapeleraDrive } from './vinculo'
-import { esCopiaDriveConResumen, MAX_BYTES_MIGRACION_DRIVE, verificarReferenciasStorage } from './migracion'
+import { esCopiaDriveConResumen, LIMITE_REFS_POR_INDICE, referenciaDominioStorage, verificarReferenciasStorage } from './migracion'
+import {
+  CONFIRMACION_BORRAR_SIN_REFERENCIA,
+  MAX_BYTES_ARCHIVO_MIGRACION,
+  MAX_BYTES_MIGRACION_DRIVE,
+  motivoCopiaDiscordante,
+  normalizarSha256,
+} from '../../src/lib/archivos-migracion'
 
 // Los archivos nuevos viven en Drive y los binarios heredados pueden seguir en Convex Storage.
 // Las operaciones de archivos de Next usan el token de usuario y el secreto de servidor.
@@ -548,8 +555,8 @@ export const heredadosPendientesDeCopia = query({
         }
       }
 
-      const excede200MiB = archivo.tamano > MAX_BYTES_MIGRACION_DRIVE
-      if (excede200MiB) superaLimiteTamano += 1
+      const superaTope = archivo.tamano > MAX_BYTES_ARCHIVO_MIGRACION
+      if (superaTope) superaLimiteTamano += 1
       bytesAcumulados += archivo.tamano
       pendientes.push({
         archivoId: archivo._id,
@@ -560,7 +567,7 @@ export const heredadosPendientesDeCopia = query({
         rondaCodigo,
         entidadTipo: archivo.entidadTipo ?? null,
         storageUrl: await ctx.storage.getUrl(archivo.storageId),
-        superaLimiteTamano: excede200MiB,
+        superaLimiteTamano: superaTope,
       })
       const bucket = porEntidad[claveEntidad] ?? { pendientes: 0, bytes: 0, sinBinario: 0 }
       bucket.pendientes += 1
@@ -611,7 +618,6 @@ export const reclamarCopiaADrive = mutation({
     ...servidorArg,
     archivoId: v.id('archivos'),
     ejecucionId: v.string(),
-    ahora: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
@@ -620,7 +626,7 @@ export const reclamarCopiaADrive = mutation({
     if (!archivo || archivo.estado !== 'activo' || archivo.proveedor !== 'convex' || !archivo.storageId) {
       return { reclamado: false as const, motivo: 'no_pendiente' as const }
     }
-    const now = args.ahora ?? Date.now()
+    const now = Date.now()
     if (
       archivo.copiaReclamadaAt != null &&
       now - archivo.copiaReclamadaAt < RECLAMO_COPIA_TTL_MS &&
@@ -637,15 +643,22 @@ export const reclamarCopiaADrive = mutation({
   },
 })
 
-/** Libera el reclamo si la copia falló antes de confirmar (permite reintento sin esperar TTL). */
+/**
+ * Libera el reclamo si la copia falló antes de confirmar (permite reintento sin esperar TTL).
+ * Con `traspasarA`, en la misma transacción pasa el reclamo a otro id: revoca una confirmación
+ * en tránsito sin dejar que otra ejecución adopte la copia mientras se envía a la papelera.
+ */
 export const liberarReclamoCopia = mutation({
-  args: { ...servidorArg, archivoId: v.id('archivos'), ejecucionId: v.string() },
+  args: { ...servidorArg, archivoId: v.id('archivos'), ejecucionId: v.string(), traspasarA: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
     await requireAdminIdentity(ctx)
     const archivo = await ctx.db.get(args.archivoId)
     if (!archivo || archivo.proveedor !== 'convex' || archivo.copiaReclamadaPor !== args.ejecucionId) return false
-    await ctx.db.patch(args.archivoId, { copiaReclamadaAt: null, copiaReclamadaPor: null })
+    await ctx.db.patch(args.archivoId, {
+      copiaReclamadaAt: args.traspasarA ? Date.now() : null,
+      copiaReclamadaPor: args.traspasarA ?? null,
+    })
     return true
   },
 })
@@ -664,7 +677,6 @@ export const marcarCopiadoADrive = mutation({
     ejecucionId: v.string(),
     md5: v.optional(v.string()),
     sha256: v.optional(v.string()),
-    ahora: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
@@ -680,7 +692,7 @@ export const marcarCopiadoADrive = mutation({
       throw new Error('La copia del archivo ya no pertenece a esta ejecución.')
     }
     if (archivo.tamano !== args.tamano) throw new Error('El tamaño copiado no coincide con el original.')
-    const now = args.ahora ?? Date.now()
+    const now = Date.now()
     await ctx.db.patch(args.archivoId, {
       proveedor: 'drive',
       driveFileId: args.driveFileId,
@@ -711,7 +723,7 @@ async function grupoDepuracion(
   ctx: Ctx,
   storageId: Id<'_storage'>,
   copiadoAntesDe: number,
-  comprobados?: ReadonlySet<Id<'archivos'>>,
+  comprobados?: ReadonlyMap<Id<'archivos'>, string | null>,
 ) {
   const referencias = await verificarReferenciasStorage(ctx, storageId, MAX_LIMITE_DEPURACION, comprobados)
   if ('motivo' in referencias) return referencias
@@ -724,7 +736,20 @@ async function grupoDepuracion(
   if (meta && pendientes.some((a) => a.tamano !== meta.size)) {
     return { motivo: 'tamano_distinto' } as const
   }
-  return { motivo: null, ...referencias, pendientes, meta }
+  const sha256Original = normalizarSha256(meta?.sha256)
+  if (meta) {
+    if (!sha256Original) return { motivo: 'original_sin_resumen' } as const
+    // Cada copia se verifica contra su propio registro; aquí se exige además que contenga los
+    // bytes del original. Una referencia mezclada no autoriza a borrarlo.
+    for (const archivo of referencias.archivos) {
+      const motivo = motivoCopiaDiscordante(sha256Original, [archivo.sha256, comprobados?.get(archivo._id)])
+      // En la consulta previa Next todavía no ha pedido el SHA-256 a Drive; lo exige el borrado.
+      if (motivo === 'referencia_discordante' || (motivo && comprobados)) {
+        return { motivo, archivoDiscordante: archivo._id }
+      }
+    }
+  }
+  return { motivo: null, ...referencias, pendientes, meta, sha256Original }
 }
 
 /**
@@ -738,7 +763,6 @@ export const candidatosDepuracionStorage = query({
     limite: v.optional(v.number()),
     cursor: v.optional(v.union(v.string(), v.null())),
     antiguedadMinimaDias: v.optional(v.number()),
-    ahora: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
@@ -751,7 +775,7 @@ export const candidatosDepuracionStorage = query({
       throw new Error('antiguedadMinimaDias debe ser un número mayor o igual a 1.')
     }
     const antiguedadMinimaMs = antiguedadMinimaDias * 24 * 60 * 60 * 1000
-    const now = args.ahora ?? Date.now()
+    const now = Date.now()
     const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 10), 1), MAX_LIMITE_DEPURACION)
 
     const rango = rangoPaginaMigracion(args.cursor ?? null)
@@ -769,6 +793,7 @@ export const candidatosDepuracionStorage = query({
     const candidatos: Array<ReturnType<typeof datosVerificacionDrive> & {
       storageId: Id<'_storage'>
       tamanoStorage: number | null
+      sha256Storage: string | null
       archivosRequeridos: Array<ReturnType<typeof datosVerificacionDrive>>
       archivosPendientes: Array<Id<'archivos'>>
     }> = []
@@ -784,13 +809,19 @@ export const candidatosDepuracionStorage = query({
       storageUrl: string | null
     }> = []
     const sinBinarioIds: Array<Id<'archivos'>> = []
-    const bloqueadosDominio: Array<{ archivoId: Id<'archivos'>; storageId: Id<'_storage'>; motivo: string }> = []
+    const bloqueadosDominio: Array<{
+      archivoId: Id<'archivos'>
+      storageId: Id<'_storage'>
+      motivo: string
+      archivoDiscordante?: Id<'archivos'>
+    }> = []
     const omitidos = {
       sinVerificacion: 0,
       antiguedadInsuficiente: 0,
       referenciadoComoUnicoOrigen: 0,
       tamanoDistinto: 0,
       sinBinarioStorage: 0,
+      referenciaDiscordante: 0,
     }
     let sinVerificacionPreHito4 = 0
     let superaLimiteTamano = 0
@@ -833,8 +864,14 @@ export const candidatosDepuracionStorage = query({
       if (grupo.motivo !== null) {
         if (grupo.motivo === 'antiguedad_insuficiente') omitidos.antiguedadInsuficiente += 1
         else if (grupo.motivo === 'tamano_distinto') omitidos.tamanoDistinto += 1
+        else if ('archivoDiscordante' in grupo) omitidos.referenciaDiscordante += 1
         else omitidos.referenciadoComoUnicoOrigen += 1
-        bloqueadosDominio.push({ archivoId: archivo._id, storageId, motivo: grupo.motivo })
+        bloqueadosDominio.push({
+          archivoId: archivo._id,
+          storageId,
+          motivo: grupo.motivo,
+          ...('archivoDiscordante' in grupo ? { archivoDiscordante: grupo.archivoDiscordante } : {}),
+        })
         continue
       }
       if (!grupo.meta) {
@@ -845,6 +882,7 @@ export const candidatosDepuracionStorage = query({
         ...datosVerificacionDrive(archivo),
         storageId,
         tamanoStorage: grupo.meta?.size ?? null,
+        sha256Storage: grupo.sha256Original,
         archivosRequeridos: grupo.archivos.map(datosVerificacionDrive),
         archivosPendientes: grupo.pendientes.map((a) => a._id),
       })
@@ -881,7 +919,6 @@ export const registrarVerificacionDrive = mutation({
     tamanoVerificado: v.number(),
     md5: v.string(),
     sha256: v.string(),
-    ahora: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
@@ -907,7 +944,7 @@ export const registrarVerificacionDrive = mutation({
     await ctx.db.patch(args.archivoId, {
       md5: args.md5,
       sha256: args.sha256,
-      copiadoADriveAt: args.ahora ?? Date.now(),
+      copiadoADriveAt: Date.now(),
     })
     return null
   },
@@ -926,7 +963,6 @@ export const depurarStorageMigrado = mutation({
   args: {
     ...servidorArg,
     antiguedadMinimaDias: v.optional(v.number()),
-    ahora: v.optional(v.number()),
     verificados: v.array(
       v.object({
         archivoId: v.id('archivos'),
@@ -958,7 +994,7 @@ export const depurarStorageMigrado = mutation({
       throw new Error(`El lote de depuración admite máximo ${MAX_LIMITE_DEPURACION} archivos por invocación.`)
     }
     const antiguedadMinimaMs = antiguedadMinimaDias * 24 * 60 * 60 * 1000
-    const now = args.ahora ?? Date.now()
+    const now = Date.now()
 
     const borrados: Array<Id<'archivos'>> = []
     const sinBinarioIds: Array<Id<'archivos'>> = []
@@ -969,9 +1005,10 @@ export const depurarStorageMigrado = mutation({
       referenciadoComoUnicoOrigen: 0,
       tamanoDistinto: 0,
       sinBinarioStorage: 0,
+      referenciaDiscordante: 0,
     }
     const porEntidad: Record<string, { elegibles: number; borrados: number; bytes: number }> = {}
-    const comprobados = new Set<Id<'archivos'>>()
+    const comprobados = new Map<Id<'archivos'>, string | null>()
     const objetivos = new Map<Id<'_storage'>, Array<Id<'archivos'>>>()
     const storageIds = args.storageIds ? new Set(args.storageIds) : null
     let bytesRecuperables = 0
@@ -988,7 +1025,7 @@ export const depurarStorageMigrado = mutation({
         rechazadosRevalidacion.push({ archivoId: item.archivoId, motivo: 'comprobante_invalido' })
         continue
       }
-      comprobados.add(archivo._id)
+      comprobados.set(archivo._id, item.sha256Verificado ?? null)
       if (archivo.storageId && archivo.storageBorradoAt == null && (!storageIds || storageIds.has(archivo.storageId))) {
         const ids = objetivos.get(archivo.storageId) ?? []
         ids.push(archivo._id)
@@ -1003,6 +1040,7 @@ export const depurarStorageMigrado = mutation({
         for (const archivoId of new Set(objetivosIds)) {
           if (motivo === 'antiguedad_insuficiente') omitidos.antiguedadInsuficiente += 1
           else if (motivo === 'tamano_distinto') omitidos.tamanoDistinto += 1
+          else if ('archivoDiscordante' in grupo) omitidos.referenciaDiscordante += 1
           else omitidos.referenciadoComoUnicoOrigen += 1
           rechazadosRevalidacion.push({ archivoId, motivo })
         }
@@ -1037,5 +1075,165 @@ export const depurarStorageMigrado = mutation({
     }
 
     return { borrados, sinBinarioIds, rechazadosRevalidacion, omitidos, bytesRecuperables, porEntidad }
+  },
+})
+
+async function exigirRolAdmin(ctx: Ctx) {
+  const identity = await requireAdminIdentity(ctx)
+  if (!identityRoles(identity).includes('admin')) throw new Error('Solo el rol admin puede ejecutar la migración de archivos.')
+}
+
+function antiguedadEnMs(dias = ANTIGUEDAD_MINIMA_DEPURACION_DIAS) {
+  if (!Number.isFinite(dias) || dias < 1) throw new Error('antiguedadMinimaDias debe ser un número mayor o igual a 1.')
+  return dias * 24 * 60 * 60 * 1000
+}
+
+/**
+ * Fase 3, originales de archivos `retirado` o `fallido`. Si nadie más depende del binario se borra
+ * sin copia: el archivo ya se retiró. Si algún registro activo, pendiente o de dominio lo usa, no
+ * se toca y aplican las reglas del grupo de `depurarStorageMigrado`. En seco por defecto.
+ */
+export const depurarStorageInactivo = mutation({
+  args: {
+    ...servidorArg,
+    estado: v.union(v.literal('retirado'), v.literal('fallido')),
+    dryRun: v.optional(v.boolean()),
+    limite: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    antiguedadMinimaDias: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await exigirRolAdmin(ctx)
+    const dryRun = args.dryRun ?? true
+    const now = Date.now()
+    const retiradoAntesDe = now - antiguedadEnMs(args.antiguedadMinimaDias)
+    const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 10), 1), MAX_LIMITE_DEPURACION)
+    const rango = rangoPaginaMigracion(args.cursor ?? null)
+    const pagina = normalizarPaginaMigracion(await ctx.db
+      .query('archivos')
+      .withIndex('by_estado_and_subidoAt', (q) => q.eq('estado', args.estado))
+      .filter((q) => q.and(
+        q.neq(q.field('storageId'), null),
+        q.neq(q.field('storageId'), undefined),
+        q.or(q.eq(q.field('storageBorradoAt'), null), q.eq(q.field('storageBorradoAt'), undefined)),
+      ))
+      .paginate({ ...rango, numItems, maximumRowsRead: MAX_FILAS_ESCANEO_DEPURACION }), rango)
+
+    const originales: Array<{ storageId: Id<'_storage'>; archivoIds: Array<Id<'archivos'>>; nombre: string; tamano: number | null }> = []
+    const bloqueados: Array<{ storageId: Id<'_storage'>; archivoId: Id<'archivos'>; motivo: string }> = []
+    const vistos = new Set<Id<'_storage'>>()
+    let bytesRecuperables = 0
+
+    for (const archivo of pagina.page) {
+      const storageId = archivo.storageId!
+      if (vistos.has(storageId)) continue
+      vistos.add(storageId)
+      const registros = await ctx.db
+        .query('archivos')
+        .withIndex('by_storageId', (q) => q.eq('storageId', storageId))
+        .take(LIMITE_REFS_POR_INDICE + 1)
+      const motivo =
+        registros.length > LIMITE_REFS_POR_INDICE ? 'busqueda_incompleta:archivos'
+        : registros.some((a) => a.estado !== 'retirado' && a.estado !== 'fallido') ? 'compartido_con_archivo_vigente'
+        // Sin fecha de retiro no se puede acreditar la espera.
+        : registros.some((a) => a.retiradoAt === undefined || a.retiradoAt > retiradoAntesDe) ? 'antiguedad_insuficiente'
+        : await referenciaDominioStorage(ctx, storageId).then((r) => r && `referenciado_por_dominio:${r}`)
+      if (motivo) {
+        bloqueados.push({ storageId, archivoId: archivo._id, motivo })
+        continue
+      }
+      const meta = await ctx.db.system.get(storageId)
+      originales.push({ storageId, archivoIds: registros.map((a) => a._id), nombre: archivo.nombre, tamano: meta?.size ?? null })
+      bytesRecuperables += meta?.size ?? 0
+      if (dryRun) continue
+      if (meta) await ctx.storage.delete(storageId)
+      for (const a of registros) await ctx.db.patch(a._id, { storageId: null, storageBorradoAt: now })
+    }
+
+    return { dryRun, revisados: pagina.page.length, originales, bloqueados, bytesRecuperables, cursor: pagina.cursor, terminado: pagina.terminado }
+  },
+})
+
+/**
+ * Inventario de binarios de `_storage` que ningún registro `archivos` ni fila de dominio
+ * referencia (p. ej. un heredado reemplazado antes de la fase 1). En seco por defecto; el borrado
+ * exige `confirmacion` literal. La antigüedad cuenta desde que se creó el binario, porque Convex
+ * no guarda cuándo quedó suelto.
+ */
+export const inventarioStorage = mutation({
+  args: {
+    ...servidorArg,
+    dryRun: v.optional(v.boolean()),
+    confirmacion: v.optional(v.string()),
+    limite: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    antiguedadMinimaDias: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await exigirRolAdmin(ctx)
+    const dryRun = args.dryRun ?? true
+    if (!dryRun && args.confirmacion !== CONFIRMACION_BORRAR_SIN_REFERENCIA) {
+      throw new Error('Falta la confirmación explícita para borrar binarios sin referencia.')
+    }
+    const creadoAntesDe = Date.now() - antiguedadEnMs(args.antiguedadMinimaDias)
+    const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 20), 1), 50)
+    const rango = rangoPaginaMigracion(args.cursor ?? null)
+    const pagina = normalizarPaginaMigracion(await ctx.db.system.query('_storage').paginate({ ...rango, numItems }), rango)
+
+    const sinReferencia: Array<{ storageId: Id<'_storage'>; tamano: number; tipo: string | null; creadoAt: number; borrable: boolean }> = []
+    const borrados: Array<Id<'_storage'>> = []
+    let bytesRecuperables = 0
+    for (const binario of pagina.page) {
+      const registro = await ctx.db.query('archivos').withIndex('by_storageId', (q) => q.eq('storageId', binario._id)).first()
+      if (registro || (await referenciaDominioStorage(ctx, binario._id))) continue
+      const borrable = binario._creationTime <= creadoAntesDe
+      sinReferencia.push({
+        storageId: binario._id,
+        tamano: binario.size,
+        tipo: binario.contentType ?? null,
+        creadoAt: binario._creationTime,
+        borrable,
+      })
+      if (!borrable) continue
+      bytesRecuperables += binario.size
+      if (dryRun) continue
+      await ctx.storage.delete(binario._id)
+      borrados.push(binario._id)
+    }
+    return { dryRun, revisados: pagina.page.length, sinReferencia, borrados, bytesRecuperables, cursor: pagina.cursor, terminado: pagina.terminado }
+  },
+})
+
+/** Archivos activos de Drive cuyo vínculo `calaireArchivoId` debe comprobar Next contra la API de Drive. */
+export const vinculosDrivePorReconciliar = query({
+  args: { ...servidorArg, limite: v.optional(v.number()), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await exigirRolAdmin(ctx)
+    const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 20), 1), 50)
+    const rango = rangoPaginaMigracion(args.cursor ?? null)
+    const pagina = normalizarPaginaMigracion(await ctx.db
+      .query('archivos')
+      .withIndex('by_proveedor_estado_subidoAt', (q) => q.eq('proveedor', 'drive').eq('estado', 'activo'))
+      .paginate({ ...rango, numItems }), rango)
+    const archivos = []
+    for (const archivo of pagina.page) {
+      const { driveFileId = null } = archivo
+      const mismosBinario = driveFileId
+        ? await ctx.db.query('archivos').withIndex('by_driveFileId', (q) => q.eq('driveFileId', driveFileId)).take(LIMITE_REFS_POR_INDICE + 1)
+        : []
+      archivos.push({
+        archivoId: archivo._id,
+        nombre: archivo.nombre,
+        tamano: archivo.tamano,
+        driveFileId,
+        driveFolderId: archivo.driveFolderId ?? null,
+        compartido: mismosBinario.length > LIMITE_REFS_POR_INDICE ||
+          mismosBinario.some((a) => a._id !== archivo._id && a.estado === 'activo'),
+      })
+    }
+    return { archivos, cursor: pagina.cursor, terminado: pagina.terminado }
   },
 })

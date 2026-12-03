@@ -19,6 +19,7 @@ type GoogleDriveFile = {
   md5Checksum?: string
   sha256Checksum?: string
   appProperties?: Record<string, string>
+  parents?: string[]
 }
 
 type GoogleDriveConfig = {
@@ -497,6 +498,46 @@ export type GoogleDriveFileMetadata = {
   md5Checksum: string | null
   sha256Checksum: string | null
   appProperties: Record<string, string>
+  parents: string[]
+}
+
+/**
+ * Ids de todos los binarios fuera de la papelera ligados a un registro, del más antiguo al más
+ * reciente. El listado de Drive puede ir retrasado: confirme cada uno con `files.get`.
+ */
+export async function listGoogleDriveFileIdsByCalaireId(calaireArchivoId: string): Promise<string[]> {
+  const config = getConfig()
+  const params: DriveParams = {
+    q: `appProperties has { key='calaireArchivoId' and value='${escapeQueryValue(calaireArchivoId)}' } and trashed = false`,
+    orderBy: 'createdTime',
+    pageSize: '100',
+    fields: 'nextPageToken,files(id)',
+    includeItemsFromAllDrives: true,
+  }
+  if (config.sharedDriveId) {
+    params.corpora = 'drive'
+    params.driveId = config.sharedDriveId
+  }
+  const ids: string[] = []
+  do {
+    const result = (await driveRequest('/files', { method: 'GET' }, params)) as { files?: GoogleDriveFile[]; nextPageToken?: string }
+    if (!Array.isArray(result.files)) throw new GoogleDriveHttpError(502, 'Google Drive devolvió una lista de archivos inválida.')
+    ids.push(...result.files.map((file) => file.id).filter(Boolean))
+    params.pageToken = result.nextPageToken
+  } while (params.pageToken)
+  return ids
+}
+
+/** Liga un binario existente con su registro `archivos` (`files.update` conserva las demás propiedades). */
+export async function setGoogleDriveCalaireId(fileId: string, calaireArchivoId: string) {
+  const result = await driveRequest(
+    `/files/${encodeURIComponent(fileId)}`,
+    { method: 'PATCH', body: JSON.stringify({ appProperties: { calaireArchivoId } }) },
+    { fields: 'id,appProperties' },
+  )
+  if (result.appProperties?.calaireArchivoId !== calaireArchivoId) {
+    throw new GoogleDriveHttpError(502, 'Google Drive no confirmó el vínculo del archivo.')
+  }
 }
 
 /**
@@ -508,7 +549,7 @@ export async function getGoogleDriveFileMetadata(fileId: string): Promise<Google
   const response = await fetchDrive(
     `/files/${encodeURIComponent(fileId)}`,
     { method: 'GET' },
-    { fields: 'id,trashed,size,md5Checksum,sha256Checksum,appProperties' },
+    { fields: 'id,trashed,size,md5Checksum,sha256Checksum,appProperties,parents' },
   )
   if (response.status === 404) return null
   const body = (await response.json().catch(cuerpoOpcional)) as GoogleDriveFile | null
@@ -523,6 +564,7 @@ export async function getGoogleDriveFileMetadata(fileId: string): Promise<Google
     md5Checksum: body.md5Checksum ?? null,
     sha256Checksum: body.sha256Checksum ?? null,
     appProperties: body.appProperties ?? {},
+    parents: body.parents ?? [],
   }
 }
 

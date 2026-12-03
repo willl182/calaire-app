@@ -1094,5 +1094,6 @@ export default defineSchema({
     .index('by_estado_proveedor_entidadId_confirmadoAt', ['estado', 'proveedor', 'entidadId', 'confirmadoAt'])
     .index('by_papeleraPendiente_and_papeleraIntentos', ['papeleraPendiente', 'papeleraIntentos'])
     .index('by_storageId', ['storageId'])
-    .index('by_proveedor_estado_subidoAt', ['proveedor', 'estado', 'subidoAt']),
+    .index('by_proveedor_estado_subidoAt', ['proveedor', 'estado', 'subidoAt'])
+    .index('by_driveFileId', ['driveFileId']),
 })

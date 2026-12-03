@@ -8,6 +8,8 @@ import schema from './schema'
 import { GENERACION_TTL_MS, TAMANO_LOTE_CERTIFICADOS } from './pt/certificates'
 import { decidirAccionTrasErrorConfirmacion } from './pt/certificate_generation'
 import { RECLAMO_COPIA_TTL_MS } from './archivos/index'
+import { consultasDominioStorage } from './archivos/migracion'
+import { normalizarSha256 } from '../src/lib/archivos-migracion'
 
 const SERVIDOR = process.env.ARCHIVOS_SERVER_SECRET!
 
@@ -28,6 +30,7 @@ const driveEnv = {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
@@ -52,6 +55,7 @@ async function preparar(estado: 'activa' | 'documentacion_pendiente' = 'document
 }
 
 const pdf = () => new Blob(['%PDF-1.4 prueba'], { type: 'application/pdf' })
+const SHA256_PDF = '5ebec4c47b5e04b49c995e8c4b523dfa7c413381c119c101c377d57b92040493'
 
 describe('certificados en Drive', () => {
   test('markResultDrive crea el archivo del participante; solo él (y el equipo) lo descargan', async () => {
@@ -393,10 +397,13 @@ describe('migrarStorageAArchivos', () => {
 
     const { archivoId } = lote.pendientes[0]
     // Reclamo atómico (#6): solo una ejecución lo obtiene hasta expirar TTL.
-    expect(await a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-1', ahora: 1_000 })).toEqual({ reclamado: true, motivo: null })
-    expect(await a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-2', ahora: 2_000 })).toEqual({ reclamado: false, motivo: 'en_curso' })
+    vi.setSystemTime(1_000)
+    expect(await a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-1' })).toEqual({ reclamado: true, motivo: null })
+    vi.setSystemTime(2_000)
+    expect(await a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-2' })).toEqual({ reclamado: false, motivo: 'en_curso' })
     // Tras expirar TTL otra ejecución puede reclamar.
-    expect(await a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-2', ahora: 1_000 + RECLAMO_COPIA_TTL_MS + 1 })).toEqual({ reclamado: true, motivo: null })
+    vi.setSystemTime(1_000 + RECLAMO_COPIA_TTL_MS + 1)
+    expect(await a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-2' })).toEqual({ reclamado: true, motivo: null })
 
     // Validaciones en marcarCopiadoADrive (#6): formato driveFileId, ejecucionId, tamaño.
     await expect(a.mutation(api.archivos.index.marcarCopiadoADrive, { servidor: SERVIDOR, archivoId, driveFileId: 'corto', driveFolderId: 'c', tamano: 15, ejecucionId: 'ej-2' })).rejects.toThrow(/Drive no válido/)
@@ -447,8 +454,8 @@ describe('migrarStorageAArchivos', () => {
 
     // Dos ejecuciones reclaman concurrentemente contra Convex real: solo una gana.
     const [r1, r2] = await Promise.all([
-      a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-A', ahora: 10_000 }),
-      a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-B', ahora: 10_000 }),
+      a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-A' }),
+      a.mutation(api.archivos.index.reclamarCopiaADrive, { servidor: SERVIDOR, archivoId, ejecucionId: 'ej-B' }),
     ])
     expect([r1.reclamado, r2.reclamado].filter(Boolean)).toHaveLength(1)
     const ganadora = r1.reclamado ? 'ej-A' : 'ej-B'
@@ -555,6 +562,7 @@ describe('migrarStorageAArchivos', () => {
   test('B1 / M4 / M5: fase 3 exige comprobante verificado, rechaza antiguedad 0, desduplica storageId compartido y conserva lectura Drive', async () => {
     const { t, rondaId, rpA, admin: a, adminSgc: sgc, userA } = await preparar()
     const ahora = 20 * 24 * 60 * 60 * 1000 // día 20
+    vi.setSystemTime(ahora)
     const diezDiasAtras = ahora - 10 * 24 * 60 * 60 * 1000
     const dosDiasAtras = ahora - 2 * 24 * 60 * 60 * 1000
 
@@ -570,7 +578,7 @@ describe('migrarStorageAArchivos', () => {
         proveedor: 'drive', driveFileId: 'drive-elegible-1', driveFolderId: 'c', storageId: sElegible,
         nombre: 'ok.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'ptCertificados', entidadId: certElegible,
         visibilidad: 'participante', rondaParticipanteId: rpA, estado: 'activo', subidoPor: 's', subidoAt: 1,
-        copiadoADriveAt: diezDiasAtras, md5: '1'.repeat(32), sha256: '2'.repeat(64),
+        copiadoADriveAt: diezDiasAtras, md5: '1'.repeat(32), sha256: SHA256_PDF,
       })
       await ctx.db.patch(certElegible, { archivoId: archElegible })
 
@@ -595,7 +603,7 @@ describe('migrarStorageAArchivos', () => {
         proveedor: 'drive', driveFileId: 'drive-compart-4', driveFolderId: 'c', storageId: sCompartido,
         nombre: 'comp.pdf', mimeType: 'application/pdf', tamano: 15, rondaId, entidadTipo: 'ptInformes', entidadId: 'z',
         visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 's', subidoAt: 4,
-        copiadoADriveAt: diezDiasAtras, sha256: '4'.repeat(64),
+        copiadoADriveAt: diezDiasAtras, sha256: SHA256_PDF,
       })
       await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: sCompartido, nombreArchivo: 'huerfano.pdf', publicado: false, createdAt: 0, createdBy: 's' })
 
@@ -617,15 +625,15 @@ describe('migrarStorageAArchivos', () => {
     })
 
     // Rol `admin_sgc` rechazado en ambos pasos (solo `admin` estricto).
-    await expect(sgc.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora })).rejects.toThrow(/rol admin/)
-    await expect(sgc.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, verificados: [] })).rejects.toThrow(/rol admin/)
+    await expect(sgc.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin/)
+    await expect(sgc.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, verificados: [] })).rejects.toThrow(/rol admin/)
 
     // M5: antiguedadMinimaDias < 1 rechazado en ambos pasos.
-    await expect(a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora, antiguedadMinimaDias: 0 })).rejects.toThrow(/mayor o igual a 1/)
-    await expect(a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, antiguedadMinimaDias: 0, verificados: [] })).rejects.toThrow(/mayor o igual a 1/)
+    await expect(a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, antiguedadMinimaDias: 0 })).rejects.toThrow(/mayor o igual a 1/)
+    await expect(a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, antiguedadMinimaDias: 0, verificados: [] })).rejects.toThrow(/mayor o igual a 1/)
 
     // Paso 1: consulta de candidatos (sin borrar nada).
-    const paso1 = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora })
+    const paso1 = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR })
     expect(paso1).toMatchObject({
       omitidos: {
         sinVerificacion: 1,
@@ -641,7 +649,6 @@ describe('migrarStorageAArchivos', () => {
     // B1: la mutación de borrado rechaza un comprobante manipulado (resumen distinto) y NO borra `_storage`.
     const intentoInvalido = await a.mutation(api.archivos.index.depurarStorageMigrado, {
       servidor: SERVIDOR,
-      ahora,
       verificados: [
         {
           archivoId: datos.archElegible,
@@ -660,14 +667,13 @@ describe('migrarStorageAArchivos', () => {
     // Paso 3: ejecución real con comprobantes verificados válidos.
     const real = await a.mutation(api.archivos.index.depurarStorageMigrado, {
       servidor: SERVIDOR,
-      ahora,
       verificados: [
         {
           archivoId: datos.archElegible,
           driveFileId: 'drive-elegible-1',
           tamanoVerificado: 15,
           md5Verificado: '1'.repeat(32),
-          sha256Verificado: '2'.repeat(64),
+          sha256Verificado: SHA256_PDF,
           appPropertyArchivoId: datos.archElegible,
         },
         {
@@ -675,7 +681,7 @@ describe('migrarStorageAArchivos', () => {
           driveFileId: 'drive-dup-5',
           tamanoVerificado: 15,
           md5Verificado: '5'.repeat(32),
-          sha256Verificado: null,
+          sha256Verificado: SHA256_PDF,
           appPropertyArchivoId: datos.archDup1,
         },
         {
@@ -683,7 +689,7 @@ describe('migrarStorageAArchivos', () => {
           driveFileId: 'drive-dup-6',
           tamanoVerificado: 15,
           md5Verificado: '5'.repeat(32),
-          sha256Verificado: null,
+          sha256Verificado: SHA256_PDF,
           appPropertyArchivoId: datos.archDup2,
         },
       ],
@@ -713,16 +719,16 @@ describe('migrarStorageAArchivos', () => {
       driveFileId: 'drive-sinhash-3',
       tamanoVerificado: 15,
       md5: '9'.repeat(32),
-      sha256: '8'.repeat(64),
-      ahora,
+      sha256: SHA256_PDF,
     })
     expect(await t.run((ctx) => ctx.db.get(datos.archSinHash))).toMatchObject({
-      md5: '9'.repeat(32), sha256: '8'.repeat(64), copiadoADriveAt: ahora,
+      md5: '9'.repeat(32), sha256: SHA256_PDF, copiadoADriveAt: ahora,
     })
     const dia = 86_400_000
-    const consultar = (momento: number) => a.query(api.archivos.index.candidatosDepuracionStorage, {
-      servidor: SERVIDOR, ahora: momento, antiguedadMinimaDias: 1,
-    })
+    const consultar = (momento: number) => {
+      vi.setSystemTime(momento)
+      return a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, antiguedadMinimaDias: 1 })
+    }
     expect((await consultar(ahora + dia - 1)).candidatos.some((c) => c.archivoId === datos.archSinHash)).toBe(false)
     expect((await consultar(ahora + dia)).candidatos.some((c) => c.archivoId === datos.archSinHash)).toBe(true)
     expect(await t.run((ctx) => ctx.db.system.get(datos.sSinHash))).not.toBeNull()
@@ -731,6 +737,7 @@ describe('migrarStorageAArchivos', () => {
   test('N1: exige un comprobante propio para ambos archivos del binario y para el tercero enlazado desde dominio', async () => {
     const { t, rondaId, admin: a } = await preparar()
     const ahora = 10 * 86_400_000
+    vi.setSystemTime(ahora)
     const md5 = '1'.repeat(32)
     const { storageId, comprobantes, informeId, inactivos } = await t.run(async (ctx) => {
       const storageId = await ctx.storage.store(pdf())
@@ -742,7 +749,7 @@ describe('migrarStorageAArchivos', () => {
           nombre: `n1-${n}.pdf`, mimeType: 'application/pdf', tamano: 15, rondaId,
           visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: n, copiadoADriveAt: 1, md5,
         })
-        comprobantes.push({ archivoId, driveFileId, tamanoVerificado: 15, md5Verificado: md5, appPropertyArchivoId: archivoId })
+        comprobantes.push({ archivoId, driveFileId, tamanoVerificado: 15, md5Verificado: md5, sha256Verificado: SHA256_PDF, appPropertyArchivoId: archivoId })
       }
       const informeId = await ctx.db.insert('ptInformes', {
         rondaId, rondaParticipanteId: null, storageId, archivoId: comprobantes[2].archivoId, nombreArchivo: 'n1.pdf',
@@ -758,20 +765,20 @@ describe('migrarStorageAArchivos', () => {
       return { storageId, comprobantes, informeId, inactivos }
     })
     const [primero, segundo, tercero] = comprobantes
-    const consulta = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora, limite: 1 })
+    const consulta = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, limite: 1 })
     expect(consulta.candidatos).toHaveLength(1)
     expect(consulta.candidatos[0].archivosRequeridos.map((m) => m.archivoId)).toEqual(
       expect.arrayContaining(comprobantes.map((c) => c.archivoId)),
     )
 
     for (const verificados of [[primero, tercero], [primero, segundo], [primero, segundo, { ...tercero, md5Verificado: '2'.repeat(32) }]]) {
-      const real = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, verificados })
+      const real = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, verificados })
       expect(real.borrados).toEqual([])
       expect(real.rechazadosRevalidacion).toContainEqual({ archivoId: primero.archivoId, motivo: 'compartido_sin_comprobante' })
       expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
     }
 
-    const real = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, ahora, verificados: comprobantes })
+    const real = await a.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, verificados: comprobantes })
     expect(real.borrados).toEqual([primero.archivoId, segundo.archivoId])
     expect(real.bytesRecuperables).toBe(15)
     expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
@@ -785,6 +792,7 @@ describe('migrarStorageAArchivos', () => {
   test('un tamaño discrepante se cuenta por separado y conserva el binario', async () => {
     const { t, admin: a } = await preparar()
     const ahora = 10 * 86_400_000
+    vi.setSystemTime(ahora)
     const md5 = '1'.repeat(32)
     const driveFileId = 'drive-tamano-distinto'
     const { archivoId, storageId } = await t.run(async (ctx) => {
@@ -795,7 +803,7 @@ describe('migrarStorageAArchivos', () => {
       })
       return { archivoId, storageId }
     })
-    const args = { servidor: SERVIDOR, ahora }
+    const args = { servidor: SERVIDOR }
     const seco = await a.query(api.archivos.index.candidatosDepuracionStorage, args)
     expect(seco.omitidos).toMatchObject({ tamanoDistinto: 1, referenciadoComoUnicoOrigen: 0 })
     expect(seco.candidatos).toEqual([])
@@ -825,8 +833,9 @@ describe('migrarStorageAArchivos', () => {
       }
       return ids
     })
+    vi.setSystemTime(10 * 86_400_000)
     const consultar = (cursor: string | null) => a.query(api.archivos.index.candidatosDepuracionStorage, {
-      servidor: SERVIDOR, ahora: 10 * 86_400_000, limite: 3, cursor,
+      servidor: SERVIDOR, limite: 3, cursor,
     })
     const primera = await consultar(null)
     expect(primera).toMatchObject({ candidatos: [], terminado: false })
@@ -844,6 +853,7 @@ describe('migrarStorageAArchivos', () => {
   test('B3: búsqueda indexada detecta referencias más allá de 2000 filas, en sgcDriveRecursos.definitivo.storageId, con archivoId no verificado y falla cerrado sobre >50 refs', async () => {
     const { t, rondaId, admin: a } = await preparar()
     const ahora = 20 * 24 * 60 * 60 * 1000
+    vi.setSystemTime(ahora)
     const diezDiasAtras = ahora - 10 * 24 * 60 * 60 * 1000
 
     const datos = await t.run(async (ctx) => {
@@ -916,7 +926,7 @@ describe('migrarStorageAArchivos', () => {
       return { sMasAllaDe2000, sActaRecurso, sHermanoNoVerificado, sSobrecargado, arch2000, archActa, archHermano, archSobre }
     })
 
-    const paso1 = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, ahora, limite: 20 })
+    const paso1 = await a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, limite: 20 })
     expect(paso1.candidatos).toEqual([])
     expect(paso1.omitidos.referenciadoComoUnicoOrigen).toBe(4)
     expect(paso1.bloqueadosDominio).toEqual(
@@ -931,7 +941,6 @@ describe('migrarStorageAArchivos', () => {
     // Incluso pasando comprobantes válidos directo a depurarStorageMigrado, la revalidación bloquea los 4.
     const real = await a.mutation(api.archivos.index.depurarStorageMigrado, {
       servidor: SERVIDOR,
-      ahora,
       verificados: [
         { archivoId: datos.arch2000, driveFileId: 'drive-2000-file-1', tamanoVerificado: 15, md5Verificado: '1'.repeat(32), sha256Verificado: null, appPropertyArchivoId: datos.arch2000 },
         { archivoId: datos.archActa, driveFileId: 'drive-acta-file-2', tamanoVerificado: 15, md5Verificado: '2'.repeat(32), sha256Verificado: null, appPropertyArchivoId: datos.archActa },
@@ -1194,5 +1203,228 @@ describe('Hito 4 — correcciones B2, I3 e I4 en certificados PT', () => {
     const rRetry = await a.mutation(api.pt.certificates.retryRoundCertificates, { rondaId, ahora })
     expect(rRetry).toEqual({ reprogramados: 1 })
     expect(await t.run((ctx) => ctx.db.get(ids.cFallido))).toMatchObject({ estado: 'generando', intentos: 3, intentoActivo: 3, error: null })
+  })
+})
+
+describe('ronda 3 — borrado de `_storage`', () => {
+  const DIA = 86_400_000
+  const md5 = '1'.repeat(32)
+  const idx = api.archivos.index
+
+  async function grupoDeTres(sha256Tercero: string | null) {
+    const base = await preparar()
+    vi.setSystemTime(20 * DIA)
+    const datos = await base.t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      const comprobantes = []
+      for (const n of [1, 2, 3]) {
+        const driveFileId = `drive-grupo-${n}-abc`
+        const sha256 = n === 3 ? sha256Tercero : SHA256_PDF
+        const archivoId = await ctx.db.insert('archivos', {
+          proveedor: 'drive', driveFileId, storageId: n === 3 ? null : storageId, nombre: `g${n}.pdf`,
+          mimeType: 'application/pdf', tamano: 15, visibilidad: 'interna', estado: 'activo', subidoPor: 's',
+          subidoAt: n, copiadoADriveAt: 1, md5, sha256,
+        })
+        comprobantes.push({ archivoId, driveFileId, tamanoVerificado: 15, md5Verificado: md5, sha256Verificado: sha256, appPropertyArchivoId: archivoId })
+      }
+      // La fila de dominio asocia el original a un archivo que no lo tiene como origen.
+      await ctx.db.insert('ptInformes', {
+        rondaId: base.rondaId, rondaParticipanteId: null, storageId, archivoId: comprobantes[2].archivoId,
+        nombreArchivo: 'g.pdf', publicado: false, createdAt: 1, createdBy: 's',
+      })
+      return { storageId, comprobantes }
+    })
+    return { ...base, ...datos }
+  }
+
+  test('1: no borra el original si una copia con comprobante válido contiene otros bytes del mismo tamaño', async () => {
+    const { t, admin: a, storageId, comprobantes } = await grupoDeTres('d'.repeat(64))
+    const discordante = comprobantes[2].archivoId
+    const seco = await a.query(idx.candidatosDepuracionStorage, { servidor: SERVIDOR })
+    expect(seco.candidatos).toEqual([])
+    expect(seco.omitidos.referenciaDiscordante).toBe(2)
+    expect(seco.bloqueadosDominio[0]).toMatchObject({ storageId, motivo: 'referencia_discordante', archivoDiscordante: discordante })
+    const real = await a.mutation(idx.depurarStorageMigrado, { servidor: SERVIDOR, verificados: comprobantes })
+    expect(real.borrados).toEqual([])
+    expect(real.rechazadosRevalidacion).toContainEqual({ archivoId: comprobantes[0].archivoId, motivo: 'referencia_discordante' })
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
+  })
+
+  test('1: una copia con solo MD5 exige el SHA-256 de Drive en la misma llamada; todas coincidentes se borran una vez', async () => {
+    const { t, admin: a, storageId, comprobantes } = await grupoDeTres(null)
+    const borrar = () => a.mutation(idx.depurarStorageMigrado, { servidor: SERVIDOR, verificados: comprobantes })
+    expect((await borrar()).rechazadosRevalidacion[0].motivo).toBe('sha256_sin_verificar')
+    comprobantes[2].sha256Verificado = 'e'.repeat(64)
+    expect((await borrar()).rechazadosRevalidacion[0].motivo).toBe('referencia_discordante')
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
+    comprobantes[2].sha256Verificado = SHA256_PDF
+    expect(await borrar()).toMatchObject({ borrados: [comprobantes[0].archivoId, comprobantes[1].archivoId], bytesRecuperables: 15 })
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
+  })
+
+  test('1: normaliza el SHA-256 de `_storage` en hexadecimal o base64 y rechaza otros formatos', () => {
+    const base64 = btoa(String.fromCharCode(...SHA256_PDF.match(/../g)!.map((h) => parseInt(h, 16))))
+    expect(normalizarSha256(base64)).toBe(SHA256_PDF)
+    expect(normalizarSha256(SHA256_PDF.toUpperCase())).toBe(SHA256_PDF)
+    for (const malo of [null, '', 'abc', 'z'.repeat(64)]) expect(normalizarSha256(malo)).toBeNull()
+  })
+
+  test('3a: borra originales de retirados solo si nadie depende, con antigüedad mínima y en seco por defecto', async () => {
+    const { t, rondaId, admin: a, adminSgc } = await preparar()
+    vi.setSystemTime(20 * DIA)
+    const ids = await t.run(async (ctx) => {
+      const crear = async (nombre: string, retiradoAt: number | undefined, proveedor: 'drive' | 'convex' = 'drive') => {
+        const storageId = await ctx.storage.store(pdf())
+        const archivoId = await ctx.db.insert('archivos', {
+          proveedor, storageId, nombre, mimeType: 'application/pdf', tamano: 15,
+          visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt: 1, ...(retiradoAt ? { retiradoAt } : {}),
+        })
+        return { storageId, archivoId }
+      }
+      const libre = await crear('libre', DIA)
+      const libreConvex = await crear('libre-convex', DIA, 'convex')
+      const reciente = await crear('reciente', 19 * DIA)
+      const sinFecha = await crear('sin-fecha', undefined)
+      const conDominio = await crear('dominio', DIA)
+      await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, storageId: conDominio.storageId, nombreArchivo: 'x', publicado: false, createdAt: 1, createdBy: 's' })
+      const conActivo = await crear('activo', DIA)
+      await ctx.db.insert('archivos', {
+        proveedor: 'convex', storageId: conActivo.storageId, nombre: 'vigente', mimeType: 'application/pdf', tamano: 15,
+        visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: 1,
+      })
+      return { libre, libreConvex, reciente, sinFecha, conDominio, conActivo }
+    })
+    const args = { servidor: SERVIDOR, estado: 'retirado' as const }
+    await expect(adminSgc.mutation(idx.depurarStorageInactivo, args)).rejects.toThrow(/rol admin/)
+    const seco = await a.mutation(idx.depurarStorageInactivo, args)
+    expect(seco.originales.map((o) => o.storageId)).toEqual([ids.libre.storageId, ids.libreConvex.storageId])
+    expect(seco.bloqueados.map((b) => b.motivo)).toEqual([
+      'antiguedad_insuficiente', 'antiguedad_insuficiente', 'referenciado_por_dominio:ptInformes.storageId', 'compartido_con_archivo_vigente',
+    ])
+    expect(await t.run((ctx) => ctx.db.system.get(ids.libre.storageId))).not.toBeNull()
+
+    const real = await a.mutation(idx.depurarStorageInactivo, { ...args, dryRun: false })
+    expect(real.originales).toEqual(seco.originales)
+    for (const [nombre, { storageId }] of Object.entries(ids)) {
+      expect((await t.run((ctx) => ctx.db.system.get(storageId))) === null, nombre).toBe(nombre.startsWith('libre'))
+    }
+    expect(await t.run((ctx) => ctx.db.get(ids.libre.archivoId))).toMatchObject({ storageId: null, storageBorradoAt: 20 * DIA })
+  })
+
+  test.each(['registrar', 'actualizar'])('3b: al %s el acta, el PDF firmado heredado conserva su registro y el inventario no lo borra', async (accion) => {
+    const { t, rondaId, admin: a } = await preparar()
+    const { storageId, actaId, nuevo } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      const actaId = await ctx.db.insert('sgcActasInicio', {
+        rondaId, fecha: '2026-01-01', lugar: 'x', textoInicio: 'x', estado: 'pdf_firmado_cargado', versionBaseId: null,
+        docxStorageId: null, docxFileName: null, pdfStorageId: storageId, pdfFileName: 'firmada.pdf', publicaParticipante: false,
+        createdAt: 1, createdBy: 's', updatedAt: 1, updatedBy: 's',
+      })
+      for (const sortOrder of [0, 1]) {
+        await ctx.db.insert('sgcActaInicioFirmantes', { actaId, tipo: 'organizador', rondaParticipanteId: null, nombre: 'n', entidad: 'e', sortOrder })
+      }
+      const nuevo = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-acta-nueva', nombre: 'nueva.pdf', mimeType: 'application/pdf', tamano: 20,
+        visibilidad: 'interna', estado: 'activo', subidoPor: admin.subject, subidoAt: 1,
+      })
+      return { storageId, actaId, nuevo }
+    })
+    if (accion === 'registrar') {
+      await a.mutation(api.sgc.index.registrarPdfFirmadoActaInicio, { actaId, archivoId: nuevo, fileName: 'nueva.pdf', contentType: 'application/pdf', size: 20 })
+    } else {
+      const organizadores = [1, 2].map((n) => ({ nombre: `n${n}`, entidad: 'e' }))
+      await a.mutation(api.sgc.index.actualizarActaInicio, { actaId, fecha: '2026-01-02', lugar: 'y', textoInicio: 'y', organizadores })
+    }
+    expect((await t.run((ctx) => ctx.db.get(actaId)))?.pdfStorageId).toBeNull()
+    const registros = await t.run((ctx) => ctx.db.query('archivos').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).collect())
+    expect(registros).toMatchObject([{ proveedor: 'convex', estado: 'activo', nombre: 'firmada.pdf', entidadTipo: 'sgcActasInicio', entidadId: actaId, visibilidad: 'interna' }])
+    vi.setSystemTime(Date.now() + 30 * DIA)
+    expect((await a.mutation(idx.inventarioStorage, { servidor: SERVIDOR })).sinReferencia).toEqual([])
+  })
+
+  test('3c: el inventario lista binarios sin referencia y solo los borra con confirmación y antigüedad', async () => {
+    vi.setSystemTime(DIA) // antes de preparar: `_creationTime` nunca retrocede
+    const { t, rondaId, admin: a, adminSgc } = await preparar()
+    const { suelto, deArchivo, deDominio } = await t.run(async (ctx) => {
+      const [suelto, deArchivo, deDominio] = [await ctx.storage.store(pdf()), await ctx.storage.store(pdf()), await ctx.storage.store(pdf())]
+      await ctx.db.insert('archivos', {
+        proveedor: 'convex', storageId: deArchivo, nombre: 'a', mimeType: 'application/pdf', tamano: 15,
+        visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt: 1,
+      })
+      await ctx.db.insert('sgcDriveRecursos', {
+        rondaId, proveedor: 'google_drive', tipo: 'documento', codigo: 'F-PSEA-19', nombre: 'Acta', driveFileId: 'd', webUrl: 'https://x.test',
+        publicaParticipante: false, definitivo: { storageId: deDominio, fileName: 'a.pdf', contentType: 'application/pdf', size: 15, tipo: 'pdf' },
+        estado: 'diligenciado', createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
+      })
+      return { suelto, deArchivo, deDominio }
+    })
+    vi.setSystemTime(20 * DIA)
+    const reciente = await t.run((ctx) => ctx.storage.store(pdf()))
+    const confirmacion = 'BORRAR_SIN_REFERENCIA'
+
+    await expect(adminSgc.mutation(idx.inventarioStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin/)
+    await expect(a.mutation(idx.inventarioStorage, { servidor: SERVIDOR, dryRun: false })).rejects.toThrow(/confirmación explícita/)
+    const seco = await a.mutation(idx.inventarioStorage, { servidor: SERVIDOR, confirmacion })
+    expect(seco).toMatchObject({ dryRun: true, borrados: [], bytesRecuperables: 15, terminado: true })
+    expect(seco.sinReferencia).toEqual(expect.arrayContaining([
+      { storageId: suelto, tamano: 15, tipo: null, creadoAt: expect.any(Number), borrable: true },
+      { storageId: reciente, tamano: 15, tipo: null, creadoAt: expect.any(Number), borrable: false },
+    ]))
+    expect(seco.sinReferencia).toHaveLength(2)
+
+    // Por lotes con cursor se recorre todo `_storage` una vez aunque se borre por el camino.
+    const borrados = []
+    let cursor: string | null = null
+    do {
+      const r: { borrados: string[]; cursor: string | null } = await a.mutation(idx.inventarioStorage, { servidor: SERVIDOR, dryRun: false, confirmacion, limite: 1, cursor })
+      borrados.push(...r.borrados)
+      cursor = r.cursor
+    } while (cursor)
+    expect(borrados).toEqual([suelto])
+    for (const id of [deArchivo, deDominio, reciente]) expect(await t.run((ctx) => ctx.db.system.get(id))).not.toBeNull()
+  })
+
+  test('3c: la búsqueda de referencias cubre todos los campos del esquema que guardan un id de `_storage`', async () => {
+    const enEsquema: string[] = []
+    const recorrer = (tabla: string, campo: string, nodo: unknown) => {
+      if (!nodo || typeof nodo !== 'object') return
+      const n = nodo as Record<string, unknown>
+      if (n.kind === 'id' && n.tableName === '_storage') enEsquema.push(`${tabla}.${campo}`)
+      if (n.kind === 'object') for (const [clave, hijo] of Object.entries(n.fields as object)) recorrer(tabla, clave, hijo)
+      if (n.kind === 'union') for (const hijo of n.members as unknown[]) recorrer(tabla, campo, hijo)
+      if (n.kind === 'array') recorrer(tabla, campo, n.element)
+      if (n.kind === 'record') recorrer(tabla, campo, n.value)
+    }
+    for (const [tabla, definicion] of Object.entries(schema.tables)) recorrer(tabla, '', (definicion as unknown as { validator: unknown }).validator)
+
+    const { t } = await preparar()
+    const consultados = await t.run(async (ctx) => {
+      const vistos: string[] = []
+      const storageId = await ctx.storage.store(pdf())
+      const consultas = consultasDominioStorage(ctx, storageId, 1, (tabla, _filas, _id, campo = 'storageId') => {
+        vistos.push(`${tabla}.${campo}`)
+        return null
+      })
+      for (const consultar of consultas) await consultar()
+      return vistos
+    })
+    expect(consultados).toHaveLength(17)
+    expect([...consultados, 'archivos.storageId'].sort()).toEqual([...new Set(enEsquema)].sort())
+  })
+
+  test('6: las funciones públicas de migración no aceptan un reloj del llamador', async () => {
+    const { admin: a, t } = await preparar()
+    const archivoId = await t.run((ctx) => ctx.db.insert('archivos', {
+      proveedor: 'convex', nombre: 'a', mimeType: 'application/pdf', tamano: 15, visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: 1,
+    }))
+    const comun = { servidor: SERVIDOR, ahora: 10 ** 15 }
+    const copia = { archivoId, driveFileId: 'drive-reloj-1', md5, sha256: SHA256_PDF }
+    for (const llamada of [
+      () => a.query(idx.candidatosDepuracionStorage, comun as never),
+      () => a.mutation(idx.depurarStorageMigrado, { ...comun, verificados: [] } as never),
+      () => a.mutation(idx.reclamarCopiaADrive, { ...comun, archivoId, ejecucionId: 'e' } as never),
+      () => a.mutation(idx.marcarCopiadoADrive, { ...comun, ...copia, driveFolderId: 'c', tamano: 15, ejecucionId: 'e' } as never),
+      () => a.mutation(idx.registrarVerificacionDrive, { ...comun, ...copia, tamanoVerificado: 15 } as never),
+    ]) await expect(llamada()).rejects.toThrow(/Unexpected field .?ahora/)
   })
 })

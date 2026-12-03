@@ -1,35 +1,40 @@
 import type { Doc, Id, TableNames } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { inferirMimeType } from '../../src/lib/archivos'
+import { MAX_BYTES_ARCHIVO_MIGRACION } from '../../src/lib/archivos-migracion'
 
-// Migración de archivos heredados de Convex Storage al objeto `archivos`.
+// Migración de archivos heredados de Convex Storage a Google Drive.
 //
-// Fase 1 (esta, solo Convex): por cada `...StorageId` sin `...ArchivoId` crea un registro
-// `archivos` con `proveedor: 'convex'` (mismo binario, mismos permisos de dominio) y lo
-// enlaza al registro de dominio. No borra ni mueve el `storageId` (rollback trivial).
-// Desde ese momento la descarga pasa por `/api/archivos/<id>` con el permiso común.
+// ORDEN OPERATIVO. Cada paso va en seco por defecto; revise su resultado antes de repetirlo en
+// real. Todos son por lotes: repita con el `cursor` devuelto hasta `terminado: true`.
+// Salvo la fase 1, se invocan con `POST /api/admin/archivos/migrar-heredados` (solo rol admin).
 //
-// Fase 2 (Next, `copiarHeredadosADrive` en `src/server/files.ts`): copia el binario a
-// Drive verificando resumen criptográfico y cambia `proveedor` a `drive`, conservando
-// `storageId` hasta la fase 3.
+// 1. Reconciliación de vínculos (`fase: 'vinculos'`), ANTES de abrir la versión nueva a los
+//    usuarios: los binarios subidos por versiones previas no llevan `calaireArchivoId` en Drive y
+//    la descarga los rechaza hasta fijarlo.
+// 2. Fase 1 en seco y 3. fase 1 real (`internal.migrations.migrarStorageAArchivos`, solo Convex):
+//    por cada `...StorageId` sin `...ArchivoId` crea un registro `archivos` con
+//    `proveedor: 'convex'` (mismo binario y permisos de dominio) y lo enlaza. No borra ni mueve
+//    el binario. La descarga pasa desde entonces por `/api/archivos/<id>`.
+// 4. Fase 2 en seco y 5. fase 2 real (`fase: 2`): copia a Drive, verifica el resumen y cambia
+//    `proveedor` a `drive`. Conserva el original en `_storage`.
+// 6. Reverificación (`fase: 3, reverificarSinResumen: true`), en seco y en real: regulariza las
+//    copias sin resumen guardado. Nunca borra.
+// 7. Fase 3 en seco y 8. fase 3 real (`fase: 3`): borrado IRREVERSIBLE de originales. Exige que
+//    cada copia del grupo esté verificada en Drive y que su SHA-256 sea el del original. Después
+//    de los activos, el mismo cursor sigue con los originales de archivos retirados o fallidos.
+// 9. Inventario de binarios sin referencia (`fase: 'inventario'`), en seco y en real: binarios de
+//    `_storage` que ningún registro referencia. Va al final porque antes de la fase 1 todavía
+//    pueden quedar reemplazos pendientes de revisar.
 //
-// Fase 3 (`candidatosDepuracionStorage` -> verificación en Drive en Next -> `depurarStorageMigrado`):
-// borra de `_storage` únicamente los originales ya copiados a Drive, verificados tanto en
-// Convex como en la API de Drive (`trashed === false`, tamaño, resumen y vínculo `calaireArchivoId`),
-// con antigüedad mínima cumplida (>= 1 día) y sin referencias pendientes en tablas de dominio.
+// Fuera de alcance, con contadores propios en seco:
+// - Fase 2: archivos vacíos o mayores que `MAX_BYTES_ARCHIVO_MIGRACION` (`excluidos`). El tope se
+//   puede subir con `maxBytesArchivo` hasta `MAX_BYTES_MIGRACION_DRIVE`.
+// - Fase 3: copias sin `md5`/`sha256` o sin `copiadoADriveAt` (`sinVerificacionPreHito4`), hasta
+//   reverificarlas, y referencias que no contienen los bytes del original
+//   (`referencia_discordante`), que requieren conciliación manual.
 //
-// Casos fuera de alcance (M3, reportados con contadores propios en modo en seco):
-// - Archivos mayores a 200 MiB (`MAX_BYTES_MIGRACION_DRIVE`): nunca se migran en fase 2 por
-//   el tope de memoria de Next; quedan contados en `superaLimiteTamano`.
-// - Archivos copiados a Drive sin `md5`/`sha256` o sin `copiadoADriveAt`:
-//   la fase 3 los omite en `sinVerificacion` (`sinVerificacionPreHito4`) y pueden regularizarse
-//   mediante el paso explícito de reverificación (`reverificarSinResumen: true`) que contrasta
-//   el binario de `_storage` contra Drive y guarda los resúmenes antes de habilitar el borrado.
-//
-// Idempotente: un campo con `...ArchivoId` ya lleno se omite. Por lotes con cursor.
-
-/** Tope de tamaño migrable en fase 2 (200 MiB), alineado con `MAX_BYTES_LOTE_MIGRACION` en Next. */
-export const MAX_BYTES_MIGRACION_DRIVE = 200 * 1024 * 1024
+// La fase 1 es idempotente: omite un campo con `...ArchivoId` ya lleno.
 
 type Fila = Record<string, unknown> & { _id: string }
 type Visibilidad = 'interna' | 'participante' | 'publica'
@@ -200,6 +205,30 @@ async function crearArchivoHeredado(
   })
 }
 
+/**
+ * El PDF firmado de F-PSEA-19 no se retira nunca. Antes de que el acta suelte un PDF heredado que
+ * la fase 1 no enlazó, le crea su registro `archivos`: así sigue en el historial y en la migración,
+ * y el inventario no lo toma por un binario sin referencia.
+ */
+export async function conservarPdfActaHeredado(ctx: MutationCtx, acta: Doc<'sgcActasInicio'>) {
+  const storageId = acta.pdfStorageId
+  if (!storageId) return
+  // Otro registro del mismo binario puede retirarse por su cuenta: solo cuenta el de esta acta.
+  const propios = ctx.db.query('archivos').withIndex('by_entidad', (q) => q.eq('entidadTipo', 'sgcActasInicio').eq('entidadId', acta._id))
+  for await (const archivo of propios) {
+    if (archivo.storageId === storageId && archivo.estado === 'activo') return
+  }
+  await crearArchivoHeredado(ctx, {
+    storageId,
+    nombre: acta.pdfFileName?.trim() || 'F-PSEA-19-acta-inicio.pdf',
+    contexto: interna(acta.rondaId),
+    entidadTipo: 'sgcActasInicio',
+    entidadId: acta._id,
+    fila: acta,
+    tipoDeclarado: 'application/pdf',
+  })
+}
+
 async function procesarFilasTabla(
   ctx: MutationCtx,
   tabla: TablaMigrable,
@@ -222,7 +251,7 @@ async function procesarFilasTabla(
       // F4 (#13): también en seco se comprueba el binario, para que `sinBinario` sea fiable.
       const meta = await ctx.db.system.get(definitivo.storageId)
       if (!meta) { sinBinario.push(`${fila._id}.definitivo`); continue }
-      if (meta.size > MAX_BYTES_MIGRACION_DRIVE) superaLimiteTamano += 1
+      if (meta.size > MAX_BYTES_ARCHIVO_MIGRACION) superaLimiteTamano += 1
       const mimeType = resolverMimeType(nombre, meta.contentType, definitivo.contentType, fila)
       bytes += meta.size
       plan.push({ tabla, filaId: fila._id, campo: 'definitivo', storageId: definitivo.storageId, nombre, mimeType, tamano: meta.size, visibilidad: contexto.visibilidad })
@@ -245,7 +274,7 @@ async function procesarFilasTabla(
       const nombre = campo.nombre(fila)?.trim() || `${tabla}-${fila._id}`
       const meta = await ctx.db.system.get(storageId)
       if (!meta) { sinBinario.push(`${fila._id}.${campo.storage}`); continue }
-      if (meta.size > MAX_BYTES_MIGRACION_DRIVE) superaLimiteTamano += 1
+      if (meta.size > MAX_BYTES_ARCHIVO_MIGRACION) superaLimiteTamano += 1
       const campoTipo = campo.storage === 'storageId' ? 'contentType' : campo.storage.replace(/StorageId$/, 'ContentType')
       const tipoDeclarado = fila[campoTipo] as string | null | undefined
       const mimeType = resolverMimeType(nombre, meta.contentType, tipoDeclarado, fila)
@@ -471,39 +500,24 @@ export function esCopiaDriveConResumen(archivo: Doc<'archivos'> | null): archivo
   return Boolean(archivo?.estado === 'activo' && archivo.proveedor === 'drive' && archivo.driveFileId && (archivo.md5 || archivo.sha256))
 }
 
-/** Reúne los archivos que deben tener comprobante de Drive antes de depurar este binario. */
-export async function verificarReferenciasStorage(
+type VerificarFilas = <T extends { _id: Id<TableNames> }>(
+  tabla: string,
+  filas: readonly T[],
+  obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
+  campo?: string,
+) => string | null
+
+/**
+ * Una consulta indexada por cada campo de dominio que guarda un id de `_storage`. El borrado
+ * depende de que la lista esté completa: `archivos-pt.test.ts` la coteja con el esquema.
+ */
+export function consultasDominioStorage(
   ctx: QueryCtx | MutationCtx,
   storageId: Id<'_storage'>,
-  maximoArchivos: number,
-  comprobados?: ReadonlySet<Id<'archivos'>>,
-): Promise<{ motivo: string } | {
-  archivos: Array<Doc<'archivos'> & { driveFileId: string }>
-  referenciasDominio: Array<{ id: Id<TableNames>; campo: string }>
-  inactivos: Array<Doc<'archivos'>>
-}> {
-  const limite = LIMITE_REFS_POR_INDICE + 1
-  const referencias = new Map<Id<'archivos'>, string>()
-  const referenciasDominio: Array<{ id: Id<TableNames>; campo: string }> = []
-  const verificar = <T extends { _id: Id<TableNames> }>(
-    tabla: string,
-    filas: readonly T[],
-    obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
-    campo = 'storageId',
-  ) => {
-    const clave = campo === 'storageId' ? tabla : `${tabla}.${campo}`
-    if (filas.length > LIMITE_REFS_POR_INDICE) return `busqueda_incompleta:${clave}`
-    const motivo = `dominio_sin_archivo_verificado:${clave}`
-    for (const fila of filas) {
-      const archivoId = obtenerArchivoId(fila)
-      if (!archivoId) return motivo
-      referencias.set(archivoId, motivo)
-      referenciasDominio.push({ id: fila._id, campo })
-    }
-    return null
-  }
-
-  const chequeos: Array<() => Promise<string | null>> = [
+  limite: number,
+  verificar: VerificarFilas,
+): Array<() => Promise<string | null>> {
+  return [
     async () =>
       verificar(
         'sgcEvidenciaVersiones',
@@ -637,8 +651,47 @@ export async function verificarReferenciasStorage(
         () => null,
       ),
   ]
+}
 
-  for (const chequear of chequeos) {
+/** Primer campo de dominio que todavía apunta a este binario, o `null`. */
+export async function referenciaDominioStorage(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>) {
+  const consultas = consultasDominioStorage(ctx, storageId, 1, (tabla, filas, _archivoId, campo = 'storageId') =>
+    filas.length ? `${tabla}.${campo}` : null)
+  for (const consultar of consultas) {
+    const referencia = await consultar()
+    if (referencia) return referencia
+  }
+  return null
+}
+
+/** Reúne los archivos que deben tener comprobante de Drive antes de depurar este binario. */
+export async function verificarReferenciasStorage(
+  ctx: QueryCtx | MutationCtx,
+  storageId: Id<'_storage'>,
+  maximoArchivos: number,
+  comprobados?: ReadonlyMap<Id<'archivos'>, string | null>,
+): Promise<{ motivo: string } | {
+  archivos: Array<Doc<'archivos'> & { driveFileId: string }>
+  referenciasDominio: Array<{ id: Id<TableNames>; campo: string }>
+  inactivos: Array<Doc<'archivos'>>
+}> {
+  const limite = LIMITE_REFS_POR_INDICE + 1
+  const referencias = new Map<Id<'archivos'>, string>()
+  const referenciasDominio: Array<{ id: Id<TableNames>; campo: string }> = []
+  const verificar: VerificarFilas = (tabla, filas, obtenerArchivoId, campo = 'storageId') => {
+    const clave = campo === 'storageId' ? tabla : `${tabla}.${campo}`
+    if (filas.length > LIMITE_REFS_POR_INDICE) return `busqueda_incompleta:${clave}`
+    const motivo = `dominio_sin_archivo_verificado:${clave}`
+    for (const fila of filas) {
+      const archivoId = obtenerArchivoId(fila)
+      if (!archivoId) return motivo
+      referencias.set(archivoId, motivo)
+      referenciasDominio.push({ id: fila._id, campo })
+    }
+    return null
+  }
+
+  for (const chequear of consultasDominioStorage(ctx, storageId, limite, verificar)) {
     const motivo = await chequear()
     if (motivo) return { motivo }
     if (referencias.size > maximoArchivos) return { motivo: 'grupo_supera_limite' }
