@@ -9,6 +9,7 @@
  */
 
 import type * as _lib_driveNode from "../_lib/driveNode.js";
+import type * as _lib_ordenCarpetasDrive from "../_lib/ordenCarpetasDrive.js";
 import type * as _lib_sgc_catalog from "../_lib/sgc/catalog.js";
 import type * as _lib_sgc_checklist from "../_lib/sgc/checklist.js";
 import type * as _lib_sgc_expediente from "../_lib/sgc/expediente.js";
@@ -86,6 +87,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   "_lib/driveNode": typeof _lib_driveNode;
+  "_lib/ordenCarpetasDrive": typeof _lib_ordenCarpetasDrive;
   "_lib/sgc/catalog": typeof _lib_sgc_catalog;
   "_lib/sgc/checklist": typeof _lib_sgc_checklist;
   "_lib/sgc/expediente": typeof _lib_sgc_expediente;
