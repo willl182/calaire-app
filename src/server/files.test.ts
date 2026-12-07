@@ -1528,6 +1528,22 @@ describe('seguridad y consistencia de archivos', () => {
     expect(db.get(uploadId)).toMatchObject({ estado: 'activo', driveFileId: 'drive-file-1' })
   })
 
+  test('subirArchivoServidor descarta el pendiente si falla el segundo trozo', async () => {
+    const tamano = 8 * MiB
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const rango = new Headers(init?.headers).get('content-range')
+      if (String(url) === SESION && rango?.startsWith(`bytes ${4 * MiB}-`)) {
+        return new Response('Fallo en el segundo trozo', { status: 403 })
+      }
+      return fetchDrive(url, init)
+    }))
+
+    await expect(files.subirArchivoServidor({
+      nombre: 'x.pdf', mimeType: 'application/pdf', contenido: pdfBytes(tamano), destino,
+    })).rejects.toMatchObject({ status: 502, message: 'No fue posible guardar el archivo. Intente de nuevo.' })
+    expect([...db.values()]).toEqual([expect.objectContaining({ estado: 'retirado', bytesRecibidos: 4 * MiB })])
+  })
+
   test('un desajuste de offset toma el progreso de Drive y lo devuelve al cliente', async () => {
     const tamano = 8 * MiB
     const { uploadId } = await files.iniciarSubida({ nombre: 'x.pdf', mimeType: 'application/pdf', tamano, destino })
@@ -1677,6 +1693,8 @@ test('valida WEBP, Excel OLE2 y ausencia de NUL en tipos de texto', () => {
   expect(() => files.validarFirma('application/vnd.ms-excel', Buffer.from('d0cf11e012345678', 'hex'))).toThrow()
   for (const tipo of ['text/csv', 'text/markdown', 'text/plain']) {
     expect(() => files.validarFirma(tipo, Buffer.from('texto'))).not.toThrow()
-    expect(() => files.validarFirma(tipo, Buffer.from([65, 0, 66]))).toThrow()
+    expect(() => files.validarFirma(tipo, Buffer.from('a,b', 'utf16le'))).toThrow(expect.objectContaining({
+      status: 415, message: expect.stringContaining('Guarde el archivo como UTF-8'),
+    }))
   }
 })

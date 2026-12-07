@@ -25,7 +25,7 @@ vi.mock('@/server/rondas', () => ({
 }))
 vi.mock('@/server/rondas/pt-scores-csv', () => ({ parsePtScoresCsv: vi.fn() }))
 
-const { uploadPtReportAction } = await import('./actions')
+const { importPtScoresAction, uploadPtReportAction } = await import('./actions')
 
 async function destino(accion: Promise<unknown>) {
   const error = await accion.then(() => null, (e: unknown) => e)
@@ -58,9 +58,11 @@ describe('uploadPtReportAction', () => {
   })
 
   test('fallo al registrar el informe: retira el archivo sin vincular', async () => {
-    m.registrarPtGeneralReport.mockRejectedValue(new Error('Primero importe un borrador no publicado.'))
+    m.registrarPtGeneralReport.mockRejectedValue(Object.assign(new Error('[Request ID: abc] Server Error'), {
+      data: { codigo: 409, mensaje: 'Primero importe un borrador no publicado.' },
+    }))
     const url = await destino(uploadPtReportAction(datos()))
-    expect(url).toContain('error=')
+    expect(url).toContain('error=Primero importe un borrador no publicado.')
     expect(m.retirar).toHaveBeenCalledWith('archivoPt1234567', { soloSinVincular: true })
   })
 
@@ -70,4 +72,11 @@ describe('uploadPtReportAction', () => {
     expect(url).toContain('error=')
     expect(m.retirar).toHaveBeenCalledWith('archivoCsv123456', { soloSinVincular: true })
   })
+})
+
+test('importar puntajes de un CSV UTF-16 indica que debe guardarse como UTF-8', async () => {
+  const datosCsv = datos()
+  datosCsv.set('csv', new File([new Uint8Array([0xff, 0xfe, 0x61, 0x00])], 'puntajes.csv', { type: 'text/csv' }))
+  const url = await destino(importPtScoresAction(datosCsv))
+  expect(url).toContain('Guarde el archivo como UTF-8')
 })

@@ -62,9 +62,13 @@ export default function InstrumentosEditor(props: Props) {
   const [error, setError] = useState('')
   const { confirm, dialog } = useConfirm()
 
-  const run = (task: () => Promise<unknown>) => startTransition(async () => {
+  const run = (task: () => Promise<void | { ok: true } | { ok: false; error: string }>) => startTransition(async () => {
     setError('')
-    try { await task(); router.refresh() }
+    try {
+      const resultado = await task()
+      if (resultado?.ok === false) setError(resultado.error)
+      else router.refresh()
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'No fue posible completar la operación.') }
   })
 
@@ -112,10 +116,7 @@ export default function InstrumentosEditor(props: Props) {
         {props.canValidate && props.estado === 'pendiente_validacion' && <div className="grid gap-3 md:grid-cols-2"><form action={(formData) => run(() => validarF21Action(props.rondaId, props.relacionId, String(formData.get('coordinador_nombre') ?? '')))} className="flex gap-2"><input className="input" name="coordinador_nombre" defaultValue={props.coordinadorNombre ?? ''} placeholder="Nombre coordinador" required /><button className="btn-primary" disabled={pending}>Validar</button></form><form action={(formData) => run(() => devolverF21Action(props.rondaId, props.relacionId, String(formData.get('observacion') ?? '')))} className="flex gap-2"><input className="input" name="observacion" placeholder="Motivo de devolución" required /><button className="btn-outline" disabled={pending}>Devolver</button></form></div>}
       </section>
 
-      <section className="card flex flex-wrap items-center gap-3 p-5"><button className="btn-primary" type="button" disabled={pending || props.estado !== 'validado'} onClick={() => run(async () => {
-        const resultado = await generarExportacionesF21Action(props.rondaId)
-        if (!resultado.ok) throw new Error(resultado.error)
-      })}>Generar PDF y XLSX</button>{props.hasPdf && props.pdfUrl && <a className="btn-outline" href={props.pdfUrl}>Descargar PDF</a>}{props.hasXlsx && props.xlsxUrl && <a className="btn-outline" href={props.xlsxUrl}>Descargar XLSX</a>}</section>
+      <section className="card flex flex-wrap items-center gap-3 p-5"><button className="btn-primary" type="button" disabled={pending || props.estado !== 'validado'} onClick={() => run(() => generarExportacionesF21Action(props.rondaId))}>Generar PDF y XLSX</button>{props.hasPdf && props.pdfUrl && <a className="btn-outline" href={props.pdfUrl}>Descargar PDF</a>}{props.hasXlsx && props.xlsxUrl && <a className="btn-outline" href={props.xlsxUrl}>Descargar XLSX</a>}</section>
     </div>
   )
 }

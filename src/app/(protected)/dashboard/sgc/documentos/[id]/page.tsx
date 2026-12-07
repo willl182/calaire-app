@@ -151,7 +151,7 @@ export default async function DocumentoDetallePage({ params, searchParams }: Pag
               </select>
             </div>
             <CampoArchivo
-              descripcion="Archivo oficial (PDF, Word, Excel, CSV, Markdown, texto o imagen; máximo 10 MB)"
+              descripcion="Archivo oficial de hasta 10 MB. Guarde CSV, Markdown y texto como UTF-8."
               etiqueta="Elegir archivo"
               accept=".pdf,.docx,.xlsx,.csv,.md,.markdown,.txt,.png,.jpg,.jpeg"
               tamanoMaximo={10 * 1024 * 1024}

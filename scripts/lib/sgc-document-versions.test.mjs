@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { readFileSync, statSync } from 'node:fs'
+import { extname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, test, vi } from 'vitest'
 import { TIPOS_ARCHIVO_ADMITIDOS, TIPOS_DOCUMENTO_SGC } from '../../src/lib/archivos.ts'
 import { CARPETA_DOCUMENTOS_SGC, parsearSalidaConvexRun, subirYRegistrar, tipoDocumentoSgc } from './sgc-document-versions.mjs'
@@ -119,4 +122,28 @@ describe('upload-sgc-document-versions (lógica pura)', () => {
     expect(fuente).toContain("const servidor = process.env.ARCHIVOS_SERVER_SECRET?.trim() ?? ''")
     expect(fuente.match(/process\.env\.ARCHIVOS_SERVER_SECRET/g)).toHaveLength(1)
   })
+})
+
+test('Node carga los dos módulos del script sin transpilación', () => {
+  const driveNode = new URL('../../convex/_lib/driveNode.ts', import.meta.url)
+  const versiones = new URL('./sgc-document-versions.mjs', import.meta.url)
+  const codigo = `await import(${JSON.stringify(driveNode.href)}); await import(${JSON.stringify(versiones.href)})`
+  const resultado = spawnSync(process.execPath, ['--input-type=module', '-e', codigo], { encoding: 'utf8', timeout: 10_000 })
+  expect(resultado.error).toBeUndefined()
+  expect(resultado.status, resultado.stderr).toBe(0)
+})
+
+test('el script parsea y sus imports relativos apuntan a archivos con extensión explícita', () => {
+  const script = new URL('../upload-sgc-document-versions.mjs', import.meta.url)
+  const resultado = spawnSync(process.execPath, ['--check', fileURLToPath(script)], { encoding: 'utf8', timeout: 10_000 })
+  expect(resultado.error).toBeUndefined()
+  expect(resultado.status, resultado.stderr).toBe(0)
+
+  const fuente = readFileSync(script, 'utf8')
+  const imports = [...fuente.matchAll(/^import\s+(?:[^'"]*?\bfrom\s+)?['"](\.[^'"]+)['"]/gm)].map((coincidencia) => coincidencia[1])
+  expect(imports).toEqual(expect.arrayContaining(['../convex/_lib/driveNode.ts', './lib/sgc-document-versions.mjs']))
+  for (const ruta of imports) {
+    expect(extname(ruta), ruta).toMatch(/^\.(?:mjs|js|ts|json)$/)
+    expect(statSync(new URL(ruta, script)).isFile(), ruta).toBe(true)
+  }
 })

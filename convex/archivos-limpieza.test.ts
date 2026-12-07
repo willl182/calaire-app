@@ -252,19 +252,29 @@ describe('H2 punto 5 + I2: retirarHuerfanosSinVincular', () => {
         rondaId, proveedor: 'google_drive', tipo: 'documento', codigo: 'F-PSEA-19', nombre: 'Acta', definitivo: { archivoId: refAmbiguo, fileName: 'acta.pdf', contentType: 'application/pdf', size: 100, tipo: 'pdf' }, estado: 'diligenciado', createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
       })
 
+      const refCsv = await ctx.db.insert('archivos', {
+        ...base, nombre: 'puntajes.csv', mimeType: 'text/csv', driveFileId: 'd-csv', rondaId,
+      })
+      const evaluacionId = await ctx.db.insert('ptEvaluaciones', {
+        rondaId, estado: 'publicada', csvArchivoId: refCsv, updatedAt: 0, updatedBy: 's',
+      })
+
       // 5. Verdadero huérfano (ningún dominio lo apunta).
       const huerfano = await ctx.db.insert('archivos', { ...base, nombre: 'libre.pdf', driveFileId: 'd-libre' })
 
-      return { refEvidencia, evVersionId, refDefinitivo, recursoDefId, refArl, fichaId, refAmbiguo, huerfano }
+      return { refEvidencia, evVersionId, refDefinitivo, recursoDefId, refArl, fichaId, refAmbiguo, refCsv, evaluacionId, huerfano }
     })
 
     const res = await t.mutation(internal.archivos.limpieza.retirarHuerfanosSinVincular, { ahora })
+    expect(await t.run((ctx) => ctx.db.get(ids.refCsv))).toMatchObject({
+      estado: 'activo', entidadTipo: 'ptEvaluaciones', entidadId: ids.evaluacionId,
+    })
     expect(res).toMatchObject({
       dryRun: false,
       retirados: 1,
       porRetirar: 1,
-      reparados: 3,
-      porReparar: 3,
+      reparados: 4,
+      porReparar: 4,
       referenciadoSinVincular: 1,
       omitidosPorVerificacion: 0,
     })
@@ -623,4 +633,39 @@ test('la papelera solo cierra por ausencia tras tres búsquedas vacías espaciad
     papeleraPendiente: false, papeleraIntentos: 1, papeleraBusquedasVacias: 3,
     papeleraAt: 3 * ESPERA_BUSQUEDA_DRIVE_MS, papeleraCerradaPorAusencia: true,
   })
+})
+
+test('la papelera continúa más allá del límite de lectura aunque la primera página esté diferida', async () => {
+  vi.useFakeTimers()
+  stubDriveEnv()
+  const t = convexTest(schema, modules)
+  const ahora = 5 * HORA
+  const { diferido, vencido, conocido } = await t.run(async (ctx) => {
+    const base = {
+      proveedor: 'drive' as const, visibilidad: 'interna' as const, estado: 'fallido' as const,
+      nombre: 'pendiente.pdf', mimeType: 'application/pdf', tamano: 10, subidoPor: 's', subidoAt: 0,
+      papeleraPendiente: true, papeleraIntentos: 0,
+    }
+    const diferido = await ctx.db.insert('archivos', { ...base, retiradoAt: ahora })
+    for (let i = 0; i < 200; i += 1) {
+      await ctx.db.insert('archivos', { ...base, papeleraUltimaBusquedaVaciaAt: ahora - MINUTO })
+    }
+    const vencido = await ctx.db.insert('archivos', { ...base, retiradoAt: ahora - ESPERA_BUSQUEDA_DRIVE_MS })
+    const conocido = await ctx.db.insert('archivos', { ...base, retiradoAt: ahora, driveFileId: 'drive-conocido' })
+    return { diferido, vencido, conocido }
+  })
+  const buscar = vi.fn(() => Response.json({ files: [] }))
+  const papelera = vi.fn(() => Response.json({ id: 'drive-conocido' }))
+  vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+    if (String(url).startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at', expires_in: 3600 })
+    return init?.method === 'PATCH' ? papelera() : buscar()
+  }))
+
+  expect(await t.action(internal.archivos.papelera.procesarPapeleraPendiente, { ahora })).toEqual({ procesados: 0, fallidos: 0 })
+  await t.finishAllScheduledFunctions(vi.runAllTimers)
+  expect(buscar).toHaveBeenCalledOnce()
+  expect(papelera).toHaveBeenCalledOnce()
+  expect(await t.run((ctx) => ctx.db.get(diferido))).toMatchObject({ papeleraPendiente: true })
+  expect(await t.run((ctx) => ctx.db.get(vencido))).toMatchObject({ papeleraPendiente: true, papeleraBusquedasVacias: 1 })
+  expect(await t.run((ctx) => ctx.db.get(conocido))).toMatchObject({ papeleraPendiente: false })
 })

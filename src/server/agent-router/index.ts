@@ -1,6 +1,7 @@
 import { ConvexHttpClient } from 'convex/browser'
 import { anyApi, type FunctionReference } from 'convex/server'
 import { env, requireEnv } from '@/env'
+import { datosErrorArchivo } from '@/lib/archivos'
 
 let _convex: ConvexHttpClient | null = null
 
@@ -127,6 +128,16 @@ export function matchRoute(method: string, segments: string[]): RouteDef | null 
   return null
 }
 
+export function errorEstructuradoAgente(codigo: number, mensaje: string) {
+  switch (codigo) {
+    case 401: return { status: codigo, data: { error: 'unauthorized', message: mensaje } }
+    case 403: return { status: codigo, data: { error: 'forbidden', message: mensaje } }
+    case 404:
+    case 409: return { status: codigo, data: { error: mensaje } }
+    default: return null
+  }
+}
+
 export async function executeAgentRoute(
   method: string,
   pathSegments: string[],
@@ -162,7 +173,10 @@ export async function executeAgentRoute(
       return { status: 200, data: result }
     }
   } catch (e) {
+    const datos = datosErrorArchivo(e)
+    const respuesta = datos && errorEstructuradoAgente(datos.codigo, datos.mensaje)
+    if (respuesta) return respuesta
     const err = e instanceof Error ? e : new Error(String(e))
-    return { status: 400, data: { error: err.message } }
+    return { status: 400, data: { error: datos?.mensaje ?? err.message } }
   }
 }

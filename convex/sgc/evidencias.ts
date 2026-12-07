@@ -1,4 +1,4 @@
-import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
@@ -187,13 +187,13 @@ export const registrarEvidenciaVersionConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const serie = await ctx.db.get(args.serieId)
-    if (!serie) throw new Error('Serie de evidencia no encontrada.')
+    if (!serie) throw errorArchivo(404, 'Serie de evidencia no encontrada.')
     if (!FORMATOS_ARCHIVO_SUBIBLES.includes(serie.formato as (typeof FORMATOS_ARCHIVO_SUBIBLES)[number])) {
-      throw new Error('Este formato no admite evidencia de archivo en Fase 1.')
+      throw errorArchivo(400, 'Este formato no admite evidencia de archivo en Fase 1.')
     }
-    if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
+    if (args.size > 10 * 1024 * 1024) throw errorArchivo(400, 'El archivo excede el limite de 10 MB.')
     const allowed = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/csv', 'image/png', 'image/jpeg']
-    if (!allowed.includes(args.contentType)) throw new Error('Tipo de archivo no permitido.')
+    if (!allowed.includes(args.contentType)) throw errorArchivo(415, 'Tipo de archivo no permitido.')
     exigirArchivoNuevo(args)
     await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
 

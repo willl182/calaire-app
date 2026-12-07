@@ -73,9 +73,11 @@ curl -sS "$APP_URL/agent/me" \
 | Estado | Error | Causa |
 |---:|---|---|
 | 401 | `unauthorized` | Falta `Authorization: Bearer <api_key>` o la key expiro/fue revocada. |
-| 400 | `Scope calaire.agent.admin requerido` | La key no tiene permisos admin. |
+| 403 | `forbidden` | La key no tiene permisos para la operación. |
 | 404 | `route_not_found` | Ruta o metodo no registrado en `lib/agent-router.ts`. |
 | 500 | `function_not_found` | El router apunta a una funcion Convex que no existe en la API generada. |
+
+Las respuestas 401 y 403 de `/agent/v1` incluyen `message` con el detalle. Los errores de dominio estructurados con estado 404 o 409 incluyen el mensaje en `error`. Los demás errores de Convex en rutas JSON conservan el estado 400.
 
 ## Convenciones
 

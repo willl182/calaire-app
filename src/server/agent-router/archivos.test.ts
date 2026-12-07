@@ -17,7 +17,8 @@ const { subirBytesADrive, trashGoogleDriveFile } = vi.hoisted(() => ({
   subirBytesADrive: vi.fn<(args: unknown) => Promise<{ complete: true; fileId: string; size: number }>>(async () => ({ complete: true as const, fileId: 'drive-evidencia-01', size: 5 })),
   trashGoogleDriveFile: vi.fn<(id: string) => Promise<undefined>>(async () => undefined),
 }))
-vi.mock('./index', () => ({
+vi.mock('./index', async (original) => ({
+  ...(await original<typeof import('./index')>()),
   getConvex: () => ({
     mutation: vi.fn(async (ref: unknown, args: Record<string, unknown>) => {
       const nombre = getFunctionName(ref as never)
@@ -161,7 +162,16 @@ test('el agente conserva el estado HTTP de un ConvexError y reserva 500 para fal
   estado.errorDescarga = error
   const respuesta = await descargarEvidenciaAgente('k'.repeat(40), 'version-1', url)
   expect(respuesta.status).toBe(403)
-  expect(await respuesta.json()).toMatchObject({ error: 'Permiso requerido.' })
+  expect(await respuesta.json()).toEqual({ error: 'forbidden', message: 'Permiso requerido.' })
   estado.errorDescarga = new Error('[Request ID: abc] Server Error')
   expect((await descargarEvidenciaAgente('k'.repeat(40), 'version-1', url)).status).toBe(500)
+})
+
+test('una API key inválida en la ruta binaria conserva unauthorized y message', async () => {
+  const error = new ConvexError({ codigo: 401, mensaje: 'API key invalida.' })
+  error.message = '[Request ID: abc] Server Error'
+  estado.errorDescarga = error
+  const respuesta = await descargarEvidenciaAgente('key-invalida', 'version-1', new Request('https://app.test/descarga'))
+  expect(respuesta.status).toBe(401)
+  expect(await respuesta.json()).toEqual({ error: 'unauthorized', message: 'API key invalida.' })
 })

@@ -1,3 +1,5 @@
+export { compararCarpetasDrive } from '../../convex/_lib/ordenCarpetasDrive.mjs'
+
 // Constantes y utilidades de archivos compartidas entre cliente y servidor (F1).
 
 /** Trozo de subida: 4 MiB (múltiplo de 256 KiB, exigido por Drive; bajo el límite de 4,5 MB de Vercel). */
@@ -111,14 +113,14 @@ export function urlSubidaArchivo(uploadId: string) {
 }
 
 /** `Content-Disposition` con respaldo ASCII y nombre UTF-8 (RFC 6266/5987). */
-export function contentDisposition(nombre: string, tipo: 'attachment' | 'inline' = 'attachment') {
+export function contentDisposition(nombre: string) {
   const ascii = nombre
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^\x20-\x7e]/g, '_')
     .replace(/["\\]/g, '_')
   const utf8 = encodeURIComponent(nombre).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-  return `${tipo}; filename="${ascii}"; filename*=UTF-8''${utf8}`
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`
 }
 
 export function formatearTamano(bytes: number) {
@@ -141,14 +143,4 @@ export function exportacionVigente(
   revisionActual: number | null | undefined,
 ): boolean {
   return tieneArchivoRef(ref) && ref.revision != null && ref.revision === revisionActual
-}
-
-/** Orden compartido por Next y Convex para resolver carpetas homónimas. */
-export function compararCarpetasDrive(a: { id: string; createdTime?: string }, b: { id: string; createdTime?: string }) {
-  if (a.createdTime !== b.createdTime) {
-    if (!a.createdTime) return 1
-    if (!b.createdTime) return -1
-    return a.createdTime < b.createdTime ? -1 : 1
-  }
-  return a.id === b.id ? 0 : a.id < b.id ? -1 : 1
 }

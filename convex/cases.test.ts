@@ -324,14 +324,24 @@ describe('expedientes correctivos PT', () => {
   })
 })
 
-test('un archivo Drive solo puede pertenecer a una versión de documento de caso', async () => {
+test('el mismo archivo devuelve la versión existente y se rechaza en otro documento o caso', async () => {
   const t = convexTest(schema, modules)
-  const { casoId } = await prepareCase(t)
+  const { casoId, rondaId } = await prepareCase(t)
   const owner = t.withIdentity({ subject: 'owner' })
   const archivoId = await archivoDelResponsable(t, casoId, 'documento.pdf')
   const args = { casoId, archivoId, nombreArchivo: 'documento.pdf', contentType: 'application/pdf' }
-  await owner.mutation(api.pt.cases.addDocumentVersion, { ...args, categoria: 'analisis_causa' })
-  await expect(owner.mutation(api.pt.cases.addDocumentVersion, { ...args, categoria: 'plan_accion' })).rejects.toThrow(/ya está registrado/)
+  const operacion = { ...args, categoria: 'analisis_causa' as const }
+  const versionId = await owner.mutation(api.pt.cases.addDocumentVersion, operacion)
+  await expect(owner.mutation(api.pt.cases.addDocumentVersion, operacion)).resolves.toBe(versionId)
+  await t.run((ctx) => ctx.db.patch(casoId, { estado: 'en_revision' }))
+  await expect(owner.mutation(api.pt.cases.addDocumentVersion, operacion)).resolves.toBe(versionId)
+
+  const otroCaso = await owner.mutation(api.pt.cases.createVoluntaryCase, { rondaId, tipo: 'queja', titulo: 'Otra queja', descripcion: 'El responsable es el mismo.' })
+  for (const intento of [{ ...operacion, categoria: 'plan_accion' as const }, { ...operacion, casoId: otroCaso }]) {
+    await expect(owner.mutation(api.pt.cases.addDocumentVersion, intento)).rejects.toMatchObject({
+      data: { codigo: 409, mensaje: 'El archivo ya está registrado en una versión de otro documento o caso.' },
+    })
+  }
   const versiones = await t.run((ctx) => ctx.db.query('casoDocumentoVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).collect())
   expect(versiones).toHaveLength(1)
 })

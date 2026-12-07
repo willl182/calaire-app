@@ -1,4 +1,4 @@
-import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
 import { v, type Infer } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
@@ -197,15 +197,15 @@ export const registrarDocxActaInicioConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const acta = await ctx.db.get(args.actaId)
-    if (!acta) throw new Error('Acta no encontrada.')
-    if (args.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') throw new Error('El archivo generado debe ser DOCX.')
+    if (!acta) throw errorArchivo(404, 'Acta no encontrada.')
+    if (args.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') throw errorArchivo(400, 'El archivo generado debe ser DOCX.')
     exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored) await exigirNoCaducadoPorCron(ctx, args.archivoId)
-    if (!stored || stored.size !== args.size) throw new Error('Archivo DOCX no disponible o metadata inconsistente.')
-    if (stored.contentType && stored.contentType !== args.contentType) throw new Error('El objeto almacenado no es un DOCX.')
+    if (!stored || stored.size !== args.size) throw errorArchivo(400, 'Archivo DOCX no disponible o metadata inconsistente.')
+    if (stored.contentType && stored.contentType !== args.contentType) throw errorArchivo(400, 'El objeto almacenado no es un DOCX.')
     const organizadores = (await getFirmantes(ctx, acta._id)).filter((item) => item.tipo === 'organizador')
-    if (organizadores.length !== 2 || organizadores.some((item) => !item.nombre.trim() || !item.entidad.trim())) throw new Error('Complete exactamente dos organizadores antes de generar.')
+    if (organizadores.length !== 2 || organizadores.some((item) => !item.nombre.trim() || !item.entidad.trim())) throw errorArchivo(400, 'Complete exactamente dos organizadores antes de generar.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
     if (acta.docxArchivoId && acta.docxArchivoId !== args.archivoId) {
       await retirarArchivoVinculado(ctx, acta.docxArchivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id })
@@ -222,17 +222,17 @@ export const registrarPdfFirmadoActaInicioConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const acta = await ctx.db.get(args.actaId)
-    if (!acta) throw new Error('Acta no encontrada.')
-    if (args.contentType !== 'application/pdf') throw new Error('El acta firmada debe ser PDF.')
+    if (!acta) throw errorArchivo(404, 'Acta no encontrada.')
+    if (args.contentType !== 'application/pdf') throw errorArchivo(415, 'El acta firmada debe ser PDF.')
     const fileName = args.fileName.trim()
-    if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
-    if (args.size <= 0 || args.size > 25 * 1024 * 1024) throw new Error('PDF vacio o superior a 25 MB.')
+    if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw errorArchivo(400, 'El acta firmada debe tener nombre de archivo .pdf.')
+    if (args.size <= 0 || args.size > 25 * 1024 * 1024) throw errorArchivo(400, 'PDF vacio o superior a 25 MB.')
     exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored) await exigirNoCaducadoPorCron(ctx, args.archivoId)
-    if (!stored || stored.size !== args.size) throw new Error('PDF no disponible o metadata inconsistente.')
+    if (!stored || stored.size !== args.size) throw errorArchivo(400, 'PDF no disponible o metadata inconsistente.')
     // El contentType confiable es el registrado por storage, no el enviado por el cliente.
-    if (stored.contentType && stored.contentType !== 'application/pdf') throw new Error('El objeto almacenado no es un PDF.')
+    if (stored.contentType && stored.contentType !== 'application/pdf') throw errorArchivo(400, 'El objeto almacenado no es un PDF.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
     // Política SGC: el PDF firmado anterior de F-PSEA-19 se conserva `activo` como historial.
     await ctx.db.patch(acta._id, { pdfStorageId: null, pdfArchivoId: args.archivoId ?? null, pdfFileName: fileName, publicaParticipante: false, estado: 'pdf_firmado_cargado', updatedAt: Date.now(), updatedBy: actor })

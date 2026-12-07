@@ -139,17 +139,13 @@ describe('certificados en Drive', () => {
     }))
 
     await t.action(internal.pt.certificate_generation.generate, { certificateId })
-    const pendientes = await t.query(internal.archivos.limpieza.listarPapeleraPendiente, {})
-    expect(pendientes).toHaveLength(1)
-    expect(pendientes[0]).toMatchObject({
-      estado: 'retirado', driveFileId: ganador ? 'drive-perdedor' : null, papeleraIntentos: 0,
-    })
-    const ahora = pendientes[0].retiradoAt! + 60 * 60 * 1000
+    const ahora = Date.now() + 60 * 60 * 1000
+    const { pendientes } = await t.query(internal.archivos.limpieza.listarPapeleraPendiente, { ahora })
+    expect(pendientes).toEqual([{ _id: expect.any(String), driveFileId: ganador ? 'drive-perdedor' : null }])
+    expect(await t.run((ctx) => ctx.db.get(pendientes[0]._id))).toMatchObject({ estado: 'retirado', papeleraIntentos: 0 })
     await t.action(internal.archivos.papelera.procesarPapeleraPendiente, { ahora })
     expect(papelera).toHaveBeenCalledTimes(ganador ? 2 : 1)
-    expect(await t.query(internal.archivos.limpieza.listarPapeleraPendiente, {})).toEqual([
-      expect.objectContaining({ _id: pendientes[0]._id, papeleraIntentos: 1 }),
-    ])
+    expect(await t.run((ctx) => ctx.db.get(pendientes[0]._id))).toMatchObject({ papeleraPendiente: true, papeleraIntentos: 1 })
     if (ganador) {
       expect(await t.run((ctx) => ctx.db.get(ganador!))).toMatchObject({ estado: 'activo', driveFileId: 'drive-ganador' })
       expect(await t.run((ctx) => ctx.db.get(certificateId))).toMatchObject({ estado: 'generado', archivoId: ganador })
@@ -242,7 +238,7 @@ describe('certificados en Drive', () => {
     const patch = llamadasDrive.find((l) => l.method === 'PATCH' && l.url.includes('/files/drive-huerfano-123'))
     expect(patch).toBeDefined()
     expect(JSON.parse(patch!.body!)).toEqual({ trashed: true })
-    expect(await t.query(internal.archivos.limpieza.listarPapeleraPendiente, {})).toEqual([])
+    expect(await t.query(internal.archivos.limpieza.listarPapeleraPendiente, { ahora: Date.now() })).toEqual({ pendientes: [], cursor: null })
   })
 
   test('Hito 4 (#3): prepareBatch resuelve la carpeta UNA sola vez, la guarda en la ronda y el lote no vuelve a buscar ni crear carpetas', async () => {
@@ -305,6 +301,9 @@ describe('informe general PT en Drive', () => {
     const archivoId = await a.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 50, driveFolderId: 'c', visibilidad: 'interna', rondaId })
     await a.mutation(api.archivos.index.registrarSesionSubida, { servidor: SERVIDOR, archivoId, driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=s' })
     await a.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-informe-1', tamano: 50 })
+    await expect(a.mutation(api.pt.scores.registrarInformeGeneral, {
+      rondaId, archivoId, nombreArchivo: 'informe.pdf', contentType: 'application/pdf', size: 49,
+    })).rejects.toMatchObject({ data: { codigo: 400, mensaje: 'El tamaño del archivo no coincide con el declarado.' } })
     await a.mutation(api.pt.scores.registrarInformeGeneral, { rondaId, archivoId, nombreArchivo: 'informe.pdf', contentType: 'application/pdf', size: 50 })
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
     await a.mutation(api.pt.scores.publicarResultados, { rondaId })
@@ -1170,7 +1169,7 @@ describe('Hito 4 — correcciones B2, I3 e I4 en certificados PT', () => {
     const cert = await t.run((ctx) => ctx.db.get(certId))
     expect(cert).toMatchObject({ estado: 'generado' })
     expect(await t.run((ctx) => ctx.db.get(cert!.archivoId!))).toMatchObject({ driveFileId: 'drive-cert-limpio-2', estado: 'activo' })
-    const pendientes = await t.query(internal.archivos.limpieza.listarPapeleraPendiente, {})
+    const { pendientes } = await t.query(internal.archivos.limpieza.listarPapeleraPendiente, { ahora: Date.now() })
     expect(pendientes).toEqual(status === 200 ? [] : [expect.objectContaining({ driveFileId: 'drive-en-papelera-1' })])
   })
 

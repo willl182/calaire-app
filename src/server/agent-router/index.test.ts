@@ -1,12 +1,18 @@
 import { readFileSync } from 'node:fs'
+import { ConvexError } from 'convex/values'
 import { getFunctionName } from 'convex/server'
 import { describe, expect, test, vi } from 'vitest'
 
-const llamadas = vi.hoisted(() => [] as string[])
+const { llamadas, errores } = vi.hoisted(() => ({ llamadas: [] as string[], errores: [] as Error[] }))
 vi.mock('@/env', () => ({ env: { NEXT_PUBLIC_CONVEX_URL: 'https://convex.test' }, requireEnv: (_n: string, v: string) => v }))
 vi.mock('convex/browser', () => ({
   ConvexHttpClient: class {
-    query = vi.fn(async (ref: never) => { llamadas.push(getFunctionName(ref)); return [] })
+    query = vi.fn(async (ref: never) => {
+      llamadas.push(getFunctionName(ref))
+      const error = errores.shift()
+      if (error) throw error
+      return []
+    })
     mutation = vi.fn(async (ref: never) => { llamadas.push(getFunctionName(ref)); return null })
   },
 }))
@@ -27,4 +33,24 @@ describe('API de agentes: nombres de función', () => {
     const exportadas = new Set([...fuente.matchAll(/export const (\w+)\s*=/g)].map((m) => m[1]))
     expect(ROUTES.map((r) => r.convexFn).filter((fn) => !exportadas.has(fn))).toEqual([])
   })
+})
+
+test.each([
+  [401, { error: 'unauthorized', message: 'Detalle de dominio.' }],
+  [403, { error: 'forbidden', message: 'Detalle de dominio.' }],
+  [404, { error: 'Detalle de dominio.' }],
+  [409, { error: 'Detalle de dominio.' }],
+  [410, { error: 'Detalle de dominio.' }],
+])('el router JSON interpreta el código estructurado %i', async (codigo, data) => {
+  const error = new ConvexError({ codigo, mensaje: 'Detalle de dominio.' })
+  error.message = '[Request ID: abc] Server Error'
+  errores.push(error)
+  await expect(executeAgentRoute('GET', ['rondas'], 'k'.repeat(40), null))
+    .resolves.toEqual({ status: codigo === 410 ? 400 : codigo, data })
+})
+
+test('el router JSON conserva 400 para errores sin código estructurado', async () => {
+  errores.push(new Error('[Request ID: abc] Server Error'))
+  await expect(executeAgentRoute('GET', ['rondas'], 'k'.repeat(40), null))
+    .resolves.toEqual({ status: 400, data: { error: '[Request ID: abc] Server Error' } })
 })

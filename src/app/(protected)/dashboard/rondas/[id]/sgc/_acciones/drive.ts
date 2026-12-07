@@ -126,7 +126,7 @@ export async function guardarDriveDefinitivoAction(formData: FormData) {
     redirectWith(rondaId, 'success', 'Version definitiva Drive registrada.')
   } catch (error) {
     unstable_rethrow(error)
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la version definitiva.')
+    redirectWith(rondaId, 'error', mensajeErrorArchivo(error, 'No fue posible registrar la version definitiva.'))
   }
 }
 
@@ -166,7 +166,7 @@ export async function subirDriveDefinitivoAction(formData: FormData) {
   } catch (error) {
     unstable_rethrow(error)
     await retirarArchivoHuerfano(archivoIdSubido, 'sgc/drive')
-    redirectWith(rondaId, 'error', error instanceof Error ? error.message : 'No fue posible cargar el documento definitivo.')
+    redirectWith(rondaId, 'error', mensajeErrorArchivo(error, 'No fue posible cargar el documento definitivo.'))
   }
 }
 
@@ -218,20 +218,30 @@ export async function retirarDriveRecursoAction(formData: FormData) {
 
 /** F4 (punto 2): prepara la subida por trozos del definitivo de un recurso Drive (interno hasta publicarlo). */
 export async function iniciarSubidaDefinitivoAction(rondaId: string, codigo: string, meta: { nombre: string; mimeType: string; tamano: number }) {
-  await requireAdmin()
-  return iniciarSubidaSegura({
-    ...meta,
-    destino: { visibilidad: 'interna', rondaId, entidadTipo: 'sgcDriveRecursos', ruta: await rutaDeRonda(rondaId, 'SGC', codigo || 'Definitivos') },
-  })
+  try {
+    await requireAdmin()
+    return await iniciarSubidaSegura({
+      ...meta,
+      destino: { visibilidad: 'interna', rondaId, entidadTipo: 'sgcDriveRecursos', ruta: await rutaDeRonda(rondaId, 'SGC', codigo || 'Definitivos') },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida del definitivo.') }
+  }
 }
 
 /** F2: prepara la subida por trozos del archivo de F-PSEA-20 (siempre interno). */
 export async function iniciarSubidaF20Action(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
-  await requireAdmin()
-  return iniciarSubidaSegura({
-    ...meta,
-    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-20') },
-  })
+  try {
+    await requireAdmin()
+    return await iniciarSubidaSegura({
+      ...meta,
+      destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-20') },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida de F-PSEA-20.') }
+  }
 }
 
 export async function registrarDefinitivoF20Action(args: {
@@ -278,7 +288,13 @@ export async function registrarDefinitivoF20Action(args: {
 }
 
 export async function marcarUsoF20Action(rondaId: string, recursoId: string, usado: boolean) {
-  await requireAdmin()
-  await marcarDriveRecursoUsado(recursoId, usado)
-  revalidatePath(pageUrl(rondaId))
+  try {
+    await requireAdmin()
+    await marcarDriveRecursoUsado(recursoId, usado)
+    revalidatePath(pageUrl(rondaId))
+    return { ok: true as const }
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible actualizar la confirmación de uso.') }
+  }
 }

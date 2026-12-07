@@ -372,7 +372,9 @@ export function validarFirma(mimeType: string, bytes: Uint8Array) {
     const cabecera = Buffer.from(bytes.subarray(0, 12))
     coincide = cabecera.toString('latin1', 0, 4) === 'RIFF' && cabecera.toString('latin1', 8, 12) === 'WEBP'
   }
-  if (['text/csv', 'text/markdown', 'text/plain'].includes(mimeType)) coincide = !bytes.includes(0)
+  if (['text/csv', 'text/markdown', 'text/plain'].includes(mimeType) && bytes.includes(0)) {
+    throw new ArchivoError(415, 'El archivo contiene bytes nulos. Guarde el archivo como UTF-8 e intente de nuevo.')
+  }
   if (!coincide) {
     throw new ArchivoError(415, 'El contenido del archivo no coincide con el tipo declarado.')
   }
@@ -612,15 +614,20 @@ export async function subirArchivoServidor(args: Omit<IniciarSubidaArgs, 'tamano
       : new Uint8Array(args.contenido instanceof Blob ? await args.contenido.arrayBuffer() : args.contenido)
   if (bytes.byteLength) validarFirma(args.mimeType, bytes)
   const { uploadId } = await iniciarSubida({ ...args, tamano: bytes.byteLength })
-  let inicio = 0
-  // F4 (#9): `subirTrozo` exige avance estricto; además, tope de vueltas.
-  for (let vuelta = 0; vuelta < maximoVueltas(bytes.byteLength); vuelta += 1) {
-    const cuerpo = bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, bytes.byteLength))
-    const r = await subirTrozo(uploadId, { inicio, cuerpo })
-    if (r.completo) return { archivoId: r.archivoId, url: r.url, nombre: args.nombre.trim(), mimeType: args.mimeType, tamano: bytes.byteLength }
-    inicio = r.recibidos
+  try {
+    let inicio = 0
+    // F4 (#9): `subirTrozo` exige avance estricto; además, tope de vueltas.
+    for (let vuelta = 0; vuelta < maximoVueltas(bytes.byteLength); vuelta += 1) {
+      const cuerpo = bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, bytes.byteLength))
+      const r = await subirTrozo(uploadId, { inicio, cuerpo })
+      if (r.completo) return { archivoId: r.archivoId, url: r.url, nombre: args.nombre.trim(), mimeType: args.mimeType, tamano: bytes.byteLength }
+      inicio = r.recibidos
+    }
+    throw new ArchivoError(502, 'La subida no avanzó. Intente de nuevo.')
+  } catch (error) {
+    await retirarSubida(archivoId(uploadId))
+    throw error
   }
-  throw new ArchivoError(502, 'La subida no avanzó. Intente de nuevo.')
 }
 
 /** Tope de vueltas de un bucle de subida: el doble de trozos necesarios, más margen. */

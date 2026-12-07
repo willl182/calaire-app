@@ -1,7 +1,7 @@
 'use node'
 
 import { createSign } from 'node:crypto'
-import { compararCarpetasDrive } from '../../src/lib/archivos'
+import { compararCarpetasDrive } from './ordenCarpetasDrive.mjs'
 
 // F3 (DIAG 4.6): cliente mínimo de Google Drive para actions `'use node'` de Convex
 // (p. ej. certificados generados en Convex y papelera en segundo plano). Usa las
@@ -249,11 +249,11 @@ export async function moverAPapeleraDrive(driveFileId: string, env: Env = proces
 
 /** Error HTTP de Google Drive con código de estado. */
 export class DriveHttpError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-  ) {
+  readonly status: number
+
+  constructor(status: number, message: string) {
     super(message)
+    this.status = status
     this.name = 'DriveHttpError'
   }
 }

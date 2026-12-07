@@ -10,9 +10,13 @@ export default function F20Control({ rondaId, recurso }: { rondaId: string; recu
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   const [error, setError] = useState('')
-  const run = (task: () => Promise<unknown>) => startTransition(async () => {
+  const run = (task: () => ReturnType<typeof marcarUsoF20Action>) => startTransition(async () => {
     setError('')
-    try { await task(); router.refresh() }
+    try {
+      const resultado = await task()
+      if (!resultado.ok) setError(resultado.error)
+      else router.refresh()
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Operación fallida.') }
   })
   const hasFile = Boolean(recurso.definitivo && ('storageId' in recurso.definitivo || 'archivoId' in recurso.definitivo))

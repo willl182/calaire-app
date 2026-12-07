@@ -85,6 +85,10 @@ async function buscarReferenciasDominio(ctx: MutationCtx, archivoId: Id<'archivo
   }
 
   await buscar(async () => {
+    const rows = await ctx.db.query('ptEvaluaciones').withIndex('by_csvArchivoId', (q) => q.eq('csvArchivoId', archivoId)).take(2)
+    for (const r of rows) registrar({ entidadTipo: 'ptEvaluaciones', entidadId: r._id })
+  })
+  await buscar(async () => {
     const rows = await ctx.db.query('ptEvaluaciones').withIndex('by_informeArchivoId', (q) => q.eq('informeArchivoId', archivoId)).take(2)
     for (const r of rows) registrar({ entidadTipo: 'ptEvaluaciones', entidadId: r._id })
   })
@@ -318,26 +322,38 @@ export const retirarHuerfanosSinVincular = internalMutation({
  * Nunca devuelve archivos `activo` ni `pendiente`: solo `retirado` o `fallido`.
  */
 export const listarPapeleraPendiente = internalQuery({
-  args: { limite: v.optional(v.number()) },
+  args: { limite: v.optional(v.number()), ahora: v.number(), cursor: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const limite = Math.min(Math.max(Math.trunc(args.limite ?? LOTE_PAPELERA_POR_DEFECTO), 1), LOTE)
-    const filas = await ctx.db
+    const corte = args.ahora - ESPERA_BUSQUEDA_DRIVE_MS
+    // El cursor no depende del contador de intentos, que puede cambiar al procesar la página.
+    const pagina = await ctx.db
       .query('archivos')
-      .withIndex('by_papeleraPendiente_and_papeleraIntentos', (q) =>
-        q.eq('papeleraPendiente', true).lt('papeleraIntentos', MAX_INTENTOS_PAPELERA),
-      )
-      .take(limite)
-    return filas
-      .filter((a) => a.proveedor === 'drive' && (a.estado === 'retirado' || a.estado === 'fallido'))
-      .map((a) => ({
-        _id: a._id,
-        estado: a.estado as 'retirado' | 'fallido',
-        driveFileId: a.driveFileId ?? null,
-        retiradoAt: a.retiradoAt ?? null,
-        subidoAt: a.subidoAt,
-        papeleraUltimaBusquedaVaciaAt: a.papeleraUltimaBusquedaVaciaAt ?? null,
-        papeleraIntentos: a.papeleraIntentos ?? 0,
-      }))
+      .withIndex('by_papeleraPendiente', (q) => q.eq('papeleraPendiente', true))
+      .filter((q) => {
+        const sinValor = (campo: 'retiradoAt' | 'driveFileId') =>
+          q.or(q.eq(q.field(campo), undefined), q.eq(q.field(campo), null))
+        const ultimaBusqueda = q.field('papeleraUltimaBusquedaVaciaAt')
+        const retiradoAt = q.field('retiradoAt')
+        return q.and(
+          q.eq(q.field('proveedor'), 'drive'),
+          q.or(q.eq(q.field('estado'), 'retirado'), q.eq(q.field('estado'), 'fallido')),
+          q.lt(q.field('papeleraIntentos'), MAX_INTENTOS_PAPELERA),
+          q.or(
+            q.not(sinValor('driveFileId')),
+            q.and(q.neq(ultimaBusqueda, undefined), q.lte(ultimaBusqueda, corte)),
+            q.and(q.eq(ultimaBusqueda, undefined), q.or(
+              q.and(q.not(sinValor('retiradoAt')), q.lte(retiradoAt, corte)),
+              q.and(sinValor('retiradoAt'), q.lte(q.field('subidoAt'), corte)),
+            )),
+          ),
+        )
+      })
+      .paginate({ numItems: limite, cursor: args.cursor ?? null, maximumRowsRead: LOTE })
+    return {
+      pendientes: pagina.page.map((a) => ({ _id: a._id, driveFileId: a.driveFileId ?? null })),
+      cursor: pagina.isDone ? null : pagina.continueCursor,
+    }
   },
 })
 

@@ -20,7 +20,7 @@ export function FormularioVersionCaso({ codigo, casoId, categoria, etiqueta }: {
     <form action={guardar}>
       <input type="hidden" name="categoria" value={categoria} />
       <CampoArchivo
-        descripcion={`Archivo para ${etiqueta}`}
+        descripcion={`Archivo para ${etiqueta}. Guarde los CSV como UTF-8.`}
         etiqueta="Elegir archivo"
         accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.xls,.xlsx"
         tamanoMaximo={15 * 1024 * 1024}

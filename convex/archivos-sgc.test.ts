@@ -336,6 +336,31 @@ describe('evidencias SGC y documentos SGC (historial conservado)', () => {
     expect(await t.run((ctx) => ctx.db.get(v1))).toMatchObject({ estado: 'activo' })
     expect(await t.run((ctx) => ctx.db.get(v2))).toMatchObject({ estado: 'activo' })
   })
+  test('una versión oficial admite 10 MB y rechaza un archivo confirmado de 10 MB más un byte', async () => {
+    const { t, staff: s } = await preparar()
+    const documentoId = await t.run((ctx) => ctx.db.insert('documentosSgc', {
+      codigo: 'P-PSEA-LIMITE', nombre: 'Documento', proceso: 'Operación', tipo: 'procedimiento',
+      estado: 'vigente', visibilidad: 'interna', propietario: 'Calaire', criticidad: 'media',
+      createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
+    }))
+    const args = {
+      documentoId, estado: 'vigente' as const, fileName: 'documento.pdf', contentType: 'application/pdf',
+      hash: null, resumenCambios: 'Alta', elaboradoPor: null, revisadoPor: null, aprobadoPor: null,
+      fechaRevision: null, fechaAprobacion: null, fechaVigencia: null,
+    }
+    const registrar = async (size: number) => {
+      const archivoId = await subir(s, { nombre: args.fileName, mimeType: args.contentType, tamano: size })
+      return s.mutation(api.sgc.index.registrarVersionOficial, { ...args, archivoId, size })
+    }
+    await expect(registrar(10 * 1024 * 1024)).resolves.toEqual(expect.any(String))
+    await expect(registrar(10 * 1024 * 1024 + 1)).rejects.toMatchObject({
+      data: { codigo: 400, mensaje: 'El archivo está vacío o excede el límite de 10 MB.' },
+    })
+    const versiones = await t.run((ctx) => ctx.db.query('documentoSgcVersiones').collect())
+    expect(versiones).toHaveLength(1)
+    expect(versiones[0].estado).toBe('vigente')
+  })
+
 })
 
 describe('H2 (punto 3) + B1: recurso definitivo Drive SGC y F-PSEA-21', () => {
@@ -417,7 +442,9 @@ describe('H2 (punto 3) + B1: recurso definitivo Drive SGC y F-PSEA-21', () => {
     const registrar = (tipoFoto: 'general' | 'placa_serial', id = archivoId) =>
       s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { ...foto, tipoFoto, archivoId: id })
     await registrar('general')
-    await expect(registrar('placa_serial')).rejects.toThrow(/archivo distinto/)
+    await expect(registrar('placa_serial')).rejects.toMatchObject({
+      data: { codigo: 409, mensaje: 'Cada tipo de foto requiere un archivo distinto.' },
+    })
     await t.run((ctx) => ctx.db.patch(itemId, { fotoPlacaArchivoId: archivoId }))
     expect(await s.mutation(api.sgc.index.retirarFotoInstrumentoRonda, { itemId, tipoFoto: 'general' })).toBeNull()
     expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ estado: 'activo' })
@@ -682,8 +709,9 @@ describe('ficha: PDF de seguridad social y ARL', () => {
     const fichaB = await ficha(t, rpB)
     const arlA = await subir(userA, { nombre: 'arl.pdf', mimeType: 'application/pdf', tamano: 10, rondaId, rondaParticipanteId: rpA, visibilidad: 'participante' })
 
-    await expect(userB.mutation(api.fichas.index.replaceAcompanantes, { fichaId: fichaB, items: [acompanante(arlA)] })).rejects.toThrow(/no está disponible/)
-    await expect(a.mutation(api.fichas.index.adminReplaceAcompanantes, { fichaId: fichaB, items: [acompanante(arlA)] })).rejects.toThrow(/no está disponible/)
+    const errorArl = { data: { codigo: 404, mensaje: 'El PDF de seguridad social y ARL no está disponible.' } }
+    await expect(userB.mutation(api.fichas.index.replaceAcompanantes, { fichaId: fichaB, items: [acompanante(arlA)] })).rejects.toMatchObject(errorArl)
+    await expect(a.mutation(api.fichas.index.adminReplaceAcompanantes, { fichaId: fichaB, items: [acompanante(arlA)] })).rejects.toMatchObject(errorArl)
 
     await userA.mutation(api.fichas.index.replaceAcompanantes, { fichaId: fichaA, items: [acompanante(arlA)] })
     const leida = await userA.query(api.fichas.index.getFichaByRondaParticipante, { rondaParticipanteId: rpA })

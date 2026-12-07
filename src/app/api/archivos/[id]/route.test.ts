@@ -124,12 +124,19 @@ describe('GET /api/archivos/[id]', () => {
     expect(await r.text()).toBe('0123')
   })
 
-  test('el parámetro ver conserva la descarga como adjunto', async () => {
-    mocks.fetchQuery.mockResolvedValueOnce(accesoPdf)
-    const pdf = await GET(new Request('https://x.test/api/archivos/arch123456789?ver=1'), params())
-    expect(pdf.status).toBe(200)
-    expect(pdf.headers.get('content-disposition')).toMatch(/^attachment;/)
-    expect(pdf.headers.get('content-security-policy')).toBeNull()
+  test('ignora ver=1: sirve el mismo adjunto sin CSP de vista en línea', async () => {
+    mocks.fetchQuery.mockResolvedValue(accesoPdf)
+    const descargar = (sufijo: string) =>
+      GET(new Request(`https://x.test/api/archivos/arch123456789${sufijo}`), params())
+    const normal = await descargar('')
+    const conParametro = await descargar('?ver=1')
+    expect(normal.status).toBe(200)
+    expect(normal.headers.get('content-disposition')).toMatch(/^attachment;/)
+    expect(normal.headers.get('content-security-policy')).toBeNull()
+    expect(conParametro.status).toBe(normal.status)
+    expect(conParametro.headers.get('content-disposition')).toBe(normal.headers.get('content-disposition'))
+    expect(conParametro.headers.get('content-security-policy')).toBeNull()
+    expect(await conParametro.text()).toBe(await normal.text())
   })
 
   test('rango inválido responde 416 con Content-Range', async () => {

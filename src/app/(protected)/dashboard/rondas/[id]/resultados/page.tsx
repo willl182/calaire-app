@@ -296,7 +296,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
           {evaluacion?.estado !== 'publicada' ? <div className="grid gap-5 lg:grid-cols-3">
             <form action={importPtScoresAction} className="rounded-xl border border-[var(--border-soft)] p-4">
               <input type="hidden" name="ronda_id" value={rondaId} />
-              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-scores-csv">1. Puntajes CSV (máximo 3 MB)</label>
+              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-scores-csv">1. Puntajes CSV en UTF-8 (máximo 3 MB)</label>
               <FileInput id="pt-scores-csv" required name="csv" accept=".csv,text/csv" maxSizeBytes={TAMANO_MAXIMO_CSV_PUNTAJES} />
               <SubmitButton className="btn-outline mt-4" pendingLabel="Validando…">Validar e importar borrador</SubmitButton>
             </form>

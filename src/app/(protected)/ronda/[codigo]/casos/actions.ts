@@ -1,8 +1,8 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
-import { inferirMimeType, mensajeErrorArchivo } from '@/lib/archivos'
+import { redirect, unstable_rethrow } from 'next/navigation'
+import { datosErrorArchivo, inferirMimeType, mensajeErrorArchivo } from '@/lib/archivos'
 import { iniciarSubidaSegura, infoArchivoSubido, retirar } from '@/server/files'
 import { addPtCaseDocument, addPtCaseMessage, createPtCase, getPtCase, getRondaByCodigo, getRondaParticipantePT, submitPtCase } from '@/server/rondas'
 
@@ -31,9 +31,11 @@ async function casoParaSubida(codigo: string, casoId: string) {
   const ronda = await getRondaByCodigo(codigo)
   const participante = ronda ? await getRondaParticipantePT(ronda.id) : null
   if (!ronda || !participante) throw new Error('No tiene acceso a este caso.')
-  const datos = await getPtCase(casoId).catch(() => null)
+  const datos = await getPtCase(casoId).catch((error) => {
+    unstable_rethrow(error)
+    return null
+  })
   if (!datos || datos.admin || datos.caso.rondaId !== ronda.id) throw new Error('No tiene acceso a este caso.')
-  if (datos.caso.estado !== 'abierto' && datos.caso.estado !== 'esperando_participante') throw new Error('El caso no admite documentos en este estado.')
   return { ronda, participante, caso: datos.caso }
 }
 
@@ -44,6 +46,7 @@ async function casoParaSubida(codigo: string, casoId: string) {
 export async function iniciarSubidaCasoAction(codigo: string, casoId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
   try {
     const { ronda, participante, caso } = await casoParaSubida(codigo, casoId)
+    if (caso.estado !== 'abierto' && caso.estado !== 'esperando_participante') throw new Error('El caso no admite documentos en este estado.')
     return await iniciarSubidaSegura({
       ...meta,
       mimeType: inferirMimeType(meta.nombre, meta.mimeType),
@@ -52,7 +55,8 @@ export async function iniciarSubidaCasoAction(codigo: string, casoId: string, me
       destino: { visibilidad: 'participante', rondaId: ronda.id, rondaParticipanteId: participante.id, entidadTipo: 'sgcCasos', ruta: ['Rondas', ronda.codigo, 'Casos', caso.codigo] },
     })
   } catch (error) {
-    return { error: error instanceof Error ? error.message : 'No fue posible preparar la subida.' }
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida.') }
   }
 }
 
@@ -62,15 +66,16 @@ export async function uploadCaseDocumentAction(codigo: string, casoId: string, d
   const archivoId = text(data, 'archivo_id')
   try {
     if (!(CATEGORIAS_CASO as readonly string[]).includes(categoria)) throw new Error('Categoría inválida.')
-    // El caso puede haberse cerrado entre la subida y el envío: se vuelve a validar aquí dentro.
+    // Convex comprueba el estado del caso y reconoce reintentos de versiones ya registradas.
     await casoParaSubida(codigo, casoId)
     const archivo = await infoArchivoSubido(archivoId)
     if (!TIPOS_CASO.includes(archivo.mimeType) || archivo.tamano > TAMANO_MAXIMO_CASO) throw new Error('Solo se admiten PDF, imágenes, CSV y hojas de cálculo de hasta 15 MB.')
     await addPtCaseDocument({ casoId, categoria: categoria as CategoriaCaso, archivoId: archivo.archivoId, nombreArchivo: archivo.nombre, contentType: archivo.mimeType })
   } catch (error) {
-    // F4 (#8): el archivo aún no está vinculado: se retira (solo si es propio y sin vincular)
-    // para no dejarlo huérfano en Drive.
-    if (archivoId) await retirar(archivoId, { soloSinVincular: true }).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivoId, e))
+    unstable_rethrow(error)
+    // Un conflicto de vínculo identifica un archivo ya usado. En fallos ambiguos,
+    // el retiro condicional comprueba en Convex que siga sin vincular.
+    if (archivoId && datosErrorArchivo(error)?.codigo !== 409) await retirar(archivoId, { soloSinVincular: true }).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivoId, e))
     return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible registrar la versión.') }
   }
   revalidatePath(`/ronda/${codigo}/casos/${casoId}`)

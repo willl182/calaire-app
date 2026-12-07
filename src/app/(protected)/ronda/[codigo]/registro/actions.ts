@@ -111,24 +111,29 @@ export async function guardarListasAction(
 export async function iniciarSubidaArlAction(
   codigoRonda: string,
   meta: { nombre: string; mimeType: string; tamano: number }
-): Promise<{ uploadId: string; tamanoTrozo: number } | { error: string }> {
-  const result = await resolveRondaParticipante(codigoRonda)
-  if ('error' in result) return { error: result.error ?? 'No autorizado' }
+): Promise<{ uploadId: string; tamanoTrozo: number } | { ok?: false; error: string }> {
+  try {
+    const result = await resolveRondaParticipante(codigoRonda)
+    if ('error' in result) return { error: result.error ?? 'No autorizado' }
 
-  const estadoError = assertRondaActiva(result.ronda.estado)
-  if (estadoError) return estadoError
+    const estadoError = assertRondaActiva(result.ronda.estado)
+    if (estadoError) return estadoError
 
-  return iniciarSubidaSegura({
-    ...meta,
-    tiposPermitidos: ['application/pdf'],
-    tamanoMaximo: MAX_ACOMPANANTE_PDF_SIZE,
-    destino: {
-      visibilidad: 'participante',
-      rondaId: result.ronda.id,
-      rondaParticipanteId: result.rp.id,
-      ruta: ['Rondas', result.ronda.codigo, 'Fichas', 'Seguridad social y ARL'],
-    },
-  })
+    return await iniciarSubidaSegura({
+      ...meta,
+      tiposPermitidos: ['application/pdf'],
+      tamanoMaximo: MAX_ACOMPANANTE_PDF_SIZE,
+      destino: {
+        visibilidad: 'participante',
+        rondaId: result.ronda.id,
+        rondaParticipanteId: result.rp.id,
+        ruta: ['Rondas', result.ronda.codigo, 'Fichas', 'Seguridad social y ARL'],
+      },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida del soporte ARL.') }
+  }
 }
 
 export async function enviarFichaFinalAction(
