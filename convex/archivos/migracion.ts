@@ -1,35 +1,58 @@
 import type { Doc, Id, TableNames } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { inferirMimeType } from '../../src/lib/archivos'
+import { MAX_BYTES_ARCHIVO_MIGRACION } from '../../src/lib/archivos-migracion'
 
-// Migración de archivos heredados de Convex Storage al objeto `archivos`.
+// Migración de archivos heredados de Convex Storage a Google Drive.
 //
-// Fase 1 (esta, solo Convex): por cada `...StorageId` sin `...ArchivoId` crea un registro
-// `archivos` con `proveedor: 'convex'` (mismo binario, mismos permisos de dominio) y lo
-// enlaza al registro de dominio. No borra ni mueve el `storageId` (rollback trivial).
-// Desde ese momento la descarga pasa por `/api/archivos/<id>` con el permiso común.
+// ORDEN OPERATIVO. Cada paso va en seco por defecto; revise su resultado antes de repetirlo en
+// real. Todos son por lotes: repita con el `cursor` devuelto hasta `terminado: true`.
+// Salvo la fase 1, se invocan con `POST /api/admin/archivos/migrar-heredados` (solo rol admin).
 //
-// Fase 2 (Next, `copiarHeredadosADrive` en `src/server/files.ts`): copia el binario a
-// Drive verificando resumen criptográfico y cambia `proveedor` a `drive`, conservando
-// `storageId` hasta la fase 3.
+// 1. Reconciliación de vínculos (`fase: 'vinculos'`), ANTES de abrir la versión nueva a los
+//    usuarios: los binarios subidos por versiones previas no llevan `calaireArchivoId` en Drive y
+//    la descarga los rechaza hasta fijarlo. Se fija solo automáticamente cuando el registro guarda
+//    `md5`/`sha256` y coincide con Drive (además de nombre, carpeta, tamaño y fecha de creación);
+//    sin resumen guardado va a `revisionManual` (`sin_evidencia_de_contenido`). Lo revisado se fija
+//    con `aprobados`: tuplas `{ archivoId, driveFileId, md5, sha256? }` copiadas del informe en seco,
+//    que se rechazan si el binario de Drive cambió.
+//    CONCURRENCIA: exige ejecutarse SIN tráfico de subidas y SIN otra ejecución concurrente de la
+//    propia fase. Cada archivo se reclama en Convex (`reclamarVinculoDrive`, con TTL) y la escritura
+//    se verifica después (valor y `version` de Drive); un conflicto (`vinculo_en_conflicto`) detiene
+//    el lote para reconciliarlo a mano: Drive no permite una escritura condicional.
+// 2. Fase 1 en seco y 3. fase 1 real (`internal.migrations.migrarStorageAArchivos`, solo Convex):
+//    por cada `...StorageId` sin `...ArchivoId` crea un registro `archivos` con
+//    `proveedor: 'convex'` (mismo binario y permisos de dominio) y lo enlaza. No borra ni mueve
+//    el binario. La descarga pasa desde entonces por `/api/archivos/<id>`.
+// 4. Fase 2 en seco y 5. fase 2 real (`fase: 2`): copia a Drive, verifica el resumen y cambia
+//    `proveedor` a `drive`. Conserva el original en `_storage`.
+// 6. Reverificación (`fase: 3, reverificarSinResumen: true`), en seco y en real: regulariza las
+//    copias sin resumen guardado. Nunca borra.
+// 7. Fase 3 en seco y 8. fase 3 real (`fase: 3`): borrado IRREVERSIBLE de originales. Exige que
+//    cada copia del grupo esté verificada en Drive y que su SHA-256 sea el del original. Después
+//    de los activos, el mismo cursor sigue con los originales de archivos retirados o fallidos.
+// 9. Inventario de binarios sin referencia (`fase: 'inventario'`), SOLO LECTURA: lista los binarios
+//    de `_storage` a los que no apunta ningún registro `archivos`, ningún campo de dominio indexado
+//    ni ningún enlace persistido (`CAMPOS_ENLACE_STORAGE`). Nunca borra.
+// 10. Borrado de binarios sin referencia (`fase: 'borrar_sin_referencia'`), en seco por defecto:
+//    recibe una lista EXPLÍCITA de `storageId` (máx. 20) aprobados por el operador y revalida cada
+//    uno antes de borrarlo.
 //
-// Fase 3 (`candidatosDepuracionStorage` -> verificación en Drive en Next -> `depurarStorageMigrado`):
-// borra de `_storage` únicamente los originales ya copiados a Drive, verificados tanto en
-// Convex como en la API de Drive (`trashed === false`, tamaño, resumen y vínculo `calaireArchivoId`),
-// con antigüedad mínima cumplida (>= 1 día) y sin referencias pendientes en tablas de dominio.
+// El inventario NO puede saber por qué un binario quedó sin referencia ni cuándo: Convex solo
+// guarda su fecha de creación. Un PDF firmado, un certificado o un ARL que una versión anterior
+// a este cambio dejó suelto aparece en la lista igual que un descarte. Aprobar un identificador
+// es una decisión humana: revise cada binario (tipo, tamaño, fecha, SHA-256 y, si hace falta, su
+// contenido) antes de aprobarlo. Los PDF firmados y demás historial previos a este cambio pueden
+// aparecer en la lista y NO deben aprobarse sin esa revisión.
 //
-// Casos fuera de alcance (M3, reportados con contadores propios en modo en seco):
-// - Archivos mayores a 200 MiB (`MAX_BYTES_MIGRACION_DRIVE`): nunca se migran en fase 2 por
-//   el tope de memoria de Next; quedan contados en `superaLimiteTamano`.
-// - Archivos copiados a Drive sin `md5`/`sha256` o sin `copiadoADriveAt`:
-//   la fase 3 los omite en `sinVerificacion` (`sinVerificacionPreHito4`) y pueden regularizarse
-//   mediante el paso explícito de reverificación (`reverificarSinResumen: true`) que contrasta
-//   el binario de `_storage` contra Drive y guarda los resúmenes antes de habilitar el borrado.
+// Fuera de alcance, con contadores propios en seco:
+// - Fase 2: archivos vacíos o mayores que `MAX_BYTES_ARCHIVO_MIGRACION` (`excluidos`). El tope se
+//   puede subir con `maxBytesArchivo` hasta `MAX_BYTES_MIGRACION_DRIVE`.
+// - Fase 3: copias sin `md5`/`sha256` o sin `copiadoADriveAt` (`sinVerificacionPreHito4`), hasta
+//   reverificarlas, y referencias que no contienen los bytes del original
+//   (`referencia_discordante`), que requieren conciliación manual.
 //
-// Idempotente: un campo con `...ArchivoId` ya lleno se omite. Por lotes con cursor.
-
-/** Tope de tamaño migrable en fase 2 (200 MiB), alineado con `MAX_BYTES_LOTE_MIGRACION` en Next. */
-export const MAX_BYTES_MIGRACION_DRIVE = 200 * 1024 * 1024
+// La fase 1 es idempotente: omite un campo con `...ArchivoId` ya lleno.
 
 type Fila = Record<string, unknown> & { _id: string }
 type Visibilidad = 'interna' | 'participante' | 'publica'
@@ -200,6 +223,30 @@ async function crearArchivoHeredado(
   })
 }
 
+/**
+ * El PDF firmado de F-PSEA-19 no se retira nunca. Antes de que el acta suelte un PDF heredado que
+ * la fase 1 no enlazó, le crea su registro `archivos`: así sigue en el historial y en la migración,
+ * y el inventario no lo toma por un binario sin referencia.
+ */
+export async function conservarPdfActaHeredado(ctx: MutationCtx, acta: Doc<'sgcActasInicio'>) {
+  const storageId = acta.pdfStorageId
+  if (!storageId) return
+  // Otro registro del mismo binario puede retirarse por su cuenta: solo cuenta el de esta acta.
+  const propios = ctx.db.query('archivos').withIndex('by_entidad', (q) => q.eq('entidadTipo', 'sgcActasInicio').eq('entidadId', acta._id))
+  for await (const archivo of propios) {
+    if (archivo.storageId === storageId && archivo.estado === 'activo') return
+  }
+  await crearArchivoHeredado(ctx, {
+    storageId,
+    nombre: acta.pdfFileName?.trim() || 'F-PSEA-19-acta-inicio.pdf',
+    contexto: interna(acta.rondaId),
+    entidadTipo: 'sgcActasInicio',
+    entidadId: acta._id,
+    fila: acta,
+    tipoDeclarado: 'application/pdf',
+  })
+}
+
 async function procesarFilasTabla(
   ctx: MutationCtx,
   tabla: TablaMigrable,
@@ -222,7 +269,7 @@ async function procesarFilasTabla(
       // F4 (#13): también en seco se comprueba el binario, para que `sinBinario` sea fiable.
       const meta = await ctx.db.system.get(definitivo.storageId)
       if (!meta) { sinBinario.push(`${fila._id}.definitivo`); continue }
-      if (meta.size > MAX_BYTES_MIGRACION_DRIVE) superaLimiteTamano += 1
+      if (meta.size > MAX_BYTES_ARCHIVO_MIGRACION) superaLimiteTamano += 1
       const mimeType = resolverMimeType(nombre, meta.contentType, definitivo.contentType, fila)
       bytes += meta.size
       plan.push({ tabla, filaId: fila._id, campo: 'definitivo', storageId: definitivo.storageId, nombre, mimeType, tamano: meta.size, visibilidad: contexto.visibilidad })
@@ -245,7 +292,7 @@ async function procesarFilasTabla(
       const nombre = campo.nombre(fila)?.trim() || `${tabla}-${fila._id}`
       const meta = await ctx.db.system.get(storageId)
       if (!meta) { sinBinario.push(`${fila._id}.${campo.storage}`); continue }
-      if (meta.size > MAX_BYTES_MIGRACION_DRIVE) superaLimiteTamano += 1
+      if (meta.size > MAX_BYTES_ARCHIVO_MIGRACION) superaLimiteTamano += 1
       const campoTipo = campo.storage === 'storageId' ? 'contentType' : campo.storage.replace(/StorageId$/, 'ContentType')
       const tipoDeclarado = fila[campoTipo] as string | null | undefined
       const mimeType = resolverMimeType(nombre, meta.contentType, tipoDeclarado, fila)
@@ -471,39 +518,24 @@ export function esCopiaDriveConResumen(archivo: Doc<'archivos'> | null): archivo
   return Boolean(archivo?.estado === 'activo' && archivo.proveedor === 'drive' && archivo.driveFileId && (archivo.md5 || archivo.sha256))
 }
 
-/** Reúne los archivos que deben tener comprobante de Drive antes de depurar este binario. */
-export async function verificarReferenciasStorage(
+type VerificarFilas = <T extends { _id: Id<TableNames> }>(
+  tabla: string,
+  filas: readonly T[],
+  obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
+  campo?: string,
+) => string | null
+
+/**
+ * Una consulta indexada por cada campo de dominio que guarda un id de `_storage`. El borrado
+ * depende de que la lista esté completa: `archivos-pt.test.ts` la coteja con el esquema.
+ */
+export function consultasDominioStorage(
   ctx: QueryCtx | MutationCtx,
   storageId: Id<'_storage'>,
-  maximoArchivos: number,
-  comprobados?: ReadonlySet<Id<'archivos'>>,
-): Promise<{ motivo: string } | {
-  archivos: Array<Doc<'archivos'> & { driveFileId: string }>
-  referenciasDominio: Array<{ id: Id<TableNames>; campo: string }>
-  inactivos: Array<Doc<'archivos'>>
-}> {
-  const limite = LIMITE_REFS_POR_INDICE + 1
-  const referencias = new Map<Id<'archivos'>, string>()
-  const referenciasDominio: Array<{ id: Id<TableNames>; campo: string }> = []
-  const verificar = <T extends { _id: Id<TableNames> }>(
-    tabla: string,
-    filas: readonly T[],
-    obtenerArchivoId: (fila: T) => Id<'archivos'> | null | undefined,
-    campo = 'storageId',
-  ) => {
-    const clave = campo === 'storageId' ? tabla : `${tabla}.${campo}`
-    if (filas.length > LIMITE_REFS_POR_INDICE) return `busqueda_incompleta:${clave}`
-    const motivo = `dominio_sin_archivo_verificado:${clave}`
-    for (const fila of filas) {
-      const archivoId = obtenerArchivoId(fila)
-      if (!archivoId) return motivo
-      referencias.set(archivoId, motivo)
-      referenciasDominio.push({ id: fila._id, campo })
-    }
-    return null
-  }
-
-  const chequeos: Array<() => Promise<string | null>> = [
+  limite: number,
+  verificar: VerificarFilas,
+): Array<() => Promise<string | null>> {
+  return [
     async () =>
       verificar(
         'sgcEvidenciaVersiones',
@@ -637,8 +669,48 @@ export async function verificarReferenciasStorage(
         () => null,
       ),
   ]
+}
 
-  for (const chequear of chequeos) {
+/** Primer campo de dominio que todavía apunta a este binario, o `null`. */
+export async function referenciaDominioStorage(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>) {
+  const consultas = consultasDominioStorage(ctx, storageId, 1, (tabla, filas, _archivoId, campo = 'storageId') =>
+    filas.length ? `${tabla}.${campo}` : null)
+  for (const consultar of consultas) {
+    const referencia = await consultar()
+    if (referencia) return referencia
+  }
+  return null
+}
+
+/** Reúne los archivos que deben tener comprobante de Drive antes de depurar este binario. */
+export async function verificarReferenciasStorage(
+  ctx: QueryCtx | MutationCtx,
+  storageId: Id<'_storage'>,
+  maximoArchivos: number,
+  urlDe: UrlDeStorage,
+  comprobados?: ReadonlyMap<Id<'archivos'>, string | null>,
+): Promise<{ motivo: string } | {
+  archivos: Array<Doc<'archivos'> & { driveFileId: string }>
+  referenciasDominio: Array<{ id: Id<TableNames>; campo: string }>
+  inactivos: Array<Doc<'archivos'>>
+}> {
+  const limite = LIMITE_REFS_POR_INDICE + 1
+  const referencias = new Map<Id<'archivos'>, string>()
+  const referenciasDominio: Array<{ id: Id<TableNames>; campo: string }> = []
+  const verificar: VerificarFilas = (tabla, filas, obtenerArchivoId, campo = 'storageId') => {
+    const clave = campo === 'storageId' ? tabla : `${tabla}.${campo}`
+    if (filas.length > LIMITE_REFS_POR_INDICE) return `busqueda_incompleta:${clave}`
+    const motivo = `dominio_sin_archivo_verificado:${clave}`
+    for (const fila of filas) {
+      const archivoId = obtenerArchivoId(fila)
+      if (!archivoId) return motivo
+      referencias.set(archivoId, motivo)
+      referenciasDominio.push({ id: fila._id, campo })
+    }
+    return null
+  }
+
+  for (const chequear of consultasDominioStorage(ctx, storageId, limite, verificar)) {
     const motivo = await chequear()
     if (motivo) return { motivo }
     if (referencias.size > maximoArchivos) return { motivo: 'grupo_supera_limite' }
@@ -670,5 +742,338 @@ export async function verificarReferenciasStorage(
     archivos.push(archivo)
   }
   const inactivos = compartidos.filter((a) => a.estado === 'retirado' || a.estado === 'fallido')
+  // B3: un registro retirado puede seguir enlazado desde el dominio por su `archivoId` (la fase 1
+  // reemplazó el `...StorageId`). Si se borra el binario, esa fila pierde su único original.
+  for (const inactivo of inactivos) {
+    const dependiente = await referenciaDominioArchivo(ctx, inactivo._id)
+    if (dependiente) return { motivo: dependiente }
+  }
+  // B1: un enlace persistido a la URL de Storage también es una referencia.
+  const enlace = await referenciaEnlaceStorage(ctx, storageId, urlDe)
+  if (enlace) return { motivo: enlace }
   return { archivos, referenciasDominio, inactivos }
+}
+
+// ---------------------------------------------------------------------------
+// B3: referencias inversas por `archivoId`. Variante completa de `buscarReferenciasDominio`
+// (`limpieza.ts`), que no se exporta y omite `ptEvaluaciones.csvArchivoId`.
+// ---------------------------------------------------------------------------
+
+/**
+ * Una consulta indexada por cada campo de dominio que guarda un id de `archivos`. `archivos-pt.test.ts`
+ * la coteja con el esquema: un campo nuevo sin consulta haría fallar la prueba.
+ */
+export function consultasDominioArchivo(
+  ctx: QueryCtx | MutationCtx,
+  archivoId: Id<'archivos'>,
+  limite: number,
+): Array<{ campo: string; consultar: () => Promise<unknown[]> }> {
+  const db = ctx.db
+  return [
+    { campo: 'ptEvaluaciones.informeArchivoId', consultar: () => db.query('ptEvaluaciones').withIndex('by_informeArchivoId', (q) => q.eq('informeArchivoId', archivoId)).take(limite) },
+    { campo: 'ptEvaluaciones.csvArchivoId', consultar: () => db.query('ptEvaluaciones').withIndex('by_csvArchivoId', (q) => q.eq('csvArchivoId', archivoId)).take(limite) },
+    { campo: 'ptInformes.archivoId', consultar: () => db.query('ptInformes').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'ptCertificados.archivoId', consultar: () => db.query('ptCertificados').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'fichasAcompanantes.seguridadSocialArlArchivoId', consultar: () => db.query('fichasAcompanantes').withIndex('by_seguridadSocialArlArchivoId', (q) => q.eq('seguridadSocialArlArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcEvidenciaVersiones.archivoId', consultar: () => db.query('sgcEvidenciaVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'sgcDriveRecursos.archivoId', consultar: () => db.query('sgcDriveRecursos').withIndex('by_definitivoArchivoId', (q) => q.eq('definitivo.archivoId', archivoId)).take(limite) },
+    { campo: 'sgcActasInicio.docxArchivoId', consultar: () => db.query('sgcActasInicio').withIndex('by_docxArchivoId', (q) => q.eq('docxArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcActasInicio.pdfArchivoId', consultar: () => db.query('sgcActasInicio').withIndex('by_pdfArchivoId', (q) => q.eq('pdfArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRonda.pdfArchivoId', consultar: () => db.query('sgcInstrumentosRonda').withIndex('by_pdfArchivoId', (q) => q.eq('pdfArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRonda.xlsxArchivoId', consultar: () => db.query('sgcInstrumentosRonda').withIndex('by_xlsxArchivoId', (q) => q.eq('xlsxArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRondaItems.fotoGeneralArchivoId', consultar: () => db.query('sgcInstrumentosRondaItems').withIndex('by_fotoGeneralArchivoId', (q) => q.eq('fotoGeneralArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRondaItems.fotoPlacaArchivoId', consultar: () => db.query('sgcInstrumentosRondaItems').withIndex('by_fotoPlacaArchivoId', (q) => q.eq('fotoPlacaArchivoId', archivoId)).take(limite) },
+    { campo: 'casoDocumentoVersiones.archivoId', consultar: () => db.query('casoDocumentoVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'documentoSgcVersiones.archivoId', consultar: () => db.query('documentoSgcVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'documentoSgcAnexos.archivoId', consultar: () => db.query('documentoSgcAnexos').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'registrosSgc.archivoId', consultar: () => db.query('registrosSgc').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+  ]
+}
+
+/** `dependiente_por_archivoId:<tabla.campo>` si alguna fila de dominio apunta al registro; falla cerrado. */
+export async function referenciaDominioArchivo(ctx: QueryCtx | MutationCtx, archivoId: Id<'archivos'>) {
+  for (const { campo, consultar } of consultasDominioArchivo(ctx, archivoId, 1)) {
+    try {
+      if ((await consultar()).length) return `dependiente_por_archivoId:${campo}`
+    } catch {
+      return `busqueda_incompleta:${campo}`
+    }
+  }
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// B1: enlaces persistidos. Un usuario o una versión anterior pudo guardar como enlace la URL de
+// descarga de Convex Storage (`https://<despliegue>.convex.cloud/api/storage/<id>`) en vez del id.
+// Ningún índice lo ve, así que se recorren los campos de texto con URL o referencia libre.
+// ---------------------------------------------------------------------------
+
+/** Campos de texto que pueden contener una URL de Convex Storage (barrido del esquema). */
+export const CAMPOS_ENLACE_STORAGE = {
+  sgcDriveRecursos: ['webUrl', 'templateUrl', 'definitivo.webUrl'],
+  documentosSgc: ['fuenteEditableUrl', 'externalUrl', 'externalRef', 'ubicacionFuente'],
+  registrosSgc: ['externalUrl', 'externalRef', 'entidadRef'],
+  mapaSgcRelaciones: ['externalUrl'],
+} as const satisfies Partial<Record<TableNames, readonly string[]>>
+
+/**
+ * Filas leídas por tabla en una sola transacción. Si una tabla tiene más, la comprobación queda
+ * incompleta y nada se clasifica como libre ni se borra (falla cerrado).
+ */
+export const LIMITE_FILAS_ENLACES_POR_TABLA = 2000
+
+/**
+ * URL de descarga de un binario, para compararla con los enlaces. La crea cada handler protegido
+ * con `(id) => ctx.storage.getUrl(id)` tras `exigirServidor`; la URL nunca sale de Convex.
+ */
+export type UrlDeStorage = (storageId: Id<'_storage'>) => Promise<string | null>
+
+/**
+ * Lo que se extrajo de un texto persistido:
+ * - `identificadores`: identificadores COMPLETOS extraídos de las URL que contiene (ruta
+ *   `/api/storage/<id>` o parámetros `storageId`/`storage_id`/`id`), ya decodificados.
+ * - `variantes`: el texto original y sus decodificaciones sucesivas, para buscar un identificador
+ *   como token completo delimitado cuando el valor no es una URL.
+ * - `ambiguo`: el texto parece un enlace de Convex/Storage y no se pudo extraer de él un
+ *   identificador completo y válido. Nunca se ignora: bloquea cualquier binario candidato.
+ */
+export type AnalisisEnlaceStorage = {
+  pareceConvex: boolean
+  identificadores: string[]
+  variantes: string[]
+  ambiguo: boolean
+}
+
+/** Máximo de decodificaciones sucesivas (`%2541` → `%41` → `A`). */
+const MAX_DECODIFICACIONES = 5
+/** Identificador completo: id de documento de Convex, UUID de la URL o resumen (hex o base64). */
+const ID_VALIDO = /^[A-Za-z0-9_\-+/=]{16,}$/
+const PARECE_CONVEX = /convex\.(?:cloud|site)|\/api\/storage(?:\/|$|\?|#)/i
+const PARAMETROS_ID = new Set(['storageid', 'storage_id', 'id'])
+
+/** Decodifica hasta estabilizar (con tope). `null` si una secuencia `%xx` es inválida o no se estabiliza. */
+export function decodificarRepetido(texto: string): string | null {
+  let actual = texto
+  for (let n = 0; n <= MAX_DECODIFICACIONES; n += 1) {
+    let siguiente: string
+    try {
+      siguiente = decodeURIComponent(actual)
+    } catch {
+      return null
+    }
+    if (siguiente === actual) return actual
+    actual = siguiente
+  }
+  return null
+}
+
+function variantesDecodificadas(texto: string): { variantes: string[]; completas: boolean } {
+  const variantes = [texto]
+  let actual = texto
+  for (let n = 0; n <= MAX_DECODIFICACIONES; n += 1) {
+    let siguiente: string
+    try {
+      siguiente = decodeURIComponent(actual)
+    } catch {
+      // Un `%` suelto puede ser texto normal; la decodificación por segmentos lo vuelve a intentar.
+      return { variantes, completas: !/%[0-9a-f]{2}/i.test(actual) }
+    }
+    if (siguiente === actual) return { variantes, completas: true }
+    variantes.push(siguiente)
+    actual = siguiente
+  }
+  return { variantes, completas: false }
+}
+
+/** Candidatos a URL dentro del texto: URL absolutas (esquema en cualquier caja) y rutas `/api/storage/`. */
+function urlsEnTexto(texto: string): string[] {
+  const urls = new Set<string>()
+  for (const m of texto.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi)) urls.add(m[0])
+  for (const m of texto.matchAll(/(?:^|[\s"'(<])(\/api\/storage\/[^\s"'<>]*)/gi)) urls.add(m[1]!)
+  return [...urls]
+}
+
+/**
+ * Extrae los identificadores de una URL. `ambiguo` si es de Convex/Storage y no se pudo obtener
+ * un identificador completo y válido de ella.
+ */
+function analizarUrl(cruda: string): { identificadores: string[]; ambiguo: boolean; pareceConvex: boolean } {
+  const decodificadaEntera = decodificarRepetido(cruda)
+  const pareceConvex = PARECE_CONVEX.test(cruda) || (decodificadaEntera !== null && PARECE_CONVEX.test(decodificadaEntera))
+  let url: URL
+  try {
+    url = new URL(cruda, 'https://relativa.invalid')
+  } catch {
+    return { identificadores: [], ambiguo: pareceConvex, pareceConvex }
+  }
+  const identificadores: string[] = []
+  let ambiguo = false
+  const ruta = decodificarRepetido(url.pathname)
+  if (ruta === null) {
+    ambiguo = pareceConvex
+  } else {
+    // El identificador es todo lo que sigue a `/api/storage/` (puede contener `/`, `+` o `=` si es
+    // base64); se compara completo, sin partirlo por segmentos.
+    const inicio = ruta.toLowerCase().indexOf('/api/storage/')
+    if (inicio >= 0) {
+      const id = ruta.slice(inicio + '/api/storage/'.length).replace(/\/+$/, '')
+      // `upload` es la ruta de subida de Convex, no un binario.
+      if (ID_VALIDO.test(id)) identificadores.push(id)
+      else if (id.toLowerCase() !== 'upload') ambiguo = true
+    } else if (/\/api\/storage\/?$/i.test(ruta)) {
+      ambiguo = true
+    }
+  }
+  for (const [clave, valorBruto] of url.searchParams) {
+    if (!PARAMETROS_ID.has(clave.toLowerCase())) continue
+    const valor = decodificarRepetido(valorBruto)
+    if (valor !== null && ID_VALIDO.test(valor)) identificadores.push(valor)
+    else if (pareceConvex) ambiguo = true
+  }
+  // Un enlace de Convex del que no sale ningún identificador puede apuntar a cualquier binario.
+  if (pareceConvex && identificadores.length === 0) ambiguo = true
+  return { identificadores, ambiguo, pareceConvex }
+}
+
+/**
+ * Analiza un texto persistido. Ante la duda (enlace de Convex/Storage sin identificador completo,
+ * secuencia `%xx` inválida, decodificación que no se estabiliza) lo marca `ambiguo`.
+ */
+export function analizarEnlaceStorage(texto: string): AnalisisEnlaceStorage {
+  const { variantes, completas } = variantesDecodificadas(texto)
+  const pareceConvexTexto = variantes.some((v) => PARECE_CONVEX.test(v))
+  const identificadores = new Set<string>()
+  let ambiguo = pareceConvexTexto && !completas
+  let pareceConvex = pareceConvexTexto
+  const vistas = new Set<string>()
+  for (const variante of variantes) {
+    for (const cruda of urlsEnTexto(variante)) {
+      if (vistas.has(cruda)) continue
+      vistas.add(cruda)
+      const r = analizarUrl(cruda)
+      for (const id of r.identificadores) identificadores.add(id)
+      ambiguo ||= r.ambiguo
+      pareceConvex ||= r.pareceConvex
+    }
+  }
+  // Parece de Convex pero no contiene ninguna URL reconocible (p. ej. `otro.convex.cloud` suelto).
+  if (pareceConvex && identificadores.size === 0) ambiguo = true
+  return { pareceConvex, identificadores: [...identificadores], variantes, ambiguo }
+}
+
+function escaparRegExp(texto: string) {
+  return texto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** El candidato aparece como token completo (delimitado por caracteres fuera de `[A-Za-z0-9_-]`). */
+function contieneToken(texto: string, candidato: string) {
+  return new RegExp(`(?:^|[^A-Za-z0-9_-])${escaparRegExp(candidato)}(?:$|[^A-Za-z0-9_-])`).test(texto)
+}
+
+/**
+ * Relación de un texto analizado con los identificadores candidatos de un binario:
+ * - `referencia`: contiene uno de ellos completo (identificador extraído idéntico o token delimitado).
+ * - `ambiguo`: parece un enlace de Convex/Storage sin identificador completo, o uno de los
+ *   identificadores extraídos es un prefijo/sufijo propio de un candidato (enlace truncado).
+ * - `null`: no lo referencia.
+ */
+export function relacionEnlaceStorage(analisis: AnalisisEnlaceStorage, candidatos: readonly string[]): 'referencia' | 'ambiguo' | null {
+  for (const candidato of candidatos) {
+    if (analisis.identificadores.includes(candidato)) return 'referencia'
+    if (analisis.variantes.some((v) => contieneToken(v, candidato))) return 'referencia'
+  }
+  if (analisis.ambiguo) return 'ambiguo'
+  for (const candidato of candidatos) {
+    // Enlace truncado o con restos tras el identificador: uno es prefijo o sufijo propio del otro.
+    const parcial = (a: string, b: string) => a !== b && (a.startsWith(b) || a.endsWith(b))
+    if (analisis.identificadores.some((id) => parcial(candidato, id) || parcial(id, candidato))) return 'ambiguo'
+  }
+  return null
+}
+
+type EnlaceStorage = { tabla: string; filaId: string; campo: string; texto: string; analisis: AnalisisEnlaceStorage }
+export type EscaneoEnlacesStorage = { incompletas: string[]; enlaces: EnlaceStorage[] }
+
+function valorEnRuta(fila: unknown, ruta: string): unknown {
+  return ruta.split('.').reduce<unknown>((valor, clave) => (valor && typeof valor === 'object' ? (valor as Record<string, unknown>)[clave] : undefined), fila)
+}
+
+// Una lectura por invocación: `ctx` es propio de cada ejecución de Convex.
+const escaneosEnlaces = new WeakMap<object, Promise<EscaneoEnlacesStorage>>()
+
+/**
+ * Lee una vez por transacción los campos de `CAMPOS_ENLACE_STORAGE`. Guarda todo texto no vacío: un
+ * id de `_storage` puede aparecer también en un enlace que no es de Convex (`?storageId=<id>`).
+ */
+export function escanearEnlacesStorage(ctx: QueryCtx | MutationCtx): Promise<EscaneoEnlacesStorage> {
+  let escaneo = escaneosEnlaces.get(ctx)
+  if (!escaneo) {
+    escaneo = (async () => {
+      const incompletas: string[] = []
+      const enlaces: EnlaceStorage[] = []
+      for (const [tabla, campos] of Object.entries(CAMPOS_ENLACE_STORAGE) as Array<[keyof typeof CAMPOS_ENLACE_STORAGE, readonly string[]]>) {
+        const filas = await ctx.db.query(tabla).take(LIMITE_FILAS_ENLACES_POR_TABLA + 1)
+        if (filas.length > LIMITE_FILAS_ENLACES_POR_TABLA) {
+          incompletas.push(tabla)
+          continue
+        }
+        for (const fila of filas) {
+          for (const campo of campos) {
+            const texto = valorEnRuta(fila, campo)
+            if (typeof texto !== 'string' || !texto.trim()) continue
+            enlaces.push({ tabla, filaId: fila._id, campo, texto, analisis: analizarEnlaceStorage(texto) })
+          }
+        }
+      }
+      return { incompletas, enlaces }
+    })()
+    escaneosEnlaces.set(ctx, escaneo)
+  }
+  return escaneo
+}
+
+/** Identificadores con los que se compara un binario: su `_id` y el de su URL de `getUrl`. */
+async function candidatosStorage(storageId: Id<'_storage'>, urlDe: UrlDeStorage): Promise<string[] | null> {
+  const url = await urlDe(storageId)
+  if (!url) return [storageId]
+  const { identificadores } = analizarUrl(url)
+  // Si la URL actual no se deja analizar no se puede comparar con lo guardado: falla cerrado.
+  if (identificadores.length === 0) return null
+  return [storageId, ...identificadores]
+}
+
+/**
+ * Motivo por el que un enlace persistido impide tratar el binario como libre, o `null`:
+ * - `busqueda_incompleta:enlaces:<tablas>`: alguna tabla supera el límite de lectura.
+ * - `referenciado_por_enlace:<tabla.campo>`: un enlace contiene su id o el identificador de su URL
+ *   (comparación exacta tras decodificar; los parámetros y el fragmento no la alteran).
+ * - `enlace_storage_ilegible:<tabla.campo>`: hay un enlace de Convex/Storage del que no se extrae
+ *   un identificador completo y válido (o uno truncado del candidato). Bloquea, nunca se ignora.
+ * La URL se obtiene con `urlDe` (`ctx.storage.getUrl`); si una versión antigua usó otro formato de URL que no
+ * contenga ninguno de los dos identificadores, esta comprobación no lo detecta (riesgo residual).
+ */
+export async function referenciaEnlaceStorage(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>, urlDe: UrlDeStorage) {
+  const { incompletas, enlaces } = await escanearEnlacesStorage(ctx)
+  if (incompletas.length) return `busqueda_incompleta:enlaces:${incompletas.join(',')}`
+  if (!enlaces.length) return null
+  const candidatos = await candidatosStorage(storageId, urlDe)
+  if (!candidatos) return 'url_storage_ilegible'
+  const relaciones = enlaces.map((e) => ({ e, relacion: relacionEnlaceStorage(e.analisis, candidatos) }))
+  const coincide = relaciones.find((r) => r.relacion === 'referencia')
+  if (coincide) return `referenciado_por_enlace:${coincide.e.tabla}.${coincide.e.campo}`
+  const ambiguo = relaciones.find((r) => r.relacion === 'ambiguo')
+  return ambiguo ? `enlace_storage_ilegible:${ambiguo.e.tabla}.${ambiguo.e.campo}` : null
+}
+
+/**
+ * Motivo por el que un binario de `_storage` NO está libre, o `null` si ningún registro `archivos`,
+ * ningún campo de dominio indexado y ningún enlace persistido lo referencia. Lo usan el inventario
+ * y el borrado aprobado por identificador, que vuelve a llamarla dentro de la propia mutación.
+ */
+export async function motivoStorageReferenciado(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>, urlDe: UrlDeStorage) {
+  const registro = await ctx.db.query('archivos').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first()
+  if (registro) return `referenciado_por_archivo:${registro._id}`
+  const dominio = await referenciaDominioStorage(ctx, storageId)
+  if (dominio) return `referenciado_por_dominio:${dominio}`
+  return referenciaEnlaceStorage(ctx, storageId, urlDe)
 }

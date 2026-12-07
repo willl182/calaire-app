@@ -1,5 +1,6 @@
 import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
+import { conservarPdfActaHeredado } from '../archivos/migracion'
 import { v, type Infer } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -151,6 +152,7 @@ export const actualizarActaInicioConfig = {
     // El DOCX generado es regenerable y se retira al quedar desreferenciado;
     // el PDF firmado se conserva `activo` como registro histórico del SGC.
     await retirarArchivoVinculado(ctx, acta.docxArchivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id })
+    await conservarPdfActaHeredado(ctx, acta)
     await ctx.db.patch(acta._id, {
       fecha: args.fecha.trim(),
       lugar: args.lugar.trim(),
@@ -235,6 +237,7 @@ export const registrarPdfFirmadoActaInicioConfig = {
     if (stored.contentType && stored.contentType !== 'application/pdf') throw errorArchivo(400, 'El objeto almacenado no es un PDF.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
     // Política SGC: el PDF firmado anterior de F-PSEA-19 se conserva `activo` como historial.
+    await conservarPdfActaHeredado(ctx, acta)
     await ctx.db.patch(acta._id, { pdfStorageId: null, pdfArchivoId: args.archivoId ?? null, pdfFileName: fileName, publicaParticipante: false, estado: 'pdf_firmado_cargado', updatedAt: Date.now(), updatedBy: actor })
     const recurso = await getRecurso(ctx, acta.rondaId)
     if (recurso) {

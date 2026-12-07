@@ -19,6 +19,9 @@ type GoogleDriveFile = {
   md5Checksum?: string
   sha256Checksum?: string
   appProperties?: Record<string, string>
+  parents?: string[]
+  /** Entero de 64 bits en texto; Drive lo incrementa con cada cambio, también de metadatos. */
+  version?: string
 }
 
 type GoogleDriveConfig = {
@@ -161,6 +164,12 @@ async function getAccessToken() {
 const TIMEOUT_DRIVE_MS = 15_000
 const TIMEOUT_TROZO_MS = 90_000
 
+/** Plazo propio de la llamada, acotado además por `externo` (p. ej. el plazo común de la fase 2). */
+function conPlazo(ms: number, externo?: AbortSignal) {
+  const reloj = AbortSignal.timeout(ms)
+  return externo ? AbortSignal.any([reloj, externo]) : reloj
+}
+
 export function esTimeoutAlmacen(error: unknown) {
   return error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)
 }
@@ -233,11 +242,11 @@ function cuerpoOpcional(error: unknown) {
 
 type DriveParams = Record<string, string | boolean | null | undefined>
 
-async function fetchDrive(path: string, init: RequestInit, params?: DriveParams) {
+async function fetchDrive(path: string, init: RequestInit, params?: DriveParams, signal?: AbortSignal) {
   const accessToken = await getAccessToken()
   return fetch(driveUrl(path, params), {
     ...init,
-    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+    signal: conPlazo(TIMEOUT_DRIVE_MS, signal),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
@@ -246,8 +255,8 @@ async function fetchDrive(path: string, init: RequestInit, params?: DriveParams)
   })
 }
 
-async function driveRequest(path: string, init: RequestInit, params?: DriveParams) {
-  const response = await fetchDrive(path, init, params)
+async function driveRequest(path: string, init: RequestInit, params?: DriveParams, signal?: AbortSignal) {
+  const response = await fetchDrive(path, init, params, signal)
   const body = (await response.json().catch(cuerpoOpcional)) as GoogleDriveFile & { error?: { message?: string } }
   if (!response.ok) throw new GoogleDriveHttpError(response.status, body?.error?.message ?? 'Google Drive rechazó la operación.')
   if (!body) throw new GoogleDriveHttpError(502, 'Google Drive devolvió una respuesta inválida.')
@@ -364,7 +373,7 @@ function driveErrorMessage(body: unknown, fallback: string) {
   return (body as { error?: { message?: string } } | null)?.error?.message ?? fallback
 }
 
-export async function createGoogleDriveResumableSession(args: { name: string; mimeType: string; size: number; parentId: string; appProperties?: Record<string, string> }) {
+export async function createGoogleDriveResumableSession(args: { name: string; mimeType: string; size: number; parentId: string; appProperties?: Record<string, string>; signal?: AbortSignal }) {
   const accessToken = await getAccessToken()
   const url = new URL(`${DRIVE_UPLOAD_BASE}/files`)
   url.searchParams.set('uploadType', 'resumable')
@@ -372,7 +381,7 @@ export async function createGoogleDriveResumableSession(args: { name: string; mi
   url.searchParams.set('fields', 'id,size,mimeType,md5Checksum,sha256Checksum')
   const response = await fetch(url, {
     method: 'POST',
-    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+    signal: conPlazo(TIMEOUT_DRIVE_MS, args.signal),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json; charset=UTF-8',
@@ -403,7 +412,7 @@ export type GoogleDriveChunkResult =
   | { complete: true; fileId: string; size: number; md5Checksum?: string | null; sha256Checksum?: string | null }
 
 /** Envía `chunk` (bytes desde `start`, de un total de `total`) a una sesión resumable. */
-export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: Uint8Array; start: number; total: number }): Promise<GoogleDriveChunkResult> {
+export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: Uint8Array; start: number; total: number; signal?: AbortSignal }): Promise<GoogleDriveChunkResult> {
   // F4 (#2): nunca se envía un trozo a un destino que no sea la API de subida de Drive.
   if (!esUrlSesionDrive(args.sessionUrl)) throw new Error('La URL de sesión de subida no es de Google Drive.')
   const end = args.start + args.chunk.byteLength - 1
@@ -411,7 +420,7 @@ export async function uploadGoogleDriveChunk(args: { sessionUrl: string; chunk: 
   const response = await fetch(args.sessionUrl, {
     method: 'PUT',
     redirect: 'manual',
-    signal: AbortSignal.timeout(TIMEOUT_TROZO_MS),
+    signal: conPlazo(TIMEOUT_TROZO_MS, args.signal),
     headers: {
       'Content-Length': String(args.chunk.byteLength),
       'Content-Range': `bytes ${args.start}-${end}/${args.total}`,
@@ -492,11 +501,62 @@ export async function findGoogleDriveFileByCalaireId(calaireArchivoId: string): 
 
 export type GoogleDriveFileMetadata = {
   id: string
-  trashed: boolean
+  /** `null` si Drive no lo devolvió: no se puede afirmar que no está en la papelera. */
+  trashed: boolean | null
   size: number | null
   md5Checksum: string | null
   sha256Checksum: string | null
   appProperties: Record<string, string>
+  parents: string[]
+  name: string | null
+  /** RFC 3339, tal como lo devuelve Drive. */
+  createdTime: string | null
+  /** Versión del archivo en Drive (cambia con cada escritura), o `null` si no vino. */
+  version: number | null
+}
+
+/**
+ * Ids de todos los binarios fuera de la papelera ligados a un registro, del más antiguo al más
+ * reciente. El listado de Drive puede ir retrasado: confirme cada uno con `files.get`.
+ */
+export async function listGoogleDriveFileIdsByCalaireId(calaireArchivoId: string, opciones: { signal?: AbortSignal } = {}): Promise<string[]> {
+  const config = getConfig()
+  const params: DriveParams = {
+    q: `appProperties has { key='calaireArchivoId' and value='${escapeQueryValue(calaireArchivoId)}' } and trashed = false`,
+    orderBy: 'createdTime',
+    pageSize: '100',
+    fields: 'nextPageToken,files(id)',
+    includeItemsFromAllDrives: true,
+  }
+  if (config.sharedDriveId) {
+    params.corpora = 'drive'
+    params.driveId = config.sharedDriveId
+  }
+  const ids: string[] = []
+  do {
+    const result = (await driveRequest('/files', { method: 'GET' }, params, opciones.signal)) as { files?: GoogleDriveFile[]; nextPageToken?: string }
+    if (!Array.isArray(result.files)) throw new GoogleDriveHttpError(502, 'Google Drive devolvió una lista de archivos inválida.')
+    ids.push(...result.files.map((file) => file.id).filter(Boolean))
+    params.pageToken = result.nextPageToken
+  } while (params.pageToken)
+  return ids
+}
+
+/**
+ * Liga un binario existente con su registro `archivos` (`files.update` conserva las demás propiedades).
+ * No hay escritura condicional: no se usa ninguna precondición de Drive (p. ej. `If-Match`) porque no
+ * está confirmada en la documentación disponible para `files.update` de la v3. Quien llama debe releer
+ * los metadatos justo antes y verificar el resultado después (ver `reconciliarVinculosDrive`).
+ */
+export async function setGoogleDriveCalaireId(fileId: string, calaireArchivoId: string) {
+  const result = await driveRequest(
+    `/files/${encodeURIComponent(fileId)}`,
+    { method: 'PATCH', body: JSON.stringify({ appProperties: { calaireArchivoId } }) },
+    { fields: 'id,appProperties' },
+  )
+  if (result.appProperties?.calaireArchivoId !== calaireArchivoId) {
+    throw new GoogleDriveHttpError(502, 'Google Drive no confirmó el vínculo del archivo.')
+  }
 }
 
 /**
@@ -504,11 +564,12 @@ export type GoogleDriveFileMetadata = {
  * Devuelve `null` cuando Drive responde 404 (inexistente o sin acceso) y lanza
  * `GoogleDriveHttpError` ante otros códigos de error (falla cerrado).
  */
-export async function getGoogleDriveFileMetadata(fileId: string): Promise<GoogleDriveFileMetadata | null> {
+export async function getGoogleDriveFileMetadata(fileId: string, opciones: { signal?: AbortSignal } = {}): Promise<GoogleDriveFileMetadata | null> {
   const response = await fetchDrive(
     `/files/${encodeURIComponent(fileId)}`,
     { method: 'GET' },
-    { fields: 'id,trashed,size,md5Checksum,sha256Checksum,appProperties' },
+    { fields: 'id,name,createdTime,trashed,size,md5Checksum,sha256Checksum,appProperties,parents,version' },
+    opciones.signal,
   )
   if (response.status === 404) return null
   const body = (await response.json().catch(cuerpoOpcional)) as GoogleDriveFile | null
@@ -518,19 +579,24 @@ export async function getGoogleDriveFileMetadata(fileId: string): Promise<Google
   const parsedSize = body.size !== undefined && body.size !== null ? Number(body.size) : null
   return {
     id: body.id,
-    trashed: Boolean(body.trashed),
+    trashed: typeof body.trashed === 'boolean' ? body.trashed : null,
     size: parsedSize !== null && Number.isFinite(parsedSize) ? parsedSize : null,
     md5Checksum: body.md5Checksum ?? null,
     sha256Checksum: body.sha256Checksum ?? null,
     appProperties: body.appProperties ?? {},
+    parents: body.parents ?? [],
+    name: body.name ?? null,
+    createdTime: body.createdTime ?? null,
+    version: body.version !== undefined && /^\d+$/.test(String(body.version)) ? Number(body.version) : null,
   }
 }
 
 /** Manda el archivo a la papelera de Drive (recuperable; no es borrado definitivo). */
-export async function trashGoogleDriveFile(fileId: string) {
+export async function trashGoogleDriveFile(fileId: string, opciones: { signal?: AbortSignal } = {}) {
   const accessToken = await getAccessToken()
+  const plazo = AbortSignal.timeout(TIMEOUT_DRIVE_MS)
   const response = await fetch(driveUrl(`/files/${encodeURIComponent(fileId)}`), {
-    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+    signal: opciones.signal ? AbortSignal.any([plazo, opciones.signal]) : plazo,
     method: 'PATCH',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ trashed: true }),
