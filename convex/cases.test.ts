@@ -323,3 +323,15 @@ describe('expedientes correctivos PT', () => {
     await expect(admin.mutation(api.pt.cases.addMessage, { casoId: voluntaryId, texto: 'Tarde.' })).rejects.toThrow('cerrado')
   })
 })
+
+test('un archivo Drive solo puede pertenecer a una versión de documento de caso', async () => {
+  const t = convexTest(schema, modules)
+  const { casoId } = await prepareCase(t)
+  const owner = t.withIdentity({ subject: 'owner' })
+  const archivoId = await archivoDelResponsable(t, casoId, 'documento.pdf')
+  const args = { casoId, archivoId, nombreArchivo: 'documento.pdf', contentType: 'application/pdf' }
+  await owner.mutation(api.pt.cases.addDocumentVersion, { ...args, categoria: 'analisis_causa' })
+  await expect(owner.mutation(api.pt.cases.addDocumentVersion, { ...args, categoria: 'plan_accion' })).rejects.toThrow(/ya está registrado/)
+  const versiones = await t.run((ctx) => ctx.db.query('casoDocumentoVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).collect())
+  expect(versiones).toHaveLength(1)
+})

@@ -1,6 +1,9 @@
 'use server'
 
+import { LIMITE_BYTES_EXPEDIENTE_ZIP, mensajeErrorArchivo } from '@/lib/archivos'
+
 import { resolverDescargaSgc } from '@/server/sgc/descargas'
+import { unstable_rethrow } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { canEditSgcMaestro, isAdmin, requireAuth } from '@/server/auth'
 import {
@@ -73,14 +76,16 @@ export async function iniciarSubidaF21Action(rondaId: string, meta: { nombre: st
 }
 
 export async function registrarFotoF21Action(rondaId: string, args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; archivoId: string; fileName: string; contentType: string; size: number }) {
-  await requireEditor()
   try {
+    await requireEditor()
     await registrarFotoInstrumentoRonda(args)
   } catch (error) {
+    unstable_rethrow(error)
     await retirarArchivoHuerfano(args.archivoId, 'f-psea-21/foto')
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible registrar la foto.') }
   }
   revalidatePath(path(rondaId))
+  return { ok: true as const }
 }
 
 export async function retirarFotoF21Action(rondaId: string, itemId: string, tipoFoto: 'general' | 'placa_serial') {
@@ -135,11 +140,21 @@ export async function generarExportacionesF21Action(rondaId: string) {
   const [relacion, panel] = await Promise.all([getRelacionInstrumentosRonda(rondaId), getPanelSgc(rondaId)])
   if (!relacion || !panel) throw new Error('Relación o ronda no disponible.')
   if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
-  const items = await Promise.all(relacion.items.map(async (item: typeof relacion.items[number]) => ({
-    ...item,
-    fotoGeneral: await descargarFoto(item.fotoGeneralUrl, item.fotoGeneralContentType),
-    fotoPlaca: await descargarFoto(item.fotoPlacaUrl, item.fotoPlacaContentType),
-  })))
+  let bytesFotos = 0
+  const items = []
+  for (const item of relacion.items) {
+    const fotoGeneral = await descargarFoto(item.fotoGeneralUrl, item.fotoGeneralContentType)
+    bytesFotos += fotoGeneral.bytes.byteLength
+    if (bytesFotos > LIMITE_BYTES_EXPEDIENTE_ZIP) {
+      return { ok: false as const, error: 'Las fotos superan el límite total de 50 MB para exportar F-PSEA-21.' }
+    }
+    const fotoPlaca = await descargarFoto(item.fotoPlacaUrl, item.fotoPlacaContentType)
+    bytesFotos += fotoPlaca.bytes.byteLength
+    if (bytesFotos > LIMITE_BYTES_EXPEDIENTE_ZIP) {
+      return { ok: false as const, error: 'Las fotos superan el límite total de 50 MB para exportar F-PSEA-21.' }
+    }
+    items.push({ ...item, fotoGeneral, fotoPlaca })
+  }
   const data = {
     rondaCodigo: panel.ronda.codigo,
     rondaNombre: panel.ronda.nombre,
@@ -178,4 +193,5 @@ export async function generarExportacionesF21Action(rondaId: string) {
     throw error
   }
   revalidatePath(path(rondaId))
+  return { ok: true as const }
 }

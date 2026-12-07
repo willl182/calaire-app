@@ -4,7 +4,7 @@ import { defineAgentMutation, defineAgentQuery } from './definitions'
 import { requireAgentAdmin } from './shared'
 import { FORMATOS_ARCHIVO_SUBIBLES } from '../sgc/shared'
 import { insertarVersionEvidenciaVigente } from '../sgc/evidencias'
-import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 
 // F4 (#6 y punto 3): evidencias SGC de la API de agentes en Google Drive.
 // Next (`src/server/agent-router/archivos.ts`) autentica la API key, sube o descarga
@@ -30,14 +30,14 @@ export const crearArchivoEvidenciaDefinition = defineAgentMutation({
     await exigirServidor(args.servidor)
     const agent = await requireAgentAdmin(ctx, args.apiKey)
     const serie = await ctx.db.get(args.serieId)
-    if (!serie) throw new Error('Serie de evidencia no encontrada.')
-    if (!(FORMATOS_ARCHIVO_SUBIBLES as readonly string[]).includes(serie.formato)) throw new Error('Este formato no admite evidencia de archivo en Fase 1.')
-    if (!TIPOS_EVIDENCIA.includes(args.mimeType)) throw new Error('Tipo de archivo no permitido.')
-    if (!Number.isInteger(args.tamano) || args.tamano <= 0 || args.tamano > TAMANO_MAXIMO_EVIDENCIA) throw new Error('El archivo está vacío o excede el limite de 10 MB.')
+    if (!serie) throw errorArchivo(404, 'Serie de evidencia no encontrada.')
+    if (!(FORMATOS_ARCHIVO_SUBIBLES as readonly string[]).includes(serie.formato)) throw errorArchivo(400, 'Este formato no admite evidencia de archivo en Fase 1.')
+    if (!TIPOS_EVIDENCIA.includes(args.mimeType)) throw errorArchivo(400, 'Tipo de archivo no permitido.')
+    if (!Number.isInteger(args.tamano) || args.tamano <= 0 || args.tamano > TAMANO_MAXIMO_EVIDENCIA) throw errorArchivo(400, 'El archivo está vacío o excede el limite de 10 MB.')
     const nombre = args.nombre.trim()
-    if (!nombre || nombre.length > 200) throw new Error('El nombre del archivo no es válido.')
+    if (!nombre || nombre.length > 200) throw errorArchivo(400, 'El nombre del archivo no es válido.')
     const ronda = await ctx.db.get(serie.rondaId)
-    if (!ronda) throw new Error('Ronda no encontrada.')
+    if (!ronda) throw errorArchivo(404, 'Ronda no encontrada.')
     const archivoId = await ctx.db.insert('archivos', {
       proveedor: 'drive', driveFileId: null, driveFolderId: 'pendiente', storageId: null, nombre, mimeType: args.mimeType, tamano: args.tamano,
       rondaId: serie.rondaId, entidadTipo: 'sgcEvidenciaVersiones', entidadId: null, visibilidad: 'interna', rondaParticipanteId: null,
@@ -66,10 +66,10 @@ export const registrarEvidenciaArchivoDefinition = defineAgentMutation({
     const serie = await ctx.db.get(args.serieId)
     const archivo = await ctx.db.get(args.archivoId)
     if (!serie || !archivo || archivo.estado !== 'pendiente' || archivo.subidoPor !== subidorAgente(actor) || archivo.rondaId !== serie.rondaId) {
-      throw new Error('La subida no existe o ya terminó.')
+      throw errorArchivo(409, 'La subida no existe o ya terminó.')
     }
-    if (archivo.tamano !== args.tamano) throw new Error('El tamaño subido no coincide con el declarado.')
-    if (!/^[A-Za-z0-9_-]{10,200}$/.test(args.driveFileId)) throw new Error('Identificador de Drive no válido.')
+    if (archivo.tamano !== args.tamano) throw errorArchivo(400, 'El tamaño subido no coincide con el declarado.')
+    if (!/^[A-Za-z0-9_-]{10,200}$/.test(args.driveFileId)) throw errorArchivo(400, 'Identificador de Drive no válido.')
     const now = Date.now()
     const id = await insertarVersionEvidenciaVigente(ctx, {
       serieId: args.serieId,

@@ -1,7 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { anyApi, type FunctionReference } from 'convex/server'
-import { inferirMimeType } from '@/lib/archivos'
+import { datosErrorArchivo, inferirMimeType } from '@/lib/archivos'
 import { ArchivoError, carpetaArchivos, servidor, servirAcceso, subirBytesADrive, validarFirma, type Acceso } from '@/server/files'
 import { leerCuerpoAcotado, respuestaError } from '@/server/files-http'
 import { esTimeoutAlmacen, GoogleDriveHttpError, trashGoogleDriveFile } from '@/server/google-drive'
@@ -36,13 +36,20 @@ function errorAgente(error: unknown, operacion: 'guardar' | 'leer'): Response {
   if (error instanceof ArchivoError) return respuestaError(error)
   if (esTimeoutAlmacen(error)) return respuestaError(new ArchivoError(504, 'El almacén tardó demasiado en responder. Intente de nuevo.'))
   if (error instanceof GoogleDriveHttpError) return respuestaError(new ArchivoError(502, `No fue posible ${operacion} el archivo. Intente de nuevo.`))
-  const mensaje = error instanceof Error ? error.message : ''
-  if (/API key|Scope|Agent API key/i.test(mensaje)) return Response.json({ error: 'unauthorized', message: mensaje }, { status: 401 })
-  if (/Configuración incompleta/.test(mensaje)) {
-    console.error('[agent/archivos]', mensaje)
-    return Response.json({ error: 'No fue posible completar la operación con el archivo.' }, { status: 500 })
+  const datos = datosErrorArchivo(error)
+  if (datos && [400, 401, 403, 404, 409, 410, 415].includes(datos.codigo)) {
+    return respuestaError(new ArchivoError(datos.codigo, datos.mensaje))
   }
-  return Response.json({ error: mensaje || 'No fue posible completar la operación con el archivo.' }, { status: 400 })
+  const mensaje = error instanceof Error ? error.message : ''
+  if (/API key/i.test(mensaje)) return Response.json({ error: 'unauthorized', message: mensaje }, { status: 401 })
+  if (/Scope|Permisos insuficientes/i.test(mensaje)) return respuestaError(new ArchivoError(403, 'Permisos insuficientes.'))
+  if (/(?:Serie de evidencia|Ronda) no encontrada/i.test(mensaje)) return respuestaError(new ArchivoError(404, 'Evidencia o ronda no encontrada.'))
+  if (/La subida no existe o ya terminó/i.test(mensaje)) return respuestaError(new ArchivoError(409, 'La subida no existe o ya terminó.'))
+  if (/ArgumentValidationError|Validator|does not match/i.test(mensaje)) {
+    return respuestaError(new ArchivoError(400, 'Parámetros inválidos.'))
+  }
+  console.error('[agent/archivos]', error)
+  return respuestaError(new ArchivoError(500, 'No fue posible completar la operación con el archivo.'))
 }
 
 export async function subirEvidenciaAgente(apiKey: string, serieId: string, request: Request): Promise<Response> {

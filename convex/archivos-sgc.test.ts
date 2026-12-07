@@ -385,6 +385,52 @@ describe('H2 (punto 3) + B1: recurso definitivo Drive SGC y F-PSEA-21', () => {
     expect(await s.query(api.sgc.index.getDriveRecursoDefinitivoDescarga, args)).toMatchObject({ storageUrl: expect.stringMatching(/^https?:/) })
   })
 
+  test('el participante obtiene acceso al nuevo definitivo publicado del mismo tipo', async () => {
+    const { t, rondaId, staff: s, admin: a, userA } = await preparar()
+    const args = { rondaId, codigo: 'F-PSEA-01', nombre: 'Definitivo', tipo: 'pdf' as const }
+    const subirDefinitivo = async (fileName: string) => ({
+      archivoId: await subir(s, { rondaId, nombre: fileName, mimeType: 'application/pdf', tamano: 20 }),
+      fileName, contentType: 'application/pdf', size: 20, tipo: 'pdf',
+    })
+    const anterior = await subirDefinitivo('A.pdf')
+    const nuevo = await subirDefinitivo('B.pdf')
+    const recursoId = await s.mutation(api.sgc.index.upsertDriveRecurso, { ...args, definitivo: anterior })
+    await a.mutation(api.sgc.index.actualizarVisibilidadDriveRecurso, { recursoId, publicaParticipante: true })
+    await s.mutation(api.sgc.index.upsertDriveRecurso, { ...args, recursoId, definitivo: nuevo })
+
+    expect(await userA.query(api.sgc.index.listDriveRecursosParticipante, { rondaId })).toEqual([
+      expect.objectContaining({ definitivo: { webUrl: `/api/archivos/${nuevo.archivoId}`, tipo: 'pdf' } }),
+    ])
+    const acceso = (archivoId: Id<'archivos'>) => userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })
+    expect(await acceso(anterior.archivoId)).toBeNull()
+    expect(await acceso(nuevo.archivoId)).toMatchObject({ proveedor: 'drive', nombre: 'B.pdf' })
+    expect(await t.run((ctx) => ctx.db.get(nuevo.archivoId))).toMatchObject({ entidadId: recursoId })
+  })
+
+  test('impide reutilizar una foto y conserva la referencia restante en registros antiguos', async () => {
+    const { t, rondaId, staff: s } = await preparar()
+    await s.mutation(api.sgc.index.inicializarRelacionInstrumentos, { rondaId })
+    const relacion = await s.query(api.sgc.index.getRelacionInstrumentosRonda, { rondaId })
+    const itemId = relacion!.items[0]._id
+    const foto = { itemId, fileName: 'foto.jpg', contentType: 'image/jpeg', size: 20 }
+    const archivoId = await subir(s, { rondaId, nombre: 'foto.jpg', mimeType: 'image/jpeg', tamano: 20 })
+    const registrar = (tipoFoto: 'general' | 'placa_serial', id = archivoId) =>
+      s.mutation(api.sgc.index.registrarFotoInstrumentoRonda, { ...foto, tipoFoto, archivoId: id })
+    await registrar('general')
+    await expect(registrar('placa_serial')).rejects.toThrow(/archivo distinto/)
+    await t.run((ctx) => ctx.db.patch(itemId, { fotoPlacaArchivoId: archivoId }))
+    expect(await s.mutation(api.sgc.index.retirarFotoInstrumentoRonda, { itemId, tipoFoto: 'general' })).toBeNull()
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ estado: 'activo' })
+
+    await t.run((ctx) => ctx.db.patch(itemId, { fotoGeneralArchivoId: archivoId }))
+    const otro = await subir(s, { rondaId, nombre: 'otra.jpg', mimeType: 'image/jpeg', tamano: 20 })
+    await registrar('general', otro)
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ estado: 'activo' })
+    expect(await t.run((ctx) => ctx.db.get(itemId))).toMatchObject({ fotoGeneralArchivoId: otro, fotoPlacaArchivoId: archivoId })
+    expect(await s.mutation(api.sgc.index.retirarFotoInstrumentoRonda, { itemId, tipoFoto: 'placa_serial' })).toBe(archivoId)
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ estado: 'retirado' })
+  })
+
   test('B1 (c, d): definitivo propio del recurso sí se retira al reemplazarlo; reemplazar por el mismo archivo no lo retira', async () => {
     const { t, rondaId, staff: s } = await preparar()
     const def1 = await subir(s, { nombre: 'f20-v1.pdf', mimeType: 'application/pdf', tamano: 50, rondaId })
@@ -403,13 +449,18 @@ describe('H2 (punto 3) + B1: recurso definitivo Drive SGC y F-PSEA-21', () => {
     })
     expect(await t.run((ctx) => ctx.db.get(def1))).toMatchObject({ estado: 'activo', entidadTipo: 'sgcDriveRecursos', entidadId: recursoId })
 
-    // B1 (c): reemplazar por otro archivo sí retira def1 (pertenece a sgcDriveRecursos).
+    await s.mutation(api.sgc.index.marcarDriveRecursoUsado, { recursoId, usado: true })
+    expect(await t.run((ctx) => ctx.db.get(recursoId))).toMatchObject({ usadoEnRonda: true })
+
+    // Reemplazar por otro archivo sí retira def1 (pertenece a sgcDriveRecursos).
     await s.mutation(api.sgc.index.upsertDriveRecurso, {
       recursoId, rondaId, codigo: 'F-PSEA-20', nombre: 'F20', fase: null, tipo: 'documento', formatoRelacionado: 'F-PSEA-20', webUrl: null, templateUrl: null, notas: null,
-      definitivo: { archivoId: def2, fileName: 'f20-v2.pdf', contentType: 'application/pdf', size: 60, tipo: 'pdf' },
+      definitivo: { archivoId: def2, fileName: 'f20-v2.pdf', contentType: 'application/pdf', size: 60, tipo: 'archivo' },
     })
     expect(await t.run((ctx) => ctx.db.get(def1))).toMatchObject({ estado: 'retirado', papeleraPendiente: true })
     expect(await t.run((ctx) => ctx.db.get(def2))).toMatchObject({ estado: 'activo', entidadId: recursoId })
+
+    expect(await t.run((ctx) => ctx.db.get(recursoId))).toMatchObject({ usadoEnRonda: false, estado: 'creado' })
 
     // Reemplazar definitivo por enlace externo también retira def2.
     await s.mutation(api.sgc.index.upsertDriveRecurso, {

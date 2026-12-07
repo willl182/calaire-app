@@ -1,5 +1,8 @@
 'use server'
 
+import { mensajeErrorArchivo } from '@/lib/archivos'
+
+import { unstable_rethrow } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { canEditSgcMaestro, requireAuth } from '@/server/auth'
 import { rutaDeRonda } from '@/server/archivos-rutas'
@@ -29,8 +32,8 @@ export async function iniciarSubidaF19Action(rondaId: string, meta: { nombre: st
 }
 
 export async function registrarPdfFirmadoF19Action(rondaId: string, args: { actaId: string; archivoId: string; fileName: string; contentType: string; size: number }) {
-  await requireEditor()
   try {
+    await requireEditor()
     if (args.contentType !== 'application/pdf') throw new Error('El acta firmada debe ser PDF.')
     const fileName = args.fileName.trim()
     if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
@@ -39,10 +42,12 @@ export async function registrarPdfFirmadoF19Action(rondaId: string, args: { acta
     // La validacion definitiva (contentType y tamano del objeto almacenado) ocurre en Convex.
     await registrarArchivoActaInicio({ ...args, fileName, contentType: 'application/pdf', tipo: 'pdf' })
   } catch (error) {
+    unstable_rethrow(error)
     await retirarArchivoHuerfano(args.archivoId, 'f-psea-19/pdf')
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible registrar el PDF firmado.') }
   }
   revalidatePath(path(rondaId))
+  return { ok: true as const }
 }
 
 export async function generarDocxF19Action(rondaId: string) {

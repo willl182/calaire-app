@@ -34,7 +34,7 @@ describe('GET certificado PT', () => {
     const r = await GET(peticion('bytes=0-99'), { params })
     expect(r.status).toBe(206)
     expect(m.ronda).toHaveBeenCalledWith('R-2026-01')
-    expect(m.certificate).toHaveBeenCalledWith('ronda-1')
+    expect(m.certificate).toHaveBeenCalledWith('ronda-1', true)
     expect(m.respuesta).toHaveBeenCalledWith('/api/archivos/arch123456789', { nombre: 'certificado.pdf', mimeType: 'application/pdf' }, { range: 'bytes=0-99' })
   })
 
@@ -55,7 +55,15 @@ describe('GET certificado PT', () => {
     m.certificate.mockResolvedValue({ url: '/api/archivos/arch123456789', nombreArchivo: 'certificado.pdf' })
     m.respuesta.mockRejectedValue(Object.assign(new Error('Rango de bytes no válido.'), { status: 416, headers: { 'Content-Range': 'bytes */50' } }))
     const r = await GET(peticion('bytes=99-100'), { params })
+    expect(m.certificate).toHaveBeenCalledWith('ronda-1', false)
     expect(r.status).toBe(416)
     expect(r.headers.get('content-range')).toBe('bytes */50')
   })
+})
+
+test('maneja fallos en la búsqueda de la ronda y del certificado', async () => {
+  m.ronda.mockRejectedValueOnce(new Error('falló la ronda'))
+  expect(await (await GET(peticion(), { params })).json()).toEqual({ error: 'falló la ronda' })
+  m.certificate.mockRejectedValueOnce(new Error('falló el certificado'))
+  expect(await (await GET(peticion(), { params })).json()).toEqual({ error: 'falló el certificado' })
 })

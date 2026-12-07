@@ -1,6 +1,6 @@
 import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { esSubidaCaducadaPorCron, MENSAJE_STORAGE_RECHAZADO, MENSAJE_SUBIDA_CADUCADA, retirarArchivoVinculado, urlArchivoApp } from '../archivos/vinculo'
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import { query, mutation, QueryCtx, MutationCtx } from '../_generated/server'
 import { Doc, Id } from '../_generated/dataModel'
 import { requireManagerIdentity, requireParticipantOrAdminForFicha, requireParticipantOrAdminForRondaParticipante } from '../access'
@@ -476,7 +476,7 @@ async function validarYNormalizarArchivosArl(
     }
     const archivo = await ctx.db.get(item.seguridadSocialArlArchivoId)
     if (archivo && archivo.rondaParticipanteId === ficha.rondaParticipanteId && esSubidaCaducadaPorCron(archivo)) {
-      throw new Error(MENSAJE_SUBIDA_CADUCADA)
+      throw new ConvexError({ codigo: 410, mensaje: MENSAJE_SUBIDA_CADUCADA, archivoId: item.seguridadSocialArlArchivoId })
     }
     if (!archivo || archivo.estado !== 'activo' || archivo.rondaParticipanteId !== ficha.rondaParticipanteId) {
       throw new Error('El PDF de seguridad social y ARL no está disponible.')

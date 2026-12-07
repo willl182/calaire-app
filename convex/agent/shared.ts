@@ -1,9 +1,10 @@
+import { errorArchivo } from '../archivos/servidor'
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx, MutationCtx } from '../_generated/server'
 
 export async function requireAgentAuth(ctx: QueryCtx | MutationCtx, apiKey: string): Promise<{ email: string; scopes: string[] }> {
   if (!apiKey || apiKey.length < 32) {
-    throw new Error('Agent API key requerida.')
+    throw errorArchivo(401, 'Agent API key requerida.')
   }
 
   const hash = await cryptoHash(apiKey)
@@ -13,13 +14,13 @@ export async function requireAgentAuth(ctx: QueryCtx | MutationCtx, apiKey: stri
     .unique()
 
   if (!record) {
-    throw new Error('API key invalida.')
+    throw errorArchivo(401, 'API key invalida.')
   }
   if (record.revokedAt != null) {
-    throw new Error('API key revocada.')
+    throw errorArchivo(401, 'API key revocada.')
   }
   if (record.expiresAt < Date.now()) {
-    throw new Error('API key expirada.')
+    throw errorArchivo(401, 'API key expirada.')
   }
 
   return { email: record.email, scopes: record.scopes }
@@ -28,7 +29,7 @@ export async function requireAgentAuth(ctx: QueryCtx | MutationCtx, apiKey: stri
 export async function requireAgentAdmin(ctx: QueryCtx | MutationCtx, apiKey: string): Promise<{ email: string; scopes: string[] }> {
   const agent = await requireAgentAuth(ctx, apiKey)
   if (!agent.scopes.includes('calaire.agent.admin')) {
-    throw new Error('Scope calaire.agent.admin requerido para esta operacion.')
+    throw errorArchivo(403, 'Scope calaire.agent.admin requerido para esta operacion.')
   }
   return agent
 }

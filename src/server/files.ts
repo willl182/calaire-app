@@ -8,7 +8,7 @@ import {
   MULTIPLO_TROZO_DRIVE,
   TAMANO_MAXIMO_POR_DEFECTO,
   TAMANO_TROZO,
-  TIPOS_EN_LINEA,
+  datosErrorArchivo,
   TIPOS_PERMITIDOS_POR_DEFECTO,
   urlDescargaArchivo,
   type VisibilidadArchivo,
@@ -87,6 +87,10 @@ export type ResultadoTrozo =
 
 function traducirErrorConvex(error: unknown): ArchivoError {
   if (error instanceof ArchivoError) return error
+  const datos = datosErrorArchivo(error)
+  if (datos && [400, 401, 403, 404, 409, 410, 415].includes(datos.codigo)) {
+    return new ArchivoError(datos.codigo, datos.mensaje)
+  }
   const message = error instanceof Error ? error.message : ''
   if (/Permisos|acceso/i.test(message)) return new ArchivoError(403, 'No tiene permiso para esta operación.')
   if (/Autenticacion/i.test(message)) return new ArchivoError(401, 'Inicie sesión para continuar.')
@@ -133,7 +137,7 @@ async function convex<T>(fn: (token: string) => Promise<T>, token?: string): Pro
 // Cachés de descarga por instancia.
 // - Permiso: 30 s por (token de sesión, archivo). Un visor de PDF pide varios
 //   rangos seguidos; así solo el primero consulta Convex. Solo se cachean
-//   permisos de equipo o dueño directo. Las publicaciones se comprueban en cada petición.
+//   permisos del equipo. El acceso de participantes se comprueba en cada petición.
 // - Vínculo binario↔registro: el `appProperties.calaireArchivoId` de Drive no
 //   cambia, así que se verifica una vez por par de ids.
 // ---------------------------------------------------------------------------
@@ -355,15 +359,20 @@ export async function iniciarSubida(args: IniciarSubidaArgs): Promise<{ uploadId
 const FIRMAS_ARCHIVO: Record<string, readonly number[]> = {
   'image/png': [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
   'image/jpeg': [0xff, 0xd8, 0xff],
+  'application/vnd.ms-excel': [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1],
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': [0x50, 0x4b],
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': [0x50, 0x4b],
 }
 
 export function validarFirma(mimeType: string, bytes: Uint8Array) {
   const firma = Object.hasOwn(FIRMAS_ARCHIVO, mimeType) ? FIRMAS_ARCHIVO[mimeType] : undefined
-  const coincide = mimeType === 'application/pdf'
-    ? Buffer.from(bytes.subarray(0, 1024)).includes('%PDF-')
-    : !firma || firma.every((byte, indice) => bytes[indice] === byte)
+  let coincide = !firma || firma.every((byte, indice) => bytes[indice] === byte)
+  if (mimeType === 'application/pdf') coincide = Buffer.from(bytes.subarray(0, 1024)).includes('%PDF-')
+  if (mimeType === 'image/webp') {
+    const cabecera = Buffer.from(bytes.subarray(0, 12))
+    coincide = cabecera.toString('latin1', 0, 4) === 'RIFF' && cabecera.toString('latin1', 8, 12) === 'WEBP'
+  }
+  if (['text/csv', 'text/markdown', 'text/plain'].includes(mimeType)) coincide = !bytes.includes(0)
   if (!coincide) {
     throw new ArchivoError(415, 'El contenido del archivo no coincide con el tipo declarado.')
   }
@@ -442,9 +451,7 @@ export async function subirTrozo(uploadId: string, args: { inicio: number; cuerp
     return completo
   }
   const recibidos = resultado.received
-  if (!Number.isSafeInteger(recibidos) || recibidos < sesion.bytesRecibidos || recibidos >= sesion.tamano) {
-    throw new ArchivoError(502, 'Google Drive devolvió un progreso de subida inválido.')
-  }
+  validarProgresoDrive(recibidos, sesion.bytesRecibidos, sesion.tamano)
   if (recibidos > sesion.bytesRecibidos) {
     await convex((token) => fetchMutation(api.archivos.index.avanzarSubida, { servidor: servidor(), archivoId: id, bytesRecibidos: recibidos }, { token }))
   }
@@ -510,7 +517,7 @@ export async function retirar(id: string, opciones: { soloSinVincular?: boolean 
  * cacheado, verificación del vínculo antes de descargar y cuerpo reenviado
  * sin leerlo en memoria. `Server-Timing` informa dónde se va el tiempo.
  */
-export async function abrirDescarga(id: string, options: { range?: string | null; inline?: boolean } = {}): Promise<Response> {
+export async function abrirDescarga(id: string, options: { range?: string | null } = {}): Promise<Response> {
   const t0 = performance.now()
   const token = await tokenUsuario()
   const { acceso, desdeCache } = await accesoConCache(id, token)
@@ -525,7 +532,7 @@ export async function abrirDescarga(id: string, options: { range?: string | null
 export async function servirAcceso(
   id: string | null,
   acceso: Acceso,
-  options: { range?: string | null; inline?: boolean; permisoMs?: number; permisoDesde?: string } = {},
+  options: { range?: string | null; permisoMs?: number; permisoDesde?: string } = {},
 ): Promise<Response> {
   const tInicio = performance.now()
   let upstream: Response
@@ -553,15 +560,11 @@ export async function servirAcceso(
     throw new ArchivoError(502, 'No fue posible leer el archivo. Intente de nuevo.')
   }
 
-  // F4 (#1): solo PDF e imágenes se muestran en el navegador, siempre en un
-  // documento aislado (sin scripts ni recursos); todo lo demás se descarga.
-  const enLinea = Boolean(options.inline) && (TIPOS_EN_LINEA as readonly string[]).includes(acceso.mimeType)
   const headers = new Headers({
     'Content-Type': acceso.mimeType,
-    'Content-Disposition': contentDisposition(acceso.nombre, enLinea ? 'inline' : 'attachment'),
+    'Content-Disposition': contentDisposition(acceso.nombre),
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
-    ...(enLinea ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
     'Server-Timing': `permiso;dur=${(options.permisoMs ?? 0).toFixed(0)};desc="${options.permisoDesde ?? 'convex'}", almacen;dur=${almacenMs.toFixed(0)};desc="${acceso.proveedor}"`,
   })
   return respuestaEnStreaming(upstream, headers)
@@ -697,6 +700,12 @@ export function responderDescarga(
   return respuestaDesdeUrl(url, referencia, { range: request.headers.get('range') })
 }
 
+function validarProgresoDrive(recibidos: number, minimo: number, total: number) {
+  if (!Number.isSafeInteger(recibidos) || recibidos < minimo || recibidos >= total) {
+    throw new ArchivoError(502, 'Google Drive devolvió un progreso de subida inválido.')
+  }
+}
+
 /** Sube bytes ya validados a una sesión resumable propia, ligados a su registro `archivos`. */
 export async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string; archivoId: string }) {
   if (args.bytes.byteLength === 0) throw new ArchivoError(400, 'El archivo está vacío.')
@@ -709,7 +718,8 @@ export async function subirBytesADrive(args: { nombre: string; mimeType: string;
     const r = await uploadGoogleDriveChunk({ sessionUrl: sesion, chunk, start: inicio, total: args.bytes.byteLength })
     if (r.complete) return r
     // F4 (#9): exige avance estricto (un 308 sin `Range` no debe reiniciar desde 0 sin fin).
-    if (r.received <= inicio) throw new ArchivoError(502, 'Google Drive no confirmó el avance de la subida.')
+    validarProgresoDrive(r.received, inicio, args.bytes.byteLength)
+    if (r.received === inicio) throw new ArchivoError(502, 'Google Drive no confirmó el avance de la subida.')
     inicio = r.received
   }
   throw new ArchivoError(502, 'La subida no avanzó. Intente de nuevo.')

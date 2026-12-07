@@ -1,4 +1,4 @@
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 
 // F4 (revisión de seguridad, críticos #1–#3): las funciones de `archivos` solo las
 // puede invocar el servidor de Next. El navegador tiene un `ConvexReactClient`
@@ -7,6 +7,10 @@ import { v } from 'convex/values'
 // (Vercel / `.env.local`) y el deployment de Convex (`ARCHIVOS_SERVER_SECRET`).
 
 export const servidorArg = { servidor: v.string() }
+
+export function errorArchivo(codigo: 400 | 401 | 403 | 404 | 409 | 410 | 415, mensaje: string) {
+  return new ConvexError({ codigo, mensaje })
+}
 
 const MINIMO = 32
 
@@ -28,6 +32,6 @@ export async function exigirServidor(secreto: string) {
     throw new Error('Configuración incompleta: falta ARCHIVOS_SERVER_SECRET en Convex (mínimo 32 caracteres).')
   }
   if (!(await igualesTiempoConstante(secreto, esperado))) {
-    throw new Error('Permisos insuficientes: operación reservada al servidor de la aplicación.')
+    throw errorArchivo(403, 'Permisos insuficientes: operación reservada al servidor de la aplicación.')
   }
 }

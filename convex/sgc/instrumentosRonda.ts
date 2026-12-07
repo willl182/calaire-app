@@ -214,10 +214,12 @@ export const registrarFotoInstrumentoRondaConfig = {
     if (!stored.contentType || !['image/jpeg', 'image/png'].includes(stored.contentType)) {
       throw new Error('El objeto almacenado debe ser JPEG o PNG.')
     }
+    const otraFoto = args.tipoFoto === 'general' ? item.fotoPlacaArchivoId : item.fotoGeneralArchivoId
+    if (args.archivoId && args.archivoId === otraFoto) throw new Error('Cada tipo de foto requiere un archivo distinto.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id, rondaId: relacion.rondaId })
     const anteriorFoto = args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
-    if (anteriorFoto && anteriorFoto !== args.archivoId) {
+    if (anteriorFoto && anteriorFoto !== args.archivoId && anteriorFoto !== otraFoto) {
       await retirarArchivoVinculado(ctx, anteriorFoto, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id })
     }
     const storageId = null
@@ -315,7 +317,9 @@ export const retirarFotoInstrumentoRondaConfig = {
     const item = await ctx.db.get(args.itemId)
     if (!item) throw new Error('Instrumento no encontrado.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
-    const retirado = (args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId) ?? null
+    const seleccionada = args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
+    const otraFoto = args.tipoFoto === 'general' ? item.fotoPlacaArchivoId : item.fotoGeneralArchivoId
+    const retirado = seleccionada === otraFoto ? null : seleccionada ?? null
     await retirarArchivoVinculado(ctx, retirado, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id })
     await ctx.db.patch(item._id, args.tipoFoto === 'general'
       ? { fotoGeneralStorageId: null, fotoGeneralArchivoId: null, fotoGeneralFileName: null, updatedAt: Date.now(), updatedBy: actor }

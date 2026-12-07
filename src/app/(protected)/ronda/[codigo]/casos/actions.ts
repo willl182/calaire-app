@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { inferirMimeType } from '@/lib/archivos'
+import { inferirMimeType, mensajeErrorArchivo } from '@/lib/archivos'
 import { iniciarSubidaSegura, infoArchivoSubido, retirar } from '@/server/files'
 import { addPtCaseDocument, addPtCaseMessage, createPtCase, getPtCase, getRondaByCodigo, getRondaParticipantePT, submitPtCase } from '@/server/rondas'
 
@@ -71,9 +71,10 @@ export async function uploadCaseDocumentAction(codigo: string, casoId: string, d
     // F4 (#8): el archivo aún no está vinculado: se retira (solo si es propio y sin vincular)
     // para no dejarlo huérfano en Drive.
     if (archivoId) await retirar(archivoId, { soloSinVincular: true }).catch((e) => console.error('[casos] no se retiró el archivo huérfano', archivoId, e))
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible registrar la versión.') }
   }
   revalidatePath(`/ronda/${codigo}/casos/${casoId}`)
+  return { ok: true as const }
 }
 
 export async function submitCaseAction(codigo: string, casoId: string) {

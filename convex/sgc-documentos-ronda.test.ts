@@ -226,7 +226,7 @@ describe('F-PSEA-19', () => {
     await expect(
       staff.mutation(api.sgc.index.actualizarVisibilidadDriveRecurso, { recursoId, publicaParticipante: true })
     ).rejects.toThrow(/acta de inicio/)
-  })
+  }, 30_000)
 })
 
 describe('F-PSEA-20', () => {

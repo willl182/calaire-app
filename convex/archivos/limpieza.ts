@@ -1,8 +1,8 @@
 import { v } from 'convex/values'
 import { internal } from '../_generated/api'
-import type { Doc, Id } from '../_generated/dataModel'
+import type { Id } from '../_generated/dataModel'
 import { internalMutation, internalQuery, type MutationCtx } from '../_generated/server'
-import { requierePapeleraDrive, RETIRO_POR_ABANDONO, RETIRO_POR_HUERFANO } from './vinculo'
+import { ESPERA_BUSQUEDA_DRIVE_MS, requierePapeleraDrive, RETIRO_POR_ABANDONO, RETIRO_POR_HUERFANO } from './vinculo'
 
 // F4 (punto 5) + H2 (ciclo de vida):
 // - Las subidas `pendiente` abandonadas (> 24 h) se marcan `fallido`. Si Drive llegó a
@@ -16,6 +16,7 @@ import { requierePapeleraDrive, RETIRO_POR_ABANDONO, RETIRO_POR_HUERFANO } from 
 
 export const ANTIGUEDAD_MAXIMA_MS = 24 * 60 * 60 * 1000
 export const MAX_INTENTOS_PAPELERA = 10
+const BUSQUEDAS_VACIAS_PARA_CERRAR = 3
 /** Fecha de corte a partir de la cual el cron automático puede retirar huérfanos sin vincular. */
 export const CORTE_HUERFANOS_MS = Date.parse('2026-11-26T00:00:00Z')
 const LOTE = 200
@@ -171,21 +172,20 @@ async function buscarReferenciasDominio(ctx: MutationCtx, archivoId: Id<'archivo
   }
 }
 
-async function listarSinVincularEnRango(ctx: MutationCtx, desde: number, limite: number): Promise<Doc<'archivos'>[]> {
-  if (limite <= desde) return []
-  const consultar = (entidadId: null | undefined, take: number) =>
-    ctx.db
-      .query('archivos')
-      .withIndex('by_estado_proveedor_entidadId_confirmadoAt', (q) => {
-        const base = q.eq('estado', 'activo').eq('proveedor', 'drive').eq('entidadId', entidadId)
-        return desde > 0 ? base.gte('confirmadoAt', desde).lt('confirmadoAt', limite) : base.gt('confirmadoAt', 0).lt('confirmadoAt', limite)
-      })
-      .take(take)
-
-  const nulos = await consultar(null, LOTE)
-  const faltantes = LOTE - nulos.length
-  const omitidos = faltantes > 0 ? await consultar(undefined, faltantes) : []
-  return [...nulos, ...omitidos]
+async function listarSinVincularEnRango(
+  ctx: MutationCtx,
+  desde: number,
+  limite: number,
+  omitidos: boolean,
+  cursor: string | null,
+) {
+  return ctx.db
+    .query('archivos')
+    .withIndex('by_estado_proveedor_entidadId_confirmadoAt', (q) => {
+      const base = q.eq('estado', 'activo').eq('proveedor', 'drive').eq('entidadId', omitidos ? undefined : null)
+      return desde > 0 ? base.gte('confirmadoAt', desde).lt('confirmadoAt', limite) : base.gt('confirmadoAt', 0).lt('confirmadoAt', limite)
+    })
+    .paginate({ numItems: LOTE, cursor })
 }
 
 /**
@@ -195,7 +195,8 @@ async function listarSinVincularEnRango(ctx: MutationCtx, desde: number, limite:
  *   referenciado y tiene dueño inequívoco, lo repara; si la referencia no es inequívoca,
  *   lo conserva y lo cuenta en `referenciadoSinVincular`; si algún campo no puede
  *   verificarse por completo, falla cerrado (`omitidosPorVerificacion`).
- * - `dryRun: true` devuelve candidatos y contadores sin escribir en la base de datos.
+ * - `dryRun: true` devuelve candidatos y un objeto `continuacion` con los argumentos
+ *   para inspeccionar la siguiente página sin escribir en la base de datos.
  * - `soloConfirmadosDesde`: por defecto `CORTE_HUERFANOS_MS` en ejecución real (el cron
  *   nunca retira automáticamente registros anteriores al corte) y `0` en `dryRun` para
  *   inspeccionar también los registros previos y decidir manualmente.
@@ -205,6 +206,8 @@ export const retirarHuerfanosSinVincular = internalMutation({
     ahora: v.optional(v.number()),
     dryRun: v.optional(v.boolean()),
     soloConfirmadosDesde: v.optional(v.union(v.number(), v.null())),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    entidadIdOmitido: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const ahora = args.ahora ?? Date.now()
@@ -212,7 +215,20 @@ export const retirarHuerfanosSinVincular = internalMutation({
     const desde = args.soloConfirmadosDesde === undefined ? (dryRun ? 0 : CORTE_HUERFANOS_MS) : (args.soloConfirmadosDesde ?? 0)
     const limite = ahora - ANTIGUEDAD_MAXIMA_MS
 
-    const filas = await listarSinVincularEnRango(ctx, desde, limite)
+    const entidadIdOmitido = args.entidadIdOmitido ?? false
+    const pagina = limite > desde
+      ? await listarSinVincularEnRango(ctx, desde, limite, entidadIdOmitido, args.cursor ?? null)
+      : null
+    const filas = pagina?.page ?? []
+    const continuacion = pagina && (!pagina.isDone || !entidadIdOmitido)
+      ? {
+        ahora,
+        dryRun,
+        soloConfirmadosDesde: desde,
+        cursor: pagina.isDone ? null : pagina.continueCursor,
+        entidadIdOmitido: pagina.isDone || entidadIdOmitido,
+      }
+      : null
     let retirados = 0
     let porRetirar = 0
     let reparados = 0
@@ -277,12 +293,8 @@ export const retirarHuerfanosSinVincular = internalMutation({
       retirados += 1
     }
 
-    if (!dryRun && filas.length === LOTE && (retirados > 0 || reparados > 0)) {
-      await ctx.scheduler.runAfter(0, internal.archivos.limpieza.retirarHuerfanosSinVincular, {
-        ahora,
-        dryRun: false,
-        soloConfirmadosDesde: desde,
-      })
+    if (!dryRun && continuacion) {
+      await ctx.scheduler.runAfter(0, internal.archivos.limpieza.retirarHuerfanosSinVincular, continuacion)
     }
 
     return {
@@ -296,6 +308,7 @@ export const retirarHuerfanosSinVincular = internalMutation({
       referenciadoSinVincular,
       omitidosPorVerificacion,
       candidatos,
+      continuacion: dryRun ? continuacion : null,
     }
   },
 })
@@ -322,6 +335,7 @@ export const listarPapeleraPendiente = internalQuery({
         driveFileId: a.driveFileId ?? null,
         retiradoAt: a.retiradoAt ?? null,
         subidoAt: a.subidoAt,
+        papeleraUltimaBusquedaVaciaAt: a.papeleraUltimaBusquedaVaciaAt ?? null,
         papeleraIntentos: a.papeleraIntentos ?? 0,
       }))
   },
@@ -399,7 +413,8 @@ export const marcarPapeleraCompletada = internalMutation({
   },
   handler: async (ctx, args) => {
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || (archivo.estado !== 'retirado' && archivo.estado !== 'fallido')) return null
+    if (!archivo?.papeleraPendiente || (archivo.estado !== 'retirado' && archivo.estado !== 'fallido')) return null
+    if (archivo.driveFileId && args.driveFileId && archivo.driveFileId !== args.driveFileId) return null
     await ctx.db.patch(archivo._id, {
       papeleraPendiente: false,
       papeleraAt: args.ahora ?? Date.now(),
@@ -407,6 +422,32 @@ export const marcarPapeleraCompletada = internalMutation({
       ...(!archivo.driveFileId && args.driveFileId ? { driveFileId: args.driveFileId } : {}),
     })
     return null
+  },
+})
+
+/** Cuenta búsquedas vacías suficientemente espaciadas, incluso con ejecuciones concurrentes. */
+export const registrarBusquedaVaciaPapelera = internalMutation({
+  args: { archivoId: v.id('archivos'), ahora: v.number() },
+  handler: async (ctx, { archivoId, ahora }) => {
+    const archivo = await ctx.db.get(archivoId)
+    if (!archivo?.papeleraPendiente || archivo.driveFileId) return false
+    if (archivo.estado !== 'retirado' && archivo.estado !== 'fallido') return false
+    const desde = archivo.papeleraUltimaBusquedaVaciaAt ?? archivo.retiradoAt ?? archivo.subidoAt
+    if (ahora - desde < ESPERA_BUSQUEDA_DRIVE_MS) return false
+
+    const busquedas = (archivo.papeleraBusquedasVacias ?? 0) + 1
+    const cerrada = busquedas >= BUSQUEDAS_VACIAS_PARA_CERRAR
+    await ctx.db.patch(archivoId, {
+      papeleraBusquedasVacias: busquedas,
+      papeleraUltimaBusquedaVaciaAt: ahora,
+      ...(cerrada ? {
+        papeleraPendiente: false,
+        papeleraAt: ahora,
+        papeleraError: null,
+        papeleraCerradaPorAusencia: true,
+      } : {}),
+    })
+    return cerrada
   },
 })
 

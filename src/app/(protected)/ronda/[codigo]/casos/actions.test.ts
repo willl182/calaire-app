@@ -73,27 +73,27 @@ describe('uploadCaseDocumentAction', () => {
   })
 
   test('categoría inválida con archivo ya confirmado: no registra y retira el archivo sin vincular', async () => {
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos('archivo1234567890', 'inventada'))).rejects.toThrow(/Categoría inválida/)
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos('archivo1234567890', 'inventada'))).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/Categoría inválida/) })
     expect(m.addPtCaseDocument).not.toHaveBeenCalled()
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 
   test('caso cerrado entre la subida y el envío: no registra y retira el archivo ya confirmado', async () => {
     m.caso = { admin: false, caso: { rondaId: 'ronda-1', estado: 'cerrado', codigo: 'X' } }
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/no admite documentos/)
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/no admite documentos/) })
     expect(m.addPtCaseDocument).not.toHaveBeenCalled()
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 
   test('sin acceso al caso al enviar: retira el archivo propio sin vincular', async () => {
     m.caso = null
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/No tiene acceso/)
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/No tiene acceso/) })
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 
   test('si el registro falla, retira el archivo subido', async () => {
     m.addPtCaseDocument.mockRejectedValue(new Error('El archivo no pertenece a este caso.'))
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/no pertenece/)
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/no pertenece/) })
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 })

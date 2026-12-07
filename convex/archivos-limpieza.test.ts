@@ -2,9 +2,10 @@
 
 import { convexTest } from 'convex-test'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import type { Id } from './_generated/dataModel'
 import { api, internal } from './_generated/api'
 import { CORTE_HUERFANOS_MS } from './archivos/limpieza'
-import { ESPERA_BUSQUEDA_DRIVE_MS } from './archivos/papelera'
+import { ESPERA_BUSQUEDA_DRIVE_MS } from './archivos/vinculo'
 import { limpiarCacheTokenDriveNode } from './_lib/driveNode'
 import schema from './schema'
 
@@ -87,6 +88,7 @@ describe('marcarSubidasAbandonadas', () => {
 
 describe('H2 punto 5 + I2: retirarHuerfanosSinVincular', () => {
   test('retira activos de Drive sin entidadId (> 24 h desde el corte); respeta vinculados, recientes y heredados de convex', async () => {
+    vi.useFakeTimers()
     const t = convexTest(schema, modules)
     const ahora = CORTE_HUERFANOS_MS + 72 * HORA
     const base = {
@@ -114,12 +116,13 @@ describe('H2 punto 5 + I2: retirarHuerfanosSinVincular', () => {
     expect(await t.mutation(internal.archivos.limpieza.retirarHuerfanosSinVincular, { ahora })).toMatchObject({
       dryRun: false,
       soloConfirmadosDesde: CORTE_HUERFANOS_MS,
-      retirados: 2,
-      porRetirar: 2,
+      retirados: 1,
+      porRetirar: 1,
       reparados: 0,
       referenciadoSinVincular: 0,
       omitidosPorVerificacion: 0,
     })
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
     const filas = await t.run(async (ctx) => ({
       h1: await ctx.db.get(ids.huerfanoNulo),
       h2: await ctx.db.get(ids.huerfanoOmitido),
@@ -153,6 +156,45 @@ describe('H2 punto 5 + I2: retirarHuerfanosSinVincular', () => {
     const activos = await t.run((ctx) => ctx.db.query('archivos').withIndex('by_estado_and_subidoAt', (q) => q.eq('estado', 'activo')).collect())
     expect(activos).toHaveLength(0)
   })
+
+  test.each([false, true])('avanza sobre 200 referencias conservadas con la misma fecha (entidadId omitido: %s)', async (omitido) => {
+    vi.useFakeTimers()
+    const t = convexTest(schema, modules)
+    const ahora = CORTE_HUERFANOS_MS + 72 * HORA
+    const { huerfano, primero } = await t.run(async (ctx) => {
+      const rondaId = await ctx.db.insert('rondas', { codigo: 'R-L', nombre: 'R-L', estado: 'activa', createdAt: 0 })
+      const base = {
+        proveedor: 'drive' as const, driveFileId: 'drive-limpieza', nombre: 'prueba.pdf',
+        mimeType: 'application/pdf', tamano: 10, visibilidad: 'interna' as const,
+        estado: 'activo' as const, subidoPor: 's', subidoAt: ahora - 30 * HORA,
+        confirmadoAt: ahora - 25 * HORA, rondaId, ...(omitido ? {} : { entidadId: null }),
+      }
+      let primero: Id<'archivos'> | undefined
+      for (let i = 0; i < 200; i += 1) {
+        const archivoId = await ctx.db.insert('archivos', { ...base, entidadTipo: 'sgcCasos' })
+        primero ??= archivoId
+        await ctx.db.insert('sgcActasInicio', {
+          rondaId, fecha: '2026-11-26', lugar: 'Lab', textoInicio: 'Inicio', estado: 'pdf_firmado_cargado',
+          pdfArchivoId: archivoId, publicaParticipante: false, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
+        })
+      }
+      return { huerfano: await ctx.db.insert('archivos', base), primero: primero! }
+    })
+    const fn = internal.archivos.limpieza.retirarHuerfanosSinVincular
+    let pagina = await t.mutation(fn, { ahora, dryRun: true })
+    if (omitido) {
+      expect(pagina.revisados).toBe(0)
+      pagina = await t.mutation(fn, pagina.continuacion!)
+    }
+    expect(pagina).toMatchObject({ revisados: 200, referenciadoSinVincular: 200, candidatos: [] })
+    const ultima = await t.mutation(fn, pagina.continuacion!)
+    expect(ultima.candidatos).toEqual([expect.objectContaining({ archivoId: huerfano })])
+    expect(await t.run((ctx) => ctx.db.get(huerfano))).toMatchObject({ estado: 'activo' })
+    await t.mutation(fn, { ahora })
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
+    expect(await t.run((ctx) => ctx.db.get(huerfano))).toMatchObject({ estado: 'retirado' })
+    expect(await t.run((ctx) => ctx.db.get(primero))).toMatchObject({ estado: 'activo' })
+  }, 30_000)
 
   test('I2 (1): nunca retira un archivo referenciado por dominio; repara dueños inequívocos y cuenta ambiguos como referenciadoSinVincular', async () => {
     const t = convexTest(schema, modules)
@@ -403,7 +445,7 @@ describe('H2 puntos 4 y 6 + M1 + M2: procesarPapeleraPendiente, espera 30 min y 
     }))
 
     const r = await t.action(internal.archivos.papelera.procesarPapeleraPendiente, { ahora })
-    expect(r).toEqual({ procesados: 4, fallidos: 1 })
+    expect(r).toEqual({ procesados: 3, fallidos: 1 })
     expect(parcheados).toContain('drive-ok-1')
     expect(parcheados).toContain('drive-404-1')
     expect(parcheados).toContain('drive-perdido-1')
@@ -427,7 +469,7 @@ describe('H2 puntos 4 y 6 + M1 + M2: procesarPapeleraPendiente, espera 30 min y 
     expect(estadoFinal.noEncontrado).toMatchObject({ papeleraPendiente: false, papeleraAt: ahora, papeleraError: null })
     expect(estadoFinal.fallo).toMatchObject({ papeleraPendiente: true, papeleraIntentos: 10, papeleraError: expect.stringContaining('(500)') })
     expect(estadoFinal.conBinario).toMatchObject({ papeleraPendiente: false, papeleraAt: ahora, driveFileId: 'drive-perdido-1' })
-    expect(estadoFinal.sinBinario).toMatchObject({ papeleraPendiente: false, papeleraAt: ahora, driveFileId: null })
+    expect(estadoFinal.sinBinario).toMatchObject({ papeleraPendiente: true, papeleraBusquedasVacias: 1, driveFileId: null })
     expect(estadoFinal.activo).toMatchObject({ estado: 'activo', papeleraPendiente: true })
 
     // El registro que alcanzó MAX_INTENTOS_PAPELERA (10) ya no vuelve a entrar al lote...
@@ -547,5 +589,38 @@ describe('H2 punto 7: descartarArchivoEvidencia en Convex', () => {
     const d2 = await t.mutation(api.agent.index.descartarArchivoEvidencia, { servidor: SERVIDOR, apiKey, archivoId: c2.archivoId, driveFileId: 'drive-agente-2' })
     expect(d2).toEqual({ descartado: false, motivo: 'ya_activo' })
     expect(await t.run((ctx) => ctx.db.get(c2.archivoId))).toMatchObject({ estado: 'activo', driveFileId: 'drive-agente-2' })
+  })
+})
+
+test('la papelera solo cierra por ausencia tras tres búsquedas vacías espaciadas', async () => {
+  stubDriveEnv()
+  const t = convexTest(schema, modules)
+  const archivoId = await t.run((ctx) => ctx.db.insert('archivos', {
+    proveedor: 'drive', nombre: 'buscado.pdf', mimeType: 'application/pdf', tamano: 10,
+    visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt: 0, retiradoAt: 0,
+    papeleraPendiente: true, papeleraIntentos: 0,
+  }))
+  const buscar = vi.fn(() => Response.json({ files: [] }))
+  vi.stubGlobal('fetch', vi.fn(async (url: string | URL) =>
+    String(url).startsWith('https://oauth2.googleapis.com/token')
+      ? Response.json({ access_token: 'at', expires_in: 3600 })
+      : buscar()))
+  const procesar = (ahora: number) => t.action(internal.archivos.papelera.procesarPapeleraPendiente, { ahora })
+  const leer = () => t.run((ctx) => ctx.db.get(archivoId))
+  await procesar(ESPERA_BUSQUEDA_DRIVE_MS)
+  await procesar(ESPERA_BUSQUEDA_DRIVE_MS + 1)
+  expect(buscar).toHaveBeenCalledTimes(1)
+  expect(await leer()).toMatchObject({ papeleraPendiente: true, papeleraIntentos: 0, papeleraBusquedasVacias: 1 })
+
+  buscar.mockReturnValueOnce(new Response('respuesta ilegible', { status: 200 }))
+  expect(await procesar(2 * ESPERA_BUSQUEDA_DRIVE_MS)).toEqual({ procesados: 0, fallidos: 1 })
+  expect(await leer()).toMatchObject({ papeleraPendiente: true, papeleraIntentos: 1, papeleraBusquedasVacias: 1 })
+
+  await procesar(2 * ESPERA_BUSQUEDA_DRIVE_MS)
+  expect(await leer()).toMatchObject({ papeleraPendiente: true, papeleraIntentos: 1, papeleraBusquedasVacias: 2 })
+  await procesar(3 * ESPERA_BUSQUEDA_DRIVE_MS)
+  expect(await leer()).toMatchObject({
+    papeleraPendiente: false, papeleraIntentos: 1, papeleraBusquedasVacias: 3,
+    papeleraAt: 3 * ESPERA_BUSQUEDA_DRIVE_MS, papeleraCerradaPorAusencia: true,
   })
 })

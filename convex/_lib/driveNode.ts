@@ -35,14 +35,6 @@ export function limpiarCacheTokenDriveNode() {
 export const MENSAJE_DRIVE_NO_CONFIGURADO =
   'Google Drive no está configurado en Convex (GOOGLE_DRIVE_ROOT_FOLDER_ID y credenciales GOOGLE_DRIVE_*). Configúrelo y reintente la generación del certificado.'
 
-/** Error HTTP de Google Drive con código de estado (p. ej. 404 en papelera). */
-export class DriveNodeHttpError extends Error {
-  constructor(public readonly status: number, message: string) {
-    super(message)
-    this.name = 'DriveNodeHttpError'
-  }
-}
-
 function valor(env: Env, nombre: string) {
   return env[nombre]?.trim() || null
 }
@@ -235,10 +227,10 @@ export async function buscarArchivosPorCalaireId(calaireArchivoId: string, env: 
     signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
   })
   if (!busqueda.ok) {
-    throw new DriveNodeHttpError(busqueda.status, `Google Drive no respondió la búsqueda por calaireArchivoId (${busqueda.status}).`)
+    throw new DriveHttpError(busqueda.status, `Google Drive no respondió la búsqueda por calaireArchivoId (${busqueda.status}).`)
   }
-  const datos = (await busqueda.json().catch(() => null)) as { files?: Array<{ id?: string }> } | null
-  return (datos?.files ?? []).map((f) => f.id).filter((id): id is string => Boolean(id))
+  const datos = (await busqueda.json()) as { files?: Array<{ id?: string }> }
+  return (datos.files ?? []).map((f) => f.id).filter((id): id is string => Boolean(id))
 }
 
 /** Manda un archivo a la papelera de Drive (no lo borra). Compensa subidas y archivos retirados. */
@@ -251,11 +243,11 @@ export async function moverAPapeleraDrive(driveFileId: string, env: Env = proces
     signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
   })
   if (!respuesta.ok) {
-    throw new DriveNodeHttpError(respuesta.status, `Google Drive no movió el archivo a la papelera (${respuesta.status}).`)
+    throw new DriveHttpError(respuesta.status, `Google Drive no movió el archivo a la papelera (${respuesta.status}).`)
   }
 }
 
-/** Error HTTP de Drive con código de estado (p. ej. 404 cuando la carpeta padre fue eliminada, I3). */
+/** Error HTTP de Google Drive con código de estado. */
 export class DriveHttpError extends Error {
   constructor(
     public readonly status: number,
@@ -265,6 +257,8 @@ export class DriveHttpError extends Error {
     this.name = 'DriveHttpError'
   }
 }
+
+export { DriveHttpError as DriveNodeHttpError }
 
 /** Detecta un error al subir atribuible a una carpeta padre eliminada (404) o en la papelera. */
 export function esErrorCarpetaPadreInvalida(error: unknown): boolean {

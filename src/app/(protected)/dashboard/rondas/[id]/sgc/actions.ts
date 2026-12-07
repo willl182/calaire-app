@@ -35,8 +35,6 @@ export {
   actualizarHitoRondaAction,
 } from './_acciones/hitos'
 export {
-  subirEvidenciaAction,
-  iniciarSubidaEvidenciaAction,
   retirarEvidenciaAction,
   guardarJustificacionAction,
   retirarJustificacionAction,

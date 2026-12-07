@@ -50,7 +50,7 @@ describe('F-PSEA-19 actions: compensación de archivos', () => {
         contentType: 'application/pdf',
         size: 100,
       }),
-    ).rejects.toThrow(/Acta no encontrada/)
+    ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/Acta no encontrada/) })
     expect(m.retirar).toHaveBeenCalledWith('pdf-subido-1', { soloSinVincular: true })
   })
 

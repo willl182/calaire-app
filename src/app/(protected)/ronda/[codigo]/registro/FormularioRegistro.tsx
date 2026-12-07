@@ -83,6 +83,7 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
   const [listSaving, setListSaving] = useState(false)
   const [listSaved, setListSaved] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
+  const [arlCaducadoPorFila, setArlCaducadoPorFila] = useState<Record<number, string>>({})
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -92,34 +93,54 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
   const disabled = soloLectura
   const puedeCargarDatos = rondaEstado === 'activa' && enviado
 
-  const handleBlur = useCallback(
-    async (field: string, value: string) => {
+  const guardarCampo = useCallback(
+    async (field: string, value: string | boolean | null) => {
       if (disabled) return
       setFieldStates((prev) => ({ ...prev, [field]: 'saving' }))
-      const result = await guardarCampoFichaAction(codigoRonda, field, value || null)
-      setFieldStates((prev) => ({ ...prev, [field]: result.ok ? 'saved' : 'error' }))
+      try {
+        const result = await guardarCampoFichaAction(codigoRonda, field, value)
+        setFieldStates((prev) => ({ ...prev, [field]: result.ok ? 'saved' : 'error' }))
+      } catch {
+        setFieldStates((prev) => ({ ...prev, [field]: 'error' }))
+      }
     },
     [codigoRonda, disabled]
   )
-
-  const handleCheckboxChange = useCallback(
-    async (field: string, checked: boolean) => {
-      if (disabled) return
-      setFieldStates((prev) => ({ ...prev, [field]: 'saving' }))
-      const result = await guardarCampoFichaAction(codigoRonda, field, checked)
-      setFieldStates((prev) => ({ ...prev, [field]: result.ok ? 'saved' : 'error' }))
-    },
-    [codigoRonda, disabled]
-  )
+  const handleBlur = (field: string, value: string) => guardarCampo(field, value || null)
+  const handleCheckboxChange = (field: string, checked: boolean) => guardarCampo(field, checked)
 
   const handleGuardarListas = async () => {
     setListSaving(true)
     setListSaved(false)
     setListError(null)
-    const result = await guardarListasAction(codigoRonda, acompanantes, analizadores, instrumentos)
-    setListSaving(false)
-    if (result.ok) setListSaved(true)
-    else setListError(result.error ?? 'Error al guardar listas')
+    try {
+      const result = await guardarListasAction(codigoRonda, acompanantes, analizadores, instrumentos)
+      if (result.ok) {
+        setListSaved(true)
+        return
+      }
+      setListError(result.error ?? 'Error al guardar listas')
+      const caducado = result.archivoArlCaducado
+      if (caducado) {
+        const filasCaducadas = acompanantes
+          .filter((a) => a.seguridad_social_arl_archivo_id === caducado)
+          .map((a) => [a.sort_order, caducado] as const)
+        setArlCaducadoPorFila((prev) => ({ ...prev, ...Object.fromEntries(filasCaducadas) }))
+        setAcompanantes((prev) => prev.map((a) => a.seguridad_social_arl_archivo_id === caducado ? {
+          ...a,
+          seguridad_social_arl_archivo_id: null,
+          seguridad_social_arl_storage_id: null,
+          seguridad_social_arl_file_name: null,
+          seguridad_social_arl_content_type: null,
+          seguridad_social_arl_size: null,
+          seguridad_social_arl_url: null,
+        } : a))
+      }
+    } catch {
+      setListError('No fue posible guardar las listas. Intente de nuevo.')
+    } finally {
+      setListSaving(false)
+    }
   }
 
   const handleAcompanantePdfSubido = (idx: number, archivo: { archivoId: string; url: string; nombre: string; mimeType: string; tamano: number }) => {
@@ -139,14 +160,15 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
     setSubmitting(true)
     setSubmitError(null)
     setSubmitErrores([])
-    const result = await enviarFichaFinalAction(codigoRonda)
-    setSubmitting(false)
-    if (result.ok) {
-      setEnviado(true)
-    } else if (result.errores) {
-      setSubmitErrores(result.errores)
-    } else {
-      setSubmitError(result.error ?? 'Error al enviar')
+    try {
+      const result = await enviarFichaFinalAction(codigoRonda)
+      if (result.ok) setEnviado(true)
+      else if (result.errores) setSubmitErrores(result.errores)
+      else setSubmitError(result.error ?? 'Error al enviar')
+    } catch {
+      setSubmitError('No fue posible enviar la ficha. Intente de nuevo.')
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -347,6 +369,7 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
                 <div className={`${labelClass} md:col-span-2`}>
                   <span>PDF seguridad social y ARL</span>
                   <SubidaArchivo
+                    key={arlCaducadoPorFila[item.sort_order] ?? 'arl'}
                     accept="application/pdf,.pdf"
                     ariaLabel={`PDF de seguridad social y ARL del acompañante ${idx + 1}`}
                     etiqueta="Elegir PDF"
@@ -701,7 +724,7 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
                 {listSaving ? 'Guardando…' : 'Guardar datos temporalmente'}
               </button>
               {listSaved && <span className="text-sm text-success-strong">✓ Listas guardadas</span>}
-              {listError && <span className="text-sm text-danger-strong">{listError}</span>}
+              {listError && <span role="alert" className="text-sm text-danger-strong">{listError}</span>}
             </div>
 
             {/* Submit */}
@@ -720,7 +743,7 @@ export default function FormularioRegistro({ codigoRonda, rondaCodigo, rondaEsta
                   </div>
                 )}
                 {submitError && (
-                  <div className="rounded-xl border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-strong">
+                  <div role="alert" className="rounded-xl border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-strong">
                     {submitError}
                   </div>
                 )}

@@ -1,3 +1,9 @@
+import type { Doc } from '../_generated/dataModel'
+
+export function proyectarRonda({ _id, _creationTime, codigo, nombre, estado, createdAt }: Doc<'rondas'>) {
+  return { _id, _creationTime, codigo, nombre, estado, createdAt }
+}
+
 export const PENDING_PREFIX = 'pendiente:'
 export const CONTAMINANTES_ORDER = ['CO', 'SO2', 'O3', 'NO', 'NO2'] as const
 

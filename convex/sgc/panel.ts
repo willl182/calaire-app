@@ -1,3 +1,4 @@
+import { proyectarRonda } from '../rondas/state'
 import { v } from 'convex/values'
 import { calcularChecklistSgc, derivarBloqueantes } from '../_lib/sgc/checklist'
 import { FORMATOS_ARCHIVO, REVISION_CHECKS, HOMOGENEIDAD_CHECKS, requireSgcManage, writeAudit, getPlan, getRevision, getRevisionHomogeneidadDoc, collectCoverage, buildRevisionMetricas, buildHomogeneidadMetricas, collectChecklistFaltantes, collectChecklistFaltantesDocumentacionPendiente, collectDriveCierreCalidad, summarizeSnapshotPayload, SgcQueryConfig, SgcMutationConfig } from './shared'
@@ -58,7 +59,7 @@ export const getPanelSgcConfig = {
         claimedAt: participante.claimedAt ?? null,
       }))
       .sort((a, b) => (a.participantCode ?? a.email).localeCompare(b.participantCode ?? b.email))
-    return { ronda, plan, revision, revisionHomogeneidad, hitos, series, justificaciones, versiones, snapshots: snapshotSummaries, audit, comentarios, notificaciones, resultadosPtApp, casos, destinatariosNotificacion, coverage, driveCierre, checklistBloqueantesCierre, checklistBloqueantesDocumentacionPendiente, metricasActuales, metricasHomogeneidadActuales }
+    return { ronda: proyectarRonda(ronda), plan, revision, revisionHomogeneidad, hitos, series, justificaciones, versiones, snapshots: snapshotSummaries, audit, comentarios, notificaciones, resultadosPtApp, casos, destinatariosNotificacion, coverage, driveCierre, checklistBloqueantesCierre, checklistBloqueantesDocumentacionPendiente, metricasActuales, metricasHomogeneidadActuales }
   },
 } satisfies SgcQueryConfig<typeof getPanelSgcArgs>
 

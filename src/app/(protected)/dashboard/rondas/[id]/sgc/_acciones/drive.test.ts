@@ -1,3 +1,4 @@
+import { ConvexError } from 'convex/values'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 // H2 (punto 1): retiro automático de archivos sin vincular en subirDriveDefinitivoAction y registrarDefinitivoF20Action.
@@ -66,8 +67,10 @@ describe('subirDriveDefinitivoAction y registrarDefinitivoF20Action', () => {
     expect(m.retirar).toHaveBeenCalledWith('archivoDef123456', { soloSinVincular: true })
   })
 
-  test('registrarDefinitivoF20Action fallo: retira el archivo sin vincular y relanza', async () => {
-    m.upsertDriveRecurso.mockRejectedValue(new Error('Recurso Drive no encontrado.'))
+  test('registrarDefinitivoF20Action fallo: retira el archivo sin vincular y devuelve el motivo', async () => {
+    const error = new ConvexError({ codigo: 410, mensaje: 'La subida caducó; vuelva a subir el archivo.' })
+    error.message = '[Request ID: abc] Server Error'
+    m.upsertDriveRecurso.mockRejectedValue(error)
     await expect(
       registrarDefinitivoF20Action({
         rondaId: 'ronda1',
@@ -80,7 +83,7 @@ describe('subirDriveDefinitivoAction y registrarDefinitivoF20Action', () => {
         contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         size: 100,
       }),
-    ).rejects.toThrow(/Recurso Drive no encontrado/)
+    ).resolves.toEqual({ ok: false, error: 'La subida caducó; vuelva a subir el archivo.' })
     expect(m.retirar).toHaveBeenCalledWith('archivoF20123456', { soloSinVincular: true })
   })
 
@@ -97,7 +100,7 @@ describe('subirDriveDefinitivoAction y registrarDefinitivoF20Action', () => {
         contentType: 'application/pdf',
         size: 10,
       }),
-    ).rejects.toThrow(/solo para F-PSEA-20/)
+    ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/solo para F-PSEA-20/) })
     expect(m.retirar).toHaveBeenCalledWith('archivoMal123456', { soloSinVincular: true })
   })
 })

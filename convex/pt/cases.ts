@@ -277,9 +277,13 @@ export const addDocumentVersion = mutation({
     if (!EDITABLE_CASE_STATES.has(caso.estado)) throw new ConvexError('El caso no admite documentos en este estado.')
     if (!ALLOWED_CONTENT_TYPES.has(args.contentType) || !args.nombreArchivo.trim()) throw new ConvexError('Solo se admiten PDF, imágenes y hojas de cálculo.')
     exigirArchivoNuevo(args)
-    const metadata = await exigirMetadatos(ctx, args, { contentType: args.contentType }).catch((e: Error) => { throw new ConvexError(e.message) })
+    const metadata = await exigirMetadatos(ctx, args, { contentType: args.contentType })
     if (metadata.size > 15 * 1024 * 1024) throw new ConvexError('El archivo no existe o supera 15 MB.')
     if (args.archivoId) {
+      const versionExistente = await ctx.db.query('casoDocumentoVersiones')
+        .withIndex('by_archivoId', (q) => q.eq('archivoId', args.archivoId))
+        .first()
+      if (versionExistente) throw new ConvexError('El archivo ya está registrado en una versión.')
       // F3: el archivo en Drive debe ser del participante del caso.
       const archivo = await ctx.db.get(args.archivoId)
       if (!archivo || !caso.rondaParticipanteId || archivo.rondaParticipanteId !== caso.rondaParticipanteId) throw new ConvexError('El archivo no pertenece a este caso.')

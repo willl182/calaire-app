@@ -1,3 +1,4 @@
+import { proyectarRonda } from '../rondas/state'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
@@ -273,7 +274,7 @@ export const listExpedientesSgcConfig = {
           ...hitos.filter((hito) => hito.bloqueaCierre && hito.estado !== 'completado').map((hito) => `${hito.codigo} ${hito.nombre}`),
         ].slice(0, 6)
         return {
-          ronda,
+          ronda: proyectarRonda(ronda),
           progreso: Math.min(100, Math.round((completado / totalEsperado) * 100)),
           registros: registros.length,
           evidenciasVigentes: versiones.filter(Boolean).length,

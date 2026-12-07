@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import { defineRondaQuery } from './definitions'
-import { PENDING_PREFIX, contaminanteIdx } from './state'
+import { PENDING_PREFIX, contaminanteIdx, proyectarRonda } from './state'
 import { getLatestFichaByRondaParticipante } from './fichas'
 import { isViewerIdentity, requireIdentity, requireParticipantOrAdminForRonda, requireParticipantOrAdminForRondaParticipante, requireViewerIdentity } from '../access'
 
@@ -16,7 +16,7 @@ export const getRondaDefinition = defineRondaQuery({
       .withIndex('by_ronda', (q) => q.eq('rondaId', id))
       .collect()
     contaminantes.sort((a, b) => contaminanteIdx(a.contaminante) - contaminanteIdx(b.contaminante))
-    return { ...ronda, contaminantes }
+    return { ...proyectarRonda(ronda), contaminantes }
   },
 })
 
@@ -34,7 +34,7 @@ export const getRondaByCodigoDefinition = defineRondaQuery({
       .withIndex('by_ronda', (q) => q.eq('rondaId', ronda._id))
       .collect()
     contaminantes.sort((a, b) => contaminanteIdx(a.contaminante) - contaminanteIdx(b.contaminante))
-    return { ...ronda, contaminantes }
+    return { ...proyectarRonda(ronda), contaminantes }
   },
 })
 
@@ -62,7 +62,7 @@ export const listRondasDefinition = defineRondaQuery({
           (p) => !p.workosUserId.startsWith(PENDING_PREFIX)
         ).length
 
-        return { ...ronda, contaminantes, participantes_planeados: planeados, participantes_asignados: asignados }
+        return { ...proyectarRonda(ronda), contaminantes, participantes_planeados: planeados, participantes_asignados: asignados }
       })
     )
 
@@ -223,7 +223,7 @@ export const listRondasParticipanteDefinition = defineRondaQuery({
         const envioPtEnviado = enviosPt.some((envio) => envio.finalSubmittedAt != null)
 
         return {
-          ...ronda,
+          ...proyectarRonda(ronda),
           contaminantes,
           email: rp.email,
           invitado_at: new Date(rp.invitadoAt).toISOString(),

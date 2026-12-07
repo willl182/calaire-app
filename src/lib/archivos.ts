@@ -68,8 +68,23 @@ export function inferirMimeType(nombre: string, tipoNavegador?: string | null) {
   return TIPO_POR_EXTENSION[extension] ?? (tipo || 'application/octet-stream')
 }
 
-/** Tipos que se pueden mostrar en el navegador (`?ver=1`); el resto se descarga siempre. */
-export const TIPOS_EN_LINEA = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const
+export function datosErrorArchivo(error: unknown) {
+  if (!(error instanceof Error) || !('data' in error)) return null
+  const data = error.data
+  if (typeof data !== 'object' || data === null ||
+      !('codigo' in data) || typeof data.codigo !== 'number' ||
+      !('mensaje' in data) || typeof data.mensaje !== 'string') return null
+  const archivoId = 'archivoId' in data && typeof data.archivoId === 'string' ? data.archivoId : undefined
+  return { codigo: data.codigo, mensaje: data.mensaje, archivoId }
+}
+
+export function mensajeErrorArchivo(error: unknown, respaldo: string) {
+  const datos = datosErrorArchivo(error)
+  if (datos) return datos.mensaje
+  if (error instanceof Error && 'data' in error && typeof error.data === 'string') return error.data
+  if (error instanceof Error && !/Server Error/.test(error.message)) return error.message
+  return respaldo
+}
 
 export function esTipoArchivoAdmitido(mimeType: string) {
   return (TIPOS_ARCHIVO_ADMITIDOS as readonly string[]).includes(mimeType)

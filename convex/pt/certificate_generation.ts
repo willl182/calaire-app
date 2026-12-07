@@ -11,10 +11,9 @@ import {
   driveConfigurado,
   esErrorCarpetaPadreInvalida,
   MENSAJE_DRIVE_NO_CONFIGURADO,
-  moverAPapeleraDrive,
   subirArchivoDrive,
 } from '../_lib/driveNode'
-
+import { enviarAPapeleraIdempotente } from '../archivos/papelera'
 
 /**
  * B2: ante un error tras intentar `markResultDrive`, relee el estado autoritativo antes
@@ -102,9 +101,19 @@ export const generate = internalAction({
       ...(intento !== undefined ? { intento } : {}),
     })
     if (!intentoActivo) return null
+    const intentarPapelera = async (archivoId: Id<'archivos'>, driveFileId: string) => {
+      try {
+        const estado = await ctx.runQuery(internal.pt.certificates.getConfirmationState, { certificateId, archivoId })
+        if (!estado.archivoPapeleraPendiente || estado.archivoEstado !== 'retirado' || estado.archivoDriveFileId !== driveFileId) return
+        await enviarAPapeleraIdempotente(driveFileId)
+        await ctx.runMutation(internal.archivos.limpieza.marcarPapeleraCompletada, { archivoId, driveFileId })
+      } catch (error) {
+        console.error('[pt.certificates] papelera inmediata pendiente', { archivoId, driveFileId }, error)
+      }
+    }
+
     let archivoId: Id<'archivos'> | null = null
     let subidoDriveFileId: string | null = null
-    let intentoConfirmar = false
     try {
       const data = await ctx.runQuery(internal.pt.certificates.getGenerationData, { certificateId })
       if (!data) throw new Error('Datos del certificado no disponibles.')
@@ -137,13 +146,14 @@ export const generate = internalAction({
             driveFolderId: resuelta,
           }).catch(() => null)) ?? resuelta
       }
-      archivoId = await ctx.runMutation(internal.pt.certificates.crearArchivoCertificado, {
+      const crearRegistro = (driveFolderId: string) => ctx.runMutation(internal.pt.certificates.crearArchivoCertificado, {
         certificateId,
         nombre,
         tamano: bytes.byteLength,
-        driveFolderId: carpetaId,
+        driveFolderId,
         intento: intentoActivo,
       })
+      archivoId = await crearRegistro(carpetaId)
       if (!archivoId) return null
 
       const subir = (targetFolderId: string) =>
@@ -157,7 +167,16 @@ export const generate = internalAction({
 
       // I3: si la carpeta guardada en `rondas` fue borrada (404) o enviada a la papelera,
       // invalidarla, resolver la carpeta una vez y reintentar la subida.
-      const reintentarConCarpetaNueva = async (carpetaObsoleta: string) => {
+      let reintentoCarpeta = false
+      const reintentarConCarpetaNueva = async (carpetaObsoleta: string, copia?: Awaited<ReturnType<typeof subir>>) => {
+        reintentoCarpeta = true
+        if (copia && archivoId) {
+          subidoDriveFileId = copia.driveFileId
+          await ctx.runMutation(internal.pt.certificates.descartarCopiaCertificado, {
+            certificateId, archivoId, driveFileId: copia.driveFileId, driveFolderId: copia.driveFolderId,
+          })
+          await intentarPapelera(archivoId, copia.driveFileId)
+        }
         await ctx.runMutation(internal.pt.certificates.clearRondaCertificatesFolder, {
           rondaId: data.ronda.id,
           expectedDriveFolderId: carpetaObsoleta,
@@ -168,34 +187,24 @@ export const generate = internalAction({
             rondaId: data.ronda.id,
             driveFolderId: nueva,
           }).catch(() => null)) ?? nueva
-        const reintentado = await subir(guardada)
-        if (reintentado.trashed) {
-          await moverAPapeleraDrive(reintentado.driveFileId).catch(() => {})
-          throw new Error('La carpeta de certificados resuelta en Google Drive está en la papelera.')
+        if (copia) {
+          // Cada binario conserva su registro: el ganador no cancela la papelera de la copia anterior.
+          subidoDriveFileId = null
+          archivoId = await crearRegistro(guardada)
         }
-        return reintentado
+        return archivoId ? subir(guardada) : null
       }
 
-      let subido: Awaited<ReturnType<typeof subir>>
-      try {
-        subido = await subir(carpetaId)
-        if (subido.trashed) {
-          await moverAPapeleraDrive(subido.driveFileId).catch(() => {})
-          if (!usoCarpetaGuardada) {
-            throw new Error('La carpeta de certificados resuelta en Google Drive está en la papelera.')
-          }
-          subido = await reintentarConCarpetaNueva(carpetaId)
-        }
-      } catch (errorSubida) {
-        if (usoCarpetaGuardada && esErrorCarpetaPadreInvalida(errorSubida)) {
-          subido = await reintentarConCarpetaNueva(carpetaId)
-        } else {
-          throw errorSubida
-        }
+      let subido = await subir(carpetaId).catch((error: unknown) => {
+        if (usoCarpetaGuardada && esErrorCarpetaPadreInvalida(error)) return reintentarConCarpetaNueva(carpetaId)
+        throw error
+      })
+      if (subido?.trashed && usoCarpetaGuardada && !reintentoCarpeta) {
+        subido = await reintentarConCarpetaNueva(carpetaId, subido)
       }
-
+      if (!subido || !archivoId) return null
       subidoDriveFileId = subido.driveFileId
-      intentoConfirmar = true
+      if (subido.trashed) throw new Error('La carpeta de certificados resuelta en Google Drive está en la papelera.')
       const confirmado = await ctx.runMutation(internal.pt.certificates.markResultDrive, {
         certificateId,
         archivoId,
@@ -204,37 +213,18 @@ export const generate = internalAction({
         tamano: subido.tamano,
         intento: intentoActivo,
       })
-      if (!confirmado) {
-        // La confirmación no se aplicó (intento perdedor o archivo pendiente caducado):
-        // mandar a la papelera el binario recién subido para no dejar huérfanos en Drive.
-        await moverAPapeleraDrive(subido.driveFileId).catch(() => {})
-      }
+      if (!confirmado) await intentarPapelera(archivoId, subido.driveFileId)
     } catch (error) {
-      if (subidoDriveFileId) {
-        if (intentoConfirmar && archivoId) {
-          const decision = await decidirAccionTrasErrorConfirmacion({
-            driveFileId: subidoDriveFileId,
-            releerEstado: () =>
-              ctx.runQuery(internal.pt.certificates.getConfirmationState, {
-                certificateId,
-                archivoId: archivoId!,
-              }),
-          })
-          if (decision === 'ya_confirmado') {
-            // Confirmado ya en Convex: NO mandar a la papelera ni marcar fallido.
-            return null
-          }
-          if (decision === 'papelera') {
-            await moverAPapeleraDrive(subidoDriveFileId).catch(() => {})
-          } else {
-            console.error(
-              `[pt.certificates] estado incierto tras markResultDrive; no se envía a papelera (certificateId=${certificateId}, archivoId=${archivoId}, driveFileId=${subidoDriveFileId})`,
-              error,
-            )
-          }
-        } else {
-          await moverAPapeleraDrive(subidoDriveFileId).catch(() => {})
-        }
+      if (subidoDriveFileId && archivoId) {
+        const archivoConfirmadoId = archivoId
+        const decision = await decidirAccionTrasErrorConfirmacion({
+          driveFileId: subidoDriveFileId,
+          releerEstado: () => ctx.runQuery(internal.pt.certificates.getConfirmationState, {
+            certificateId,
+            archivoId: archivoConfirmadoId,
+          }),
+        })
+        if (decision === 'ya_confirmado') return null
       }
       await ctx.runMutation(internal.pt.certificates.markFailed, {
         certificateId,
@@ -243,6 +233,7 @@ export const generate = internalAction({
         ...(archivoId ? { archivoId } : {}),
         ...(subidoDriveFileId ? { driveFileId: subidoDriveFileId } : {}),
       }).catch(() => {})
+      if (archivoId && subidoDriveFileId) await intentarPapelera(archivoId, subidoDriveFileId)
     }
     return null
   },

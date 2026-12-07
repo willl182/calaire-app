@@ -1,3 +1,4 @@
+import { ConvexError } from 'convex/values'
 import { GoogleDriveHttpError } from '@/server/google-drive'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -23,7 +24,7 @@ vi.mock('./index', () => ({
       estado.llamadas.push({ nombre, args })
       if (nombre === 'agent/index:crearArchivoEvidencia') return { archivoId: 'arch-ag', rondaCodigo: 'R-AG' }
       if (nombre === 'agent/index:registrarEvidenciaArchivo') {
-        if (estado.fallarRegistro) throw new Error('Serie de evidencia no encontrada.')
+        if (estado.fallarRegistro) throw new Error('[Request ID: abc] Server Error')
         return 'version-1'
       }
       if (nombre === 'agent/index:descartarArchivoEvidencia') {
@@ -103,7 +104,7 @@ describe('API de agentes: archivos', () => {
   test('si el registro falla y el descarte se confirma: manda el binario a la papelera y confirma', async () => {
     estado.fallarRegistro = true
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
-    expect(r.status).toBe(400)
+    expect(r.status).toBe(500)
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:confirmarPapeleraEvidencia')
     expect(trashGoogleDriveFile).toHaveBeenCalledWith('drive-evidencia-01')
@@ -113,7 +114,7 @@ describe('API de agentes: archivos', () => {
     estado.fallarRegistro = true
     estado.respuestaDescarte = { descartado: false, motivo: 'ya_activo' }
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
-    expect(r.status).toBe(400)
+    expect(r.status).toBe(500)
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
     expect(trashGoogleDriveFile).not.toHaveBeenCalled()
   })
@@ -151,4 +152,16 @@ describe('API de agentes: archivos', () => {
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1]), { 'x-nombre-archivo': '' }))
     expect(r.status).toBe(400)
   })
+})
+
+test('el agente conserva el estado HTTP de un ConvexError y reserva 500 para fallos opacos', async () => {
+  const url = new Request('https://app.test/descarga')
+  const error = new ConvexError({ codigo: 403, mensaje: 'Permiso requerido.' })
+  error.message = '[Request ID: abc] Server Error'
+  estado.errorDescarga = error
+  const respuesta = await descargarEvidenciaAgente('k'.repeat(40), 'version-1', url)
+  expect(respuesta.status).toBe(403)
+  expect(await respuesta.json()).toMatchObject({ error: 'Permiso requerido.' })
+  estado.errorDescarga = new Error('[Request ID: abc] Server Error')
+  expect((await descargarEvidenciaAgente('k'.repeat(40), 'version-1', url)).status).toBe(500)
 })

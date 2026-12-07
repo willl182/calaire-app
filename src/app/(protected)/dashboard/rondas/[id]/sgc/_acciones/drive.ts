@@ -1,5 +1,7 @@
 'use server'
 
+import { mensajeErrorArchivo } from '@/lib/archivos'
+
 // Acciones de recursos Drive del expediente (incluye F-PSEA-20).
 import { revalidatePath } from 'next/cache'
 import { unstable_rethrow } from 'next/navigation'
@@ -249,8 +251,8 @@ export async function registrarDefinitivoF20Action(args: {
   contentType: string
   size: number
 }) {
-  await requireAdmin()
   try {
+    await requireAdmin()
     if (args.codigo !== 'F-PSEA-20') throw new Error('Carga especializada disponible solo para F-PSEA-20.')
     await upsertDriveRecurso({
       recursoId: args.recursoId,
@@ -267,10 +269,12 @@ export async function registrarDefinitivoF20Action(args: {
       definitivo: { archivoId: args.archivoId, fileName: args.fileName, contentType: args.contentType, size: args.size, tipo: 'archivo' },
     })
   } catch (error) {
+    unstable_rethrow(error)
     await retirarArchivoHuerfano(args.archivoId, 'sgc/f-psea-20')
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible registrar el definitivo.') }
   }
   revalidatePath(pageUrl(args.rondaId))
+  return { ok: true as const }
 }
 
 export async function marcarUsoF20Action(rondaId: string, recursoId: string, usado: boolean) {

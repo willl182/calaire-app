@@ -1078,6 +1078,9 @@ export default defineSchema({
     papeleraPendiente: v.optional(v.boolean()),
     papeleraIntentos: v.optional(v.number()),
     papeleraError: v.optional(v.union(v.string(), v.null())),
+    papeleraBusquedasVacias: v.optional(v.number()),
+    papeleraUltimaBusquedaVaciaAt: v.optional(v.number()),
+    papeleraCerradaPorAusencia: v.optional(v.boolean()),
     papeleraAt: v.optional(v.number()),
     // Hito 4: reserva de copia fase 2, verificación de integridad y depuración fase 3.
     copiaReclamadaAt: v.optional(v.union(v.number(), v.null())),

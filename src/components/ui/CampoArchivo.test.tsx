@@ -55,7 +55,11 @@ describe('CampoArchivo', () => {
 
     expect(accion).not.toHaveBeenCalled()
     expect(screen.getByRole('alert').textContent).toContain('Suba el archivo antes de continuar.')
-    expect(document.activeElement).toBe(screen.getByLabelText('Elegir archivo: Archivo oficial'))
+    const selector = screen.getByLabelText('Elegir archivo: Archivo oficial')
+    expect(document.activeElement).toBe(selector)
+    expect(selector.getAttribute('aria-required')).toBe('true')
+    expect(selector.getAttribute('aria-invalid')).toBe('true')
+    expect(selector.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id)
   })
 
   test('envío con archivo incluye el id en FormData, reinicia el estado visual y no descarta al desmontar', async () => {

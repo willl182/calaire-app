@@ -3,7 +3,8 @@
 import { v } from 'convex/values'
 import { internal } from '../_generated/api'
 import { internalAction } from '../_generated/server'
-import { buscarArchivosPorCalaireId, driveConfigurado, DriveNodeHttpError, moverAPapeleraDrive } from '../_lib/driveNode'
+import { buscarArchivosPorCalaireId, driveConfigurado, DriveHttpError, moverAPapeleraDrive } from '../_lib/driveNode'
+import { ESPERA_BUSQUEDA_DRIVE_MS } from './vinculo'
 
 // Ajustes Ola F (H2): papelera de Drive reintentable. Módulo de Node (solo actions):
 // procesa por lotes los archivos `retirado` o `fallido` cuyo binario sigue pendiente de
@@ -12,14 +13,13 @@ import { buscarArchivosPorCalaireId, driveConfigurado, DriveNodeHttpError, mover
 // binario por `appProperties.calaireArchivoId`.
 
 const LOTE_PAPELERA = 50
-export const ESPERA_BUSQUEDA_DRIVE_MS = 30 * 60 * 1000
 
-async function enviarAPapeleraIdempotente(driveFileId: string) {
+export async function enviarAPapeleraIdempotente(driveFileId: string) {
   try {
     await moverAPapeleraDrive(driveFileId)
   } catch (error) {
     // 404 significa que el binario ya no existe en Drive: se da por resuelto.
-    if (error instanceof DriveNodeHttpError && error.status === 404) return
+    if (error instanceof DriveHttpError && error.status === 404) return
     throw error
   }
 }
@@ -43,23 +43,33 @@ export const procesarPapeleraPendiente = internalAction({
       try {
         if (archivo.driveFileId) {
           await enviarAPapeleraIdempotente(archivo.driveFileId)
-          await ctx.runMutation(internal.archivos.limpieza.marcarPapeleraCompletada, { archivoId: archivo._id, ahora })
+          await ctx.runMutation(internal.archivos.limpieza.marcarPapeleraCompletada, {
+            archivoId: archivo._id, ahora, driveFileId: archivo.driveFileId,
+          })
         } else {
           // M1: esperar al menos 30 min desde `retiradoAt` antes de buscar por `calaireArchivoId`,
           // para evitar marcar completada una subida cuyo último trozo aún está en vuelo.
-          const desde = archivo.retiradoAt ?? archivo.subidoAt
+          const desde = archivo.papeleraUltimaBusquedaVaciaAt ?? archivo.retiradoAt ?? archivo.subidoAt
           if (ahora - desde < ESPERA_BUSQUEDA_DRIVE_MS) {
             diferidos += 1
             continue
           }
           const encontrados = await buscarArchivosPorCalaireId(String(archivo._id))
+          if (encontrados.length === 0) {
+            const cerrada = await ctx.runMutation(internal.archivos.limpieza.registrarBusquedaVaciaPapelera, {
+              archivoId: archivo._id, ahora,
+            })
+            if (cerrada) procesados += 1
+            else diferidos += 1
+            continue
+          }
           for (const driveId of encontrados) {
             await enviarAPapeleraIdempotente(driveId)
           }
           await ctx.runMutation(internal.archivos.limpieza.marcarPapeleraCompletada, {
             archivoId: archivo._id,
             ahora,
-            ...(encontrados[0] ? { driveFileId: encontrados[0] } : {}),
+            driveFileId: encontrados[0],
           })
         }
         procesados += 1

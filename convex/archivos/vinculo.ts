@@ -1,3 +1,4 @@
+import { errorArchivo } from './servidor'
 import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -24,6 +25,7 @@ export const MENSAJE_STORAGE_RECHAZADO =
 
 export const MENSAJE_SUBIDA_CADUCADA = 'La subida caducó; vuelva a subir el archivo.'
 export const RETIRO_POR_HUERFANO = 'sistema:huerfano-sin-vincular'
+export const ESPERA_BUSQUEDA_DRIVE_MS = 30 * 60 * 1000
 export const RETIRO_POR_ABANDONO = 'sistema:subida-abandonada'
 
 /** Indica si un archivo fue retirado o marcado fallido por los crons de limpieza (> 24 h). */
@@ -48,7 +50,7 @@ export async function exigirNoCaducadoPorCron(ctx: Ctx, archivoId: Id<'archivos'
   if (!archivo || archivo.estado === 'activo') return
   const identity = await ctx.auth.getUserIdentity()
   if (identity && archivo.subidoPor === identity.subject && esSubidaCaducadaPorCron(archivo)) {
-    throw new Error(MENSAJE_SUBIDA_CADUCADA)
+    throw errorArchivo(410, MENSAJE_SUBIDA_CADUCADA)
   }
 }
 
@@ -62,8 +64,8 @@ export function tieneArchivo(ref: RefArchivo) {
 
 /** Datos nuevos: exige `archivoId` (Drive) y rechaza cualquier `storageId`. */
 export function exigirArchivoNuevo(ref: RefArchivo): asserts ref is { archivoId: Id<'archivos'>; storageId?: undefined | null } {
-  if (ref.storageId) throw new Error(MENSAJE_STORAGE_RECHAZADO)
-  if (!ref.archivoId) throw new Error('Indique el archivo subido a Google Drive (archivoId).')
+  if (ref.storageId) throw errorArchivo(400, MENSAJE_STORAGE_RECHAZADO)
+  if (!ref.archivoId) throw errorArchivo(400, 'Indique el archivo subido a Google Drive (archivoId).')
 }
 
 /** Metadatos confiables del binario: los registrados por el almacén, no los que envía el cliente. */
@@ -88,10 +90,10 @@ export async function exigirMetadatos(ctx: Ctx, ref: RefArchivo, declarado: { co
   const real = await metadatosArchivo(ctx, ref)
   if (!real) {
     await exigirNoCaducadoPorCron(ctx, ref.archivoId)
-    throw new Error('El archivo no está disponible.')
+    throw errorArchivo(404, 'El archivo no está disponible.')
   }
-  if (real.contentType && real.contentType !== declarado.contentType) throw new Error('El tipo del archivo no coincide con el declarado.')
-  if (declarado.size !== undefined && declarado.size !== null && real.size !== declarado.size) throw new Error('El tamaño del archivo no coincide con el declarado.')
+  if (real.contentType && real.contentType !== declarado.contentType) throw errorArchivo(400, 'El tipo del archivo no coincide con el declarado.')
+  if (declarado.size !== undefined && declarado.size !== null && real.size !== declarado.size) throw errorArchivo(400, 'El tamaño del archivo no coincide con el declarado.')
   return real
 }
 
@@ -113,16 +115,16 @@ export async function vincularArchivo(
 ): Promise<Doc<'archivos'>> {
   const identity = await ctx.auth.getUserIdentity()
   const archivo = await ctx.db.get(archivoId)
-  if (!archivo) throw new Error('El archivo no está disponible.')
+  if (!archivo) throw errorArchivo(404, 'El archivo no está disponible.')
   if (archivo.estado !== 'activo') {
     if (identity && archivo.subidoPor === identity.subject && esSubidaCaducadaPorCron(archivo)) {
-      throw new Error(MENSAJE_SUBIDA_CADUCADA)
+      throw errorArchivo(410, MENSAJE_SUBIDA_CADUCADA)
     }
-    throw new Error('El archivo no está disponible.')
+    throw errorArchivo(404, 'El archivo no está disponible.')
   }
-  if (!identity || archivo.subidoPor !== identity.subject) throw new Error('Permisos insuficientes para usar este archivo.')
+  if (!identity || archivo.subidoPor !== identity.subject) throw errorArchivo(403, 'Permisos insuficientes para usar este archivo.')
   if (archivo.entidadId && (archivo.entidadTipo !== entidad.entidadTipo || archivo.entidadId !== entidad.entidadId)) {
-    throw new Error('El archivo ya está asociado a otro registro.')
+    throw errorArchivo(409, 'El archivo ya está asociado a otro registro.')
   }
   await ctx.db.patch(archivoId, {
     entidadTipo: entidad.entidadTipo,

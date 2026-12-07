@@ -1,5 +1,7 @@
 'use server'
 
+import { unstable_rethrow } from 'next/navigation'
+import { datosErrorArchivo, mensajeErrorArchivo } from '@/lib/archivos'
 import { signOut } from '@workos-inc/authkit-nextjs'
 
 import { buildAbsoluteAppUrl } from '@/lib/app-url'
@@ -50,19 +52,24 @@ export async function guardarCampoFichaAction(
   field: string,
   value: string | boolean | null
 ): Promise<{ ok?: boolean; error?: string }> {
-  const result = await resolveRondaParticipante(codigoRonda)
-  if ('error' in result) return { error: result.error }
+  try {
+    const result = await resolveRondaParticipante(codigoRonda)
+    if ('error' in result) return { error: result.error }
 
-  if (!(FICHA_SCALAR_ALLOWLIST as readonly string[]).includes(field)) {
-    return { error: 'Campo no permitido' }
+    if (!(FICHA_SCALAR_ALLOWLIST as readonly string[]).includes(field)) {
+      return { error: 'Campo no permitido' }
+    }
+
+    const estadoError = assertRondaActiva(result.ronda.estado)
+    if (estadoError) return estadoError
+
+    const ficha = await getOrCreateFicha(result.rp.id)
+    await upsertFichaScalars(ficha.id, field as FichaScalarField, value)
+    return { ok: true }
+  } catch (error) {
+    unstable_rethrow(error)
+    return { error: mensajeErrorArchivo(error, 'No fue posible guardar el campo.') }
   }
-
-  const estadoError = assertRondaActiva(result.ronda.estado)
-  if (estadoError) return estadoError
-
-  const ficha = await getOrCreateFicha(result.rp.id)
-  await upsertFichaScalars(ficha.id, field as FichaScalarField, value)
-  return { ok: true }
 }
 
 export async function guardarListasAction(
@@ -70,22 +77,31 @@ export async function guardarListasAction(
   acompanantes: AcompananteInput[],
   analizadores: AnalizadorInput[],
   instrumentos: InstrumentoInput[]
-): Promise<{ ok?: boolean; error?: string }> {
-  const result = await resolveRondaParticipante(codigoRonda)
-  if ('error' in result) return { error: result.error }
+): Promise<{ ok?: boolean; error?: string; archivoArlCaducado?: string }> {
+  try {
+    const result = await resolveRondaParticipante(codigoRonda)
+    if ('error' in result) return { error: result.error }
 
-  const estadoError = assertRondaActiva(result.ronda.estado)
-  if (estadoError) return estadoError
+    const estadoError = assertRondaActiva(result.ronda.estado)
+    if (estadoError) return estadoError
 
-  const ficha = await getOrCreateFicha(result.rp.id)
+    const ficha = await getOrCreateFicha(result.rp.id)
 
-  await Promise.all([
-    replaceAcompanantes(ficha.id, acompanantes),
-    replaceAnalizadores(ficha.id, analizadores),
-    replaceInstrumentos(ficha.id, instrumentos),
-  ])
+    await replaceAcompanantes(ficha.id, acompanantes)
+    await Promise.all([
+      replaceAnalizadores(ficha.id, analizadores),
+      replaceInstrumentos(ficha.id, instrumentos),
+    ])
 
-  return { ok: true }
+    return { ok: true }
+  } catch (error) {
+    unstable_rethrow(error)
+    const datos = datosErrorArchivo(error)
+    return {
+      error: mensajeErrorArchivo(error, 'No fue posible guardar las listas.'),
+      ...(datos?.codigo === 410 && datos.archivoId ? { archivoArlCaducado: datos.archivoId } : {}),
+    }
+  }
 }
 
 /**
@@ -118,32 +134,37 @@ export async function iniciarSubidaArlAction(
 export async function enviarFichaFinalAction(
   codigoRonda: string
 ): Promise<{ ok?: boolean; error?: string; errores?: string[] }> {
-  const result = await resolveRondaParticipante(codigoRonda)
-  if ('error' in result) return { error: result.error }
+  try {
+    const result = await resolveRondaParticipante(codigoRonda)
+    if ('error' in result) return { error: result.error }
 
-  const estadoError = assertRondaActiva(result.ronda.estado)
-  if (estadoError) return { error: 'La ronda no está activa y no admite envíos' }
+    const estadoError = assertRondaActiva(result.ronda.estado)
+    if (estadoError) return { error: 'La ronda no está activa y no admite envíos' }
 
-  const ficha = await getFichaByRondaParticipante(result.rp.id)
-  if (!ficha) return { error: 'No existe la ficha de registro' }
-  if (ficha.estado !== 'borrador') return { error: 'La ficha ya fue enviada' }
+    const ficha = await getFichaByRondaParticipante(result.rp.id)
+    if (!ficha) return { error: 'No existe la ficha de registro' }
+    if (ficha.estado !== 'borrador') return { error: 'La ficha ya fue enviada' }
 
-  const errores: string[] = []
-  if (!ficha.nombre_laboratorio?.trim()) errores.push('Nombre del laboratorio es requerido')
-  if (!ficha.nombre_responsable?.trim()) errores.push('Nombre del responsable es requerido')
-  if (!ficha.cargo?.trim()) errores.push('Cargo es requerido')
-  if (!ficha.ciudad?.trim()) errores.push('Ciudad es requerida')
-  if (!ficha.dec_datos_correctos) errores.push('Debe confirmar que los datos son correctos')
-  if (!ficha.dec_acepta_condiciones) errores.push('Debe aceptar las condiciones de participación')
-  if (!ficha.dec_compromisos) errores.push('Debe aceptar los compromisos del participante')
-  if (!ficha.dec_procedimientos_calaire) errores.push('Debe confirmar que seguirá los procedimientos internos de Calaire')
-  if (!ficha.dec_firma_autorizada) errores.push('Debe confirmar que el responsable está autorizado por la dirección del laboratorio')
-  if (!ficha.nombre_firma?.trim()) errores.push('Nombre del responsable autorizado es requerido')
+    const errores: string[] = []
+    if (!ficha.nombre_laboratorio?.trim()) errores.push('Nombre del laboratorio es requerido')
+    if (!ficha.nombre_responsable?.trim()) errores.push('Nombre del responsable es requerido')
+    if (!ficha.cargo?.trim()) errores.push('Cargo es requerido')
+    if (!ficha.ciudad?.trim()) errores.push('Ciudad es requerida')
+    if (!ficha.dec_datos_correctos) errores.push('Debe confirmar que los datos son correctos')
+    if (!ficha.dec_acepta_condiciones) errores.push('Debe aceptar las condiciones de participación')
+    if (!ficha.dec_compromisos) errores.push('Debe aceptar los compromisos del participante')
+    if (!ficha.dec_procedimientos_calaire) errores.push('Debe confirmar que seguirá los procedimientos internos de Calaire')
+    if (!ficha.dec_firma_autorizada) errores.push('Debe confirmar que el responsable está autorizado por la dirección del laboratorio')
+    if (!ficha.nombre_firma?.trim()) errores.push('Nombre del responsable autorizado es requerido')
 
-  if (errores.length > 0) return { errores }
+    if (errores.length > 0) return { errores }
 
-  await submitFicha(ficha.id)
-  return { ok: true }
+    await submitFicha(ficha.id)
+    return { ok: true }
+  } catch (error) {
+    unstable_rethrow(error)
+    return { error: mensajeErrorArchivo(error, 'No fue posible enviar la ficha.') }
+  }
 }
 
 export async function cerrarSesionParticipanteAction() {

@@ -103,3 +103,37 @@ describe('API de agentes: evidencias en Drive', () => {
     expect((await t.run((ctx) => ctx.db.get(archivoId)))?.estado).toBe('retirado')
   })
 })
+
+test('las consultas de rondas para el equipo, los participantes y los agentes omiten la carpeta de certificados', async () => {
+  const { t, apiKey, rondaId } = await preparar()
+  await t.run(async (ctx) => {
+    await ctx.db.patch(rondaId, { certificadosDriveFolderId: 'infra-certificados' })
+    await ctx.db.insert('rondaParticipantes', {
+      rondaId, workosUserId: 'participante', email: 'lab@test.example', invitadoAt: Date.now(), participantProfile: 'member',
+    })
+  })
+  const participante = t.withIdentity({ subject: 'participante' })
+  const admin = t.withIdentity({ subject: 'equipo', role: 'admin' })
+  const respuestas: unknown[] = await Promise.all([
+    admin.query(api.rondas.index.getRonda, { id: rondaId }),
+    participante.query(api.rondas.index.getRondaByCodigo, { codigo: 'R-AG' }),
+    admin.query(api.rondas.index.listRondas, {}),
+    participante.query(api.rondas.index.listRondasParticipante, {}),
+    t.query(api.agent.index.getRonda, { apiKey, id: rondaId }),
+    t.query(api.agent.index.getRondaByCodigo, { apiKey, codigo: 'R-AG' }),
+    t.query(api.agent.index.listRondas, { apiKey }),
+  ])
+  const [panel, panelAgente, expedientes] = await Promise.all([
+    admin.query(api.sgc.index.getPanelSgc, { rondaId }),
+    t.query(api.agent.index.getPanelSgc, { apiKey, rondaId }),
+    admin.query(api.sgc.index.listExpedientesSgc, {}),
+  ])
+  expect(expedientes).toHaveLength(1)
+  respuestas.push(panel?.ronda ?? null, panelAgente?.ronda ?? null, expedientes[0].ronda)
+  for (const respuesta of respuestas) {
+    const filas = Array.isArray(respuesta) ? respuesta : [respuesta]
+    expect(filas).toHaveLength(1)
+    expect(filas[0]).toMatchObject({ _id: rondaId, codigo: 'R-AG' })
+    expect(filas[0]).not.toHaveProperty('certificadosDriveFolderId')
+  }
+})

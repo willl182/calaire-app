@@ -2,7 +2,6 @@ import { beforeEach, expect, test, vi } from 'vitest'
 
 vi.mock('server-only', () => ({}))
 vi.mock('@/server/auth', () => ({
-  requireAuth: async () => ({ user: { id: 'equipo' } }),
   canViewSgcMaestro: () => true,
 }))
 vi.mock('next/navigation', () => ({
@@ -14,7 +13,7 @@ const { fetchQuery } = await import('convex/nextjs')
 const { GET } = await import('./route')
 const { withAuth } = await import('@workos-inc/authkit-nextjs')
 vi.mock('@workos-inc/authkit-nextjs', () => ({
-  withAuth: vi.fn(async () => ({ accessToken: 'token' })),
+  withAuth: vi.fn(async () => ({ accessToken: 'token', user: { id: 'equipo' } })),
 }))
 
 const request = new Request('https://app.test/download')
@@ -37,4 +36,10 @@ test('el proxy conserva el error HTTP si un archivo heredado referenciado ya no 
   const respuesta = await GET(request, ctx)
   expect(respuesta.status).toBe(404)
   expect(await respuesta.json()).toEqual({ error: 'Archivo no encontrado.' })
+})
+
+test('sin sesión responde 401 sin consultar Convex', async () => {
+  vi.mocked(withAuth).mockResolvedValueOnce({ user: null })
+  expect((await GET(request, ctx)).status).toBe(401)
+  expect(fetchQuery).not.toHaveBeenCalled()
 })

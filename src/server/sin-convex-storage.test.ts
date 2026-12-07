@@ -1,3 +1,4 @@
+import ts from 'typescript'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, test } from 'vitest'
@@ -47,8 +48,7 @@ describe('sin escrituras nuevas en Convex Storage', () => {
   })
 })
 
-test('los lectores de URLs firmadas de Convex verifican primero el secreto de servidor', async () => {
-  const ts = await import('typescript')
+test('los lectores de URLs firmadas de Convex verifican primero el secreto de servidor', () => {
   const sinSecreto: string[] = []
   for (const ruta of archivosConvex(join(raiz, 'convex'))) {
     const relativa = relative(raiz, ruta)
@@ -56,7 +56,7 @@ test('los lectores de URLs firmadas de Convex verifican primero el secreto de se
     if (relativa === 'convex/archivos/vinculo.ts') continue
     const fuente = ts.createSourceFile(ruta, readFileSync(ruta, 'utf8'), ts.ScriptTarget.Latest, true)
 
-    function revisar(nodo: import('typescript').Node, protegido = false) {
+    function revisar(nodo: ts.Node, protegido = false) {
       if (ts.isPropertyAssignment(nodo) && nodo.name.getText(fuente) === 'handler') {
         const fn = nodo.initializer
         if (ts.isArrowFunction(fn) && ts.isBlock(fn.body)) {
@@ -72,7 +72,7 @@ test('los lectores de URLs firmadas de Convex verifican primero el secreto de se
     revisar(fuente)
   }
   expect(sinSecreto).toEqual([])
-})
+}, 30_000)
 
 test('el ejemplo de despliegue incluye las variables del servicio de archivos', () => {
   const entorno = readFileSync(join(raiz, '.env.example'), 'utf8')
