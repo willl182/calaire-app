@@ -8,6 +8,6 @@ export async function getMyPtCertificate(rondaId: string) {
   return fetchQuery(api.pt.certificates.getMine, { rondaId: rondaId as Id<'rondas'> })
 }
 
-export async function getMyPtCertificateDownload(rondaId: string) {
-  return fetchMutation(api.pt.certificates.getMineDownload, { servidor: servidor(), rondaId: rondaId as Id<'rondas'> })
+export async function getMyPtCertificateDownload(rondaId: string, auditar: boolean) {
+  return fetchMutation(api.pt.certificates.getMineDownload, { servidor: servidor(), rondaId: rondaId as Id<'rondas'>, auditar })
 }

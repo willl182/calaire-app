@@ -1,4 +1,4 @@
-import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirMetadatos, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
@@ -274,23 +274,28 @@ export const addDocumentVersion = mutation({
   handler: async (ctx, args) => {
     const { identity, caso, admin } = await caseAccess(ctx, args.casoId)
     if (admin) throw new ConvexError('Solo el responsable puede cargar documentos.')
-    if (!EDITABLE_CASE_STATES.has(caso.estado)) throw new ConvexError('El caso no admite documentos en este estado.')
-    if (!ALLOWED_CONTENT_TYPES.has(args.contentType) || !args.nombreArchivo.trim()) throw new ConvexError('Solo se admiten PDF, imágenes y hojas de cálculo.')
     exigirArchivoNuevo(args)
-    const metadata = await exigirMetadatos(ctx, args, { contentType: args.contentType }).catch((e: Error) => { throw new ConvexError(e.message) })
-    if (metadata.size > 15 * 1024 * 1024) throw new ConvexError('El archivo no existe o supera 15 MB.')
-    if (args.archivoId) {
-      // F3: el archivo en Drive debe ser del participante del caso.
-      const archivo = await ctx.db.get(args.archivoId)
-      if (!archivo || !caso.rondaParticipanteId || archivo.rondaParticipanteId !== caso.rondaParticipanteId) throw new ConvexError('El archivo no pertenece a este caso.')
-      await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcCasos', entidadId: args.casoId, rondaId: caso.rondaId })
+    let document = await ctx.db.query('casoDocumentos')
+      .withIndex('by_casoId_and_categoria', q => q.eq('casoId', args.casoId).eq('categoria', args.categoria)).unique()
+    const versionExistente = await ctx.db.query('casoDocumentoVersiones')
+      .withIndex('by_archivoId', (q) => q.eq('archivoId', args.archivoId)).first()
+    if (versionExistente) {
+      if (versionExistente.documentoId === document?._id) return versionExistente._id
+      throw errorArchivo(409, 'El archivo ya está registrado en una versión de otro documento o caso.')
     }
-    let document = await ctx.db.query('casoDocumentos').withIndex('by_casoId_and_categoria', q => q.eq('casoId', args.casoId).eq('categoria', args.categoria)).unique()
+    if (!EDITABLE_CASE_STATES.has(caso.estado)) throw errorArchivo(400, 'El caso no admite documentos en este estado.')
+    if (!ALLOWED_CONTENT_TYPES.has(args.contentType) || !args.nombreArchivo.trim()) throw errorArchivo(400, 'Solo se admiten PDF, imágenes y hojas de cálculo.')
+    const metadata = await exigirMetadatos(ctx, args, { contentType: args.contentType })
+    if (metadata.size > 15 * 1024 * 1024) throw errorArchivo(400, 'El archivo no existe o supera 15 MB.')
+    // El archivo en Drive debe ser del participante del caso.
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || !caso.rondaParticipanteId || archivo.rondaParticipanteId !== caso.rondaParticipanteId) throw errorArchivo(403, 'El archivo no pertenece a este caso.')
+    await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcCasos', entidadId: args.casoId, rondaId: caso.rondaId })
     const by = actor(identity), now = Date.now()
     if (!document) { const id = await ctx.db.insert('casoDocumentos', { casoId: args.casoId, categoria: args.categoria, createdAt: now, createdBy: by }); document = await ctx.db.get(id) }
     if (!document) throw new ConvexError('No fue posible crear el documento.')
     const versions = await ctx.db.query('casoDocumentoVersiones').withIndex('by_documentoId', q => q.eq('documentoId', document._id)).take(100)
-    const id = await ctx.db.insert('casoDocumentoVersiones', { documentoId: document._id, version: versions.length + 1, storageId: null, archivoId: args.archivoId ?? null, nombreArchivo: args.nombreArchivo.trim(), contentType: args.contentType, estado: 'borrador', createdAt: now, createdBy: by, enviadaAt: null })
+    const id = await ctx.db.insert('casoDocumentoVersiones', { documentoId: document._id, version: versions.length + 1, storageId: null, archivoId: args.archivoId, nombreArchivo: args.nombreArchivo.trim(), contentType: args.contentType, estado: 'borrador', createdAt: now, createdBy: by, enviadaAt: null })
     await writeAudit(ctx, { rondaId: caso.rondaId, actor: by, evento: 'pt.caso.documento_version.creada', detalle: `${args.categoria} v${versions.length + 1}`, targetTipo: 'casoDocumentoVersiones', targetId: id })
     return id
   },

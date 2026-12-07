@@ -1,6 +1,6 @@
-import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 import { esSubidaCaducadaPorCron, MENSAJE_STORAGE_RECHAZADO, MENSAJE_SUBIDA_CADUCADA, retirarArchivoVinculado, urlArchivoApp } from '../archivos/vinculo'
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import { query, mutation, QueryCtx, MutationCtx } from '../_generated/server'
 import { Doc, Id } from '../_generated/dataModel'
 import { requireManagerIdentity, requireParticipantOrAdminForFicha, requireParticipantOrAdminForRondaParticipante } from '../access'
@@ -452,11 +452,11 @@ async function validarYNormalizarArchivosArl(
   const heredados = new Map(existentes.filter((fila) => fila.seguridadSocialArlStorageId).map((fila) => [fila.seguridadSocialArlStorageId, fila]))
   for (const item of items) {
     const storageId = item.seguridadSocialArlStorageId
-    if (storageId && !heredados.has(storageId)) throw new Error(MENSAJE_STORAGE_RECHAZADO)
+    if (storageId && !heredados.has(storageId)) throw errorArchivo(400, MENSAJE_STORAGE_RECHAZADO)
     if (item.seguridadSocialArlArchivoId && storageId && !existentes.some((fila) =>
       fila.documentoIdentidad.trim() === item.documentoIdentidad.trim() && fila.seguridadSocialArlStorageId === storageId
     )) {
-      throw new Error('No se puede combinar un archivo de Drive con un soporte ARL heredado de otro acompañante.')
+      throw errorArchivo(400, 'No se puede combinar un archivo de Drive con un soporte ARL heredado de otro acompañante.')
     }
   }
   const normalizados: AcompananteInput[] = []
@@ -476,16 +476,16 @@ async function validarYNormalizarArchivosArl(
     }
     const archivo = await ctx.db.get(item.seguridadSocialArlArchivoId)
     if (archivo && archivo.rondaParticipanteId === ficha.rondaParticipanteId && esSubidaCaducadaPorCron(archivo)) {
-      throw new Error(MENSAJE_SUBIDA_CADUCADA)
+      throw new ConvexError({ codigo: 410, mensaje: MENSAJE_SUBIDA_CADUCADA, archivoId: item.seguridadSocialArlArchivoId })
     }
     if (!archivo || archivo.estado !== 'activo' || archivo.rondaParticipanteId !== ficha.rondaParticipanteId) {
-      throw new Error('El PDF de seguridad social y ARL no está disponible.')
+      throw errorArchivo(404, 'El PDF de seguridad social y ARL no está disponible.')
     }
     // F4 (#16): el registro de Drive debe ser un PDF de hasta 10 MB.
     if (archivo.mimeType !== 'application/pdf' || archivo.tamano > 10 * 1024 * 1024) {
-      throw new Error('El soporte de seguridad social y ARL debe ser un PDF de hasta 10 MB.')
+      throw errorArchivo(400, 'El soporte de seguridad social y ARL debe ser un PDF de hasta 10 MB.')
     }
-    if (archivo.entidadId && archivo.entidadId !== ficha._id) throw new Error('El PDF de seguridad social y ARL pertenece a otra ficha.')
+    if (archivo.entidadId && archivo.entidadId !== ficha._id) throw errorArchivo(409, 'El PDF de seguridad social y ARL pertenece a otra ficha.')
     if (!archivo.entidadId) await ctx.db.patch(archivo._id, { entidadTipo: 'fichasRegistro', entidadId: ficha._id })
     // H3 (punto 4c): metadatos derivados del registro confiable `archivos`, no del cliente.
     normalizados.push({

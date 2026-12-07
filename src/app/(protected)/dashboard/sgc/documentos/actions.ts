@@ -1,7 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
+import { redirect, unstable_rethrow } from 'next/navigation'
 import { canEditSgcMaestro, requireAuth } from '@/server/auth'
 import { requireHttpUrl } from '@/lib/safe-url'
 import {
@@ -13,9 +13,9 @@ import {
   type RegistroSgc,
 } from '@/server/sgc'
 import { rutaTransversal } from '@/server/archivos-rutas'
-import { esRedirectNext, retirarArchivoHuerfano } from '@/server/archivos-compensacion'
+import { retirarArchivoHuerfano } from '@/server/archivos-compensacion'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
-import { inferirMimeType, TIPOS_DOCUMENTO_SGC } from '@/lib/archivos'
+import { inferirMimeType, mensajeErrorArchivo, TIPOS_DOCUMENTO_SGC } from '@/lib/archivos'
 
 function parseText(formData: FormData, key: string) {
   return String(formData.get(key) ?? '').trim()
@@ -129,10 +129,11 @@ export async function registrarVersionOficialAction(formData: FormData) {
       fechaVigencia: parseNullable(formData, 'fecha_vigencia'),
     })
   } catch (error) {
-    if (esRedirectNext(error)) throw error
+    unstable_rethrow(error)
     await retirarArchivoHuerfano(archivoId, 'sgc/documentos')
-    if (documentoId) redirectDocument(documentoId, 'error', error instanceof Error ? error.message : 'No fue posible registrar la version oficial.')
-    redirect(`/dashboard/sgc/documentos?error=${encodeURIComponent(error instanceof Error ? error.message : 'No fue posible registrar la version oficial.')}`)
+    const mensaje = mensajeErrorArchivo(error, 'No fue posible registrar la versión oficial.')
+    if (documentoId) redirectDocument(documentoId, 'error', mensaje)
+    redirect(`/dashboard/sgc/documentos?error=${encodeURIComponent(mensaje)}`)
   }
   revalidatePath(`/dashboard/sgc/documentos/${documentoId}`)
   redirectDocument(documentoId, 'success', 'Version oficial registrada.')
@@ -140,14 +141,19 @@ export async function registrarVersionOficialAction(formData: FormData) {
 
 /** F4 (punto 2 y #7): prepara la subida por trozos de una versión oficial (admite .md y .txt). */
 export async function iniciarSubidaVersionOficialAction(meta: { nombre: string; mimeType: string; tamano: number }) {
-  await requireSgcEditor()
-  return iniciarSubidaSegura({
-    ...meta,
-    mimeType: inferirMimeType(meta.nombre, meta.mimeType),
-    tiposPermitidos: TIPOS_DOCUMENTO_SGC,
-    tamanoMaximo: 10 * 1024 * 1024,
-    destino: { visibilidad: 'interna', entidadTipo: 'documentoSgcVersiones', ruta: rutaTransversal('SGC', 'Documentos') },
-  })
+  try {
+    await requireSgcEditor()
+    return await iniciarSubidaSegura({
+      ...meta,
+      mimeType: inferirMimeType(meta.nombre, meta.mimeType),
+      tiposPermitidos: TIPOS_DOCUMENTO_SGC,
+      tamanoMaximo: 10 * 1024 * 1024,
+      destino: { visibilidad: 'interna', entidadTipo: 'documentoSgcVersiones', ruta: rutaTransversal('SGC', 'Documentos') },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida de la versión oficial.') }
+  }
 }
 
 export async function crearRegistroDerivadoAction(formData: FormData) {

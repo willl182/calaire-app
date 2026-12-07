@@ -1,3 +1,4 @@
+import { errorArchivo } from '../archivos/servidor'
 import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
@@ -203,16 +204,16 @@ export const registrarDocumentoSgcVersionConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const documento = await ctx.db.get(args.documentoId)
-    if (!documento) throw new Error('Documento SGC no encontrado.')
+    if (!documento) throw errorArchivo(404, 'Documento SGC no encontrado.')
     const resumen = args.resumenCambios.trim()
-    if (!resumen) throw new Error('Registrar una version exige resumen de cambios.')
+    if (!resumen) throw errorArchivo(400, 'Registrar una version exige resumen de cambios.')
     // F4: ningún archivo nuevo en Convex Storage.
-    if (args.storageId) throw new Error(MENSAJE_STORAGE_RECHAZADO)
+    if (args.storageId) throw errorArchivo(400, MENSAJE_STORAGE_RECHAZADO)
     if (args.archivoId) {
-      if (!args.fileName || !args.contentType || !args.size) throw new Error('El archivo de version exige nombre, tipo y tamano.')
-      if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
+      if (!args.fileName || !args.contentType || !args.size) throw errorArchivo(400, 'El archivo de version exige nombre, tipo y tamano.')
+      if (args.size > 10 * 1024 * 1024) throw errorArchivo(400, 'El archivo excede el limite de 10 MB.')
       if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) {
-        throw new Error('Tipo de archivo no permitido para documento SGC.')
+        throw errorArchivo(415, 'Tipo de archivo no permitido para documento SGC.')
       }
       await exigirMetadatos(ctx, { archivoId: args.archivoId }, { contentType: args.contentType, size: args.size })
     }

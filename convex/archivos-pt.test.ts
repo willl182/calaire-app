@@ -88,6 +88,72 @@ describe('certificados en Drive', () => {
     expect(await userA.mutation(fn, { rondaId, servidor: SERVIDOR })).toMatchObject({ url: expect.stringMatching(/^https?:/) })
   })
 
+  test('los rangos de continuación no escriben otra auditoría de descarga', async () => {
+    const { t, rondaId, rpA, userA } = await preparar()
+    await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      await ctx.db.insert('ptCertificados', {
+        rondaId, rondaParticipanteId: rpA, estado: 'generado', storageId,
+        intentos: 1, createdAt: 0, createdBy: 's', updatedAt: 0,
+      })
+    })
+    const args = { rondaId, servidor: SERVIDOR }
+    const primera = await userA.mutation(api.pt.certificates.getMineDownload, { ...args, auditar: true })
+    expect(primera).not.toBeNull()
+    expect(await userA.mutation(api.pt.certificates.getMineDownload, { ...args, auditar: false })).toEqual(primera)
+    const audit = await t.run((ctx) => ctx.db.query('sgcAuditLog').collect())
+    expect(audit.filter((ev) => ev.evento === 'pt.certificado.descargado')).toHaveLength(1)
+  })
+
+  test.each(['intento perdedor', 'respuesta de subida perdida'] as const)('conserva la tarea de papelera de un certificado descartado: %s', async (motivo) => {
+    for (const [k, val] of Object.entries(driveEnv)) vi.stubEnv(k, val)
+    const { t, rondaId, rpA } = await preparar()
+    const certificateId = await t.run(async (ctx) => {
+      await ctx.db.patch(rondaId, { certificadosDriveFolderId: 'carpeta-fija' })
+      return ctx.db.insert('ptCertificados', {
+        rondaId, rondaParticipanteId: rpA, estado: 'pendiente', intentos: 0, createdAt: 0, createdBy: 's', updatedAt: 0,
+      })
+    })
+    let ganador: Id<'archivos'> | null = null
+    const papelera = vi.fn(() => new Response('fallo temporal', { status: 500 }))
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'at' })
+      if (u.includes('uploadType=multipart')) {
+        if (motivo === 'respuesta de subida perdida') throw new Error('se perdió la respuesta')
+        const cert = await t.run((ctx) => ctx.db.get(certificateId))
+        const intento = await t.mutation(internal.pt.certificates.markGenerating, {
+          certificateId, ahora: cert!.generandoDesde! + GENERACION_TTL_MS + 1,
+        })
+        ganador = await t.mutation(internal.pt.certificates.crearArchivoCertificado, {
+          certificateId, nombre: 'ganador.pdf', tamano: 500, driveFolderId: 'carpeta-fija', intento: intento!,
+        })
+        await t.mutation(internal.pt.certificates.markResultDrive, {
+          certificateId, archivoId: ganador!, driveFileId: 'drive-ganador', driveFolderId: 'carpeta-fija', tamano: 500, intento: intento!,
+        })
+        return Response.json({ id: 'drive-perdedor', size: '500' })
+      }
+      if (init?.method === 'PATCH') return papelera()
+      if (u.includes('/drive/v3/files?')) return Response.json({ files: [{ id: 'drive-sin-respuesta' }] })
+      return new Response('inesperado', { status: 404 })
+    }))
+
+    await t.action(internal.pt.certificate_generation.generate, { certificateId })
+    const ahora = Date.now() + 60 * 60 * 1000
+    const { pendientes } = await t.query(internal.archivos.limpieza.listarPapeleraPendiente, { ahora })
+    expect(pendientes).toEqual([{ _id: expect.any(String), driveFileId: ganador ? 'drive-perdedor' : null }])
+    expect(await t.run((ctx) => ctx.db.get(pendientes[0]._id))).toMatchObject({ estado: 'retirado', papeleraIntentos: 0 })
+    await t.action(internal.archivos.papelera.procesarPapeleraPendiente, { ahora })
+    expect(papelera).toHaveBeenCalledTimes(ganador ? 2 : 1)
+    expect(await t.run((ctx) => ctx.db.get(pendientes[0]._id))).toMatchObject({ papeleraPendiente: true, papeleraIntentos: 1 })
+    if (ganador) {
+      expect(await t.run((ctx) => ctx.db.get(ganador!))).toMatchObject({ estado: 'activo', driveFileId: 'drive-ganador' })
+      expect(await t.run((ctx) => ctx.db.get(certificateId))).toMatchObject({ estado: 'generado', archivoId: ganador })
+    } else {
+      expect(await t.run((ctx) => ctx.db.get(certificateId))).toMatchObject({ estado: 'fallido' })
+    }
+  }, 30_000)
+
   test('Hito 4 (#1): doble reintento rechaza el segundo y markGenerating bloquea concurrencia hasta caducar TTL', async () => {
     const { t, rondaId, rpA, admin: a } = await preparar()
     const certificateId = await t.run((ctx) =>
@@ -172,6 +238,7 @@ describe('certificados en Drive', () => {
     const patch = llamadasDrive.find((l) => l.method === 'PATCH' && l.url.includes('/files/drive-huerfano-123'))
     expect(patch).toBeDefined()
     expect(JSON.parse(patch!.body!)).toEqual({ trashed: true })
+    expect(await t.query(internal.archivos.limpieza.listarPapeleraPendiente, { ahora: Date.now() })).toEqual({ pendientes: [], cursor: null })
   })
 
   test('Hito 4 (#3): prepareBatch resuelve la carpeta UNA sola vez, la guarda en la ronda y el lote no vuelve a buscar ni crear carpetas', async () => {
@@ -234,6 +301,9 @@ describe('informe general PT en Drive', () => {
     const archivoId = await a.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, nombre: 'informe.pdf', mimeType: 'application/pdf', tamano: 50, driveFolderId: 'c', visibilidad: 'interna', rondaId })
     await a.mutation(api.archivos.index.registrarSesionSubida, { servidor: SERVIDOR, archivoId, driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=s' })
     await a.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-informe-1', tamano: 50 })
+    await expect(a.mutation(api.pt.scores.registrarInformeGeneral, {
+      rondaId, archivoId, nombreArchivo: 'informe.pdf', contentType: 'application/pdf', size: 49,
+    })).rejects.toMatchObject({ data: { codigo: 400, mensaje: 'El tamaño del archivo no coincide con el declarado.' } })
     await a.mutation(api.pt.scores.registrarInformeGeneral, { rondaId, archivoId, nombreArchivo: 'informe.pdf', contentType: 'application/pdf', size: 50 })
     expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
     await a.mutation(api.pt.scores.publicarResultados, { rondaId })
@@ -1062,7 +1132,7 @@ describe('Hito 4 — correcciones B2, I3 e I4 en certificados PT', () => {
     })
   })
 
-  test('I3: si la carpeta cacheada está en la papelera (subida devuelve trashed=true), descarta la copia, invalida la carpeta y reintenta una vez', async () => {
+  test.each([200, 500])('I3: si Drive devuelve trashed=true, descarta la copia y reintenta aunque la papelera responda %s', async (status) => {
     for (const [k, val] of Object.entries(driveEnv)) vi.stubEnv(k, val)
     const { t, rondaId, rpA } = await preparar()
     await t.run((ctx) => ctx.db.patch(rondaId, { certificadosDriveFolderId: 'carpeta-en-papelera' }))
@@ -1081,7 +1151,7 @@ describe('Hito 4 — correcciones B2, I3 e I4 en certificados PT', () => {
       }
       if (init?.method === 'PATCH') {
         trashedIds.push(u)
-        return Response.json({ id: 'ok' })
+        return Response.json({ id: 'ok' }, { status })
       }
       if (u.includes('uploadType=multipart')) {
         const bodyText = await (init?.body as Blob).text()
@@ -1096,7 +1166,11 @@ describe('Hito 4 — correcciones B2, I3 e I4 en certificados PT', () => {
     await t.action(internal.pt.certificate_generation.generate, { certificateId: certId, driveFolderId: 'carpeta-en-papelera' })
     expect(trashedIds.some((u) => u.includes('drive-en-papelera-1'))).toBe(true)
     expect((await t.run((ctx) => ctx.db.get(rondaId)))?.certificadosDriveFolderId).toBe('limpia-Certificados')
-    expect(await t.run((ctx) => ctx.db.get(certId))).toMatchObject({ estado: 'generado' })
+    const cert = await t.run((ctx) => ctx.db.get(certId))
+    expect(cert).toMatchObject({ estado: 'generado' })
+    expect(await t.run((ctx) => ctx.db.get(cert!.archivoId!))).toMatchObject({ driveFileId: 'drive-cert-limpio-2', estado: 'activo' })
+    const { pendientes } = await t.query(internal.archivos.limpieza.listarPapeleraPendiente, { ahora: Date.now() })
+    expect(pendientes).toEqual(status === 200 ? [] : [expect.objectContaining({ driveFileId: 'drive-en-papelera-1' })])
   })
 
   test.each(['publicación', 'reintento', 'lote', 'error de carpeta'])('N5: %s continúa después del primer lote de certificados', async (entrada) => {

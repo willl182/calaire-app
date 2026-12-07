@@ -62,9 +62,13 @@ export default function InstrumentosEditor(props: Props) {
   const [error, setError] = useState('')
   const { confirm, dialog } = useConfirm()
 
-  const run = (task: () => Promise<unknown>) => startTransition(async () => {
+  const run = (task: () => Promise<void | { ok: true } | { ok: false; error: string }>) => startTransition(async () => {
     setError('')
-    try { await task(); router.refresh() }
+    try {
+      const resultado = await task()
+      if (resultado?.ok === false) setError(resultado.error)
+      else router.refresh()
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'No fue posible completar la operación.') }
   })
 
@@ -92,7 +96,7 @@ export default function InstrumentosEditor(props: Props) {
               {(['general', 'placa_serial'] as const).map((tipoFoto) => {
                 const current = tipoFoto === 'general' ? item.fotoGeneralArchivoId ?? item.fotoGeneralStorageId : item.fotoPlacaArchivoId ?? item.fotoPlacaStorageId
                 const fileName = tipoFoto === 'general' ? item.fotoGeneralFileName : item.fotoPlacaFileName
-                return <div className="rounded-lg border border-[var(--border)] p-3" key={tipoFoto}><div className="mb-2 text-xs font-semibold uppercase">{tipoFoto === 'general' ? 'Foto general' : 'Foto placa/serial'}</div><SubidaArchivo ariaLabel={`${tipoFoto === 'general' ? 'Foto general' : 'Foto placa/serial'} del instrumento ${index + 1}`} etiqueta="Elegir imagen" accept="image/jpeg,image/png" tamanoMaximo={10 * 1024 * 1024} disabled={pending} iniciar={(meta) => iniciarSubidaF21Action(props.rondaId, meta)} onSubido={async (archivo) => { setError(''); await registrarFotoF21Action(props.rondaId, { itemId: item._id, tipoFoto, archivoId: archivo.archivoId, fileName: archivo.nombre, contentType: archivo.mimeType, size: archivo.tamano }); router.refresh() }} />{current && <div className="mt-2 flex items-center justify-between gap-2 text-xs"><span>{fileName ?? 'Imagen cargada'}</span><button type="button" className="min-h-[44px] px-2 text-danger-strong underline" onClick={() => run(() => retirarFotoF21Action(props.rondaId, item._id, tipoFoto))}>Retirar</button></div>}</div>
+                return <div className="rounded-lg border border-[var(--border)] p-3" key={tipoFoto}><div className="mb-2 text-xs font-semibold uppercase">{tipoFoto === 'general' ? 'Foto general' : 'Foto placa/serial'}</div><SubidaArchivo ariaLabel={`${tipoFoto === 'general' ? 'Foto general' : 'Foto placa/serial'} del instrumento ${index + 1}`} etiqueta="Elegir imagen" accept="image/jpeg,image/png" tamanoMaximo={10 * 1024 * 1024} disabled={pending} iniciar={(meta) => iniciarSubidaF21Action(props.rondaId, meta)} onSubido={async (archivo) => { setError(''); const resultado = await registrarFotoF21Action(props.rondaId, { itemId: item._id, tipoFoto, archivoId: archivo.archivoId, fileName: archivo.nombre, contentType: archivo.mimeType, size: archivo.tamano }); if (!resultado.ok) return resultado; router.refresh() }} />{current && <div className="mt-2 flex items-center justify-between gap-2 text-xs"><span>{fileName ?? 'Imagen cargada'}</span><button type="button" className="min-h-[44px] px-2 text-danger-strong underline" onClick={() => run(() => retirarFotoF21Action(props.rondaId, item._id, tipoFoto))}>Retirar</button></div>}</div>
               })}
             </div>
             <button className="btn-outline justify-self-start" disabled={pending}>Guardar instrumento</button>

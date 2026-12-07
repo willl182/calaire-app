@@ -1,5 +1,8 @@
 'use server'
 
+import { mensajeErrorArchivo } from '@/lib/archivos'
+
+import { unstable_rethrow } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { canEditSgcMaestro, requireAuth } from '@/server/auth'
 import { rutaDeRonda } from '@/server/archivos-rutas'
@@ -19,18 +22,23 @@ const MAX_PDF_F19 = 25 * 1024 * 1024
 
 /** F2: prepara la subida por trozos del PDF firmado (interno hasta que se publique el acta). */
 export async function iniciarSubidaF19Action(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
-  await requireEditor()
-  return iniciarSubidaSegura({
-    ...meta,
-    tiposPermitidos: ['application/pdf'],
-    tamanoMaximo: MAX_PDF_F19,
-    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-19') },
-  })
+  try {
+    await requireEditor()
+    return await iniciarSubidaSegura({
+      ...meta,
+      tiposPermitidos: ['application/pdf'],
+      tamanoMaximo: MAX_PDF_F19,
+      destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-19') },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida del acta.') }
+  }
 }
 
 export async function registrarPdfFirmadoF19Action(rondaId: string, args: { actaId: string; archivoId: string; fileName: string; contentType: string; size: number }) {
-  await requireEditor()
   try {
+    await requireEditor()
     if (args.contentType !== 'application/pdf') throw new Error('El acta firmada debe ser PDF.')
     const fileName = args.fileName.trim()
     if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
@@ -39,38 +47,44 @@ export async function registrarPdfFirmadoF19Action(rondaId: string, args: { acta
     // La validacion definitiva (contentType y tamano del objeto almacenado) ocurre en Convex.
     await registrarArchivoActaInicio({ ...args, fileName, contentType: 'application/pdf', tipo: 'pdf' })
   } catch (error) {
+    unstable_rethrow(error)
     await retirarArchivoHuerfano(args.archivoId, 'f-psea-19/pdf')
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible registrar el PDF firmado.') }
   }
   revalidatePath(path(rondaId))
+  return { ok: true as const }
 }
 
 export async function generarDocxF19Action(rondaId: string) {
-  await requireEditor()
-  const [acta, panel] = await Promise.all([getActaInicio(rondaId), getPanelSgc(rondaId)])
-  if (!acta || !panel) throw new Error('Acta o ronda no disponible.')
-  const bytes = await crearActaInicioDocx({
-    rondaCodigo: panel.ronda.codigo,
-    rondaNombre: panel.ronda.nombre,
-    fecha: acta.fecha,
-    lugar: acta.lugar,
-    textoInicio: acta.textoInicio,
-    firmantes: acta.firmantes,
-    equipos: acta.equipos,
-  })
-  const contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-  const fileName = `F-PSEA-19_${panel.ronda.codigo}.docx`
-  const { archivoId } = await subirArchivoServidor({
-    nombre: fileName,
-    mimeType: contentType,
-    contenido: bytes,
-    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-19') },
-  })
+  let archivoId: string | undefined
   try {
+    await requireEditor()
+    const [acta, panel] = await Promise.all([getActaInicio(rondaId), getPanelSgc(rondaId)])
+    if (!acta || !panel) throw new Error('Acta o ronda no disponible.')
+    const bytes = await crearActaInicioDocx({
+      rondaCodigo: panel.ronda.codigo,
+      rondaNombre: panel.ronda.nombre,
+      fecha: acta.fecha,
+      lugar: acta.lugar,
+      textoInicio: acta.textoInicio,
+      firmantes: acta.firmantes,
+      equipos: acta.equipos,
+    })
+    const contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const fileName = `F-PSEA-19_${panel.ronda.codigo}.docx`
+    const archivo = await subirArchivoServidor({
+      nombre: fileName,
+      mimeType: contentType,
+      contenido: bytes,
+      destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-19') },
+    })
+    archivoId = archivo.archivoId
     await registrarArchivoActaInicio({ actaId: acta._id, archivoId, fileName, contentType, size: bytes.byteLength, tipo: 'docx' })
+    revalidatePath(path(rondaId))
+    return { ok: true as const }
   } catch (error) {
+    unstable_rethrow(error)
     await retirarArchivoHuerfano(archivoId, 'f-psea-19/docx')
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible generar el DOCX del acta.') }
   }
-  revalidatePath(path(rondaId))
 }

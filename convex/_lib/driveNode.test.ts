@@ -211,3 +211,9 @@ describe('driveNode (Convex)', () => {
     expect(r.trashed).toBe(true)
   })
 })
+
+test('los dos nombres públicos del error HTTP de Drive comparten la misma clase', () => {
+  const error = new DriveNodeHttpError(404, 'No encontrado')
+  expect(error).toBeInstanceOf(DriveHttpError)
+  expect(error.status).toBe(404)
+})

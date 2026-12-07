@@ -50,13 +50,15 @@ describe('F-PSEA-19 actions: compensación de archivos', () => {
         contentType: 'application/pdf',
         size: 100,
       }),
-    ).rejects.toThrow(/Acta no encontrada/)
+    ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/Acta no encontrada/) })
     expect(m.retirar).toHaveBeenCalledWith('pdf-subido-1', { soloSinVincular: true })
   })
 
   test('generarDocxF19Action: si falla registrarArchivoActaInicio tras subir el DOCX, retira el DOCX generado', async () => {
-    m.registrarArchivoActaInicio.mockRejectedValue(new Error('Complete exactamente dos organizadores antes de generar.'))
-    await expect(generarDocxF19Action('ronda1')).rejects.toThrow(/dos organizadores/)
+    m.registrarArchivoActaInicio.mockRejectedValue(Object.assign(new Error('[Request ID: abc] Server Error'), {
+      data: { codigo: 400, mensaje: 'Complete exactamente dos organizadores antes de generar.' },
+    }))
+    await expect(generarDocxF19Action('ronda1')).resolves.toEqual({ ok: false, error: 'Complete exactamente dos organizadores antes de generar.' })
     expect(m.retirar).toHaveBeenCalledWith('docx-subido-1', { soloSinVincular: true })
   })
 
@@ -64,4 +66,10 @@ describe('F-PSEA-19 actions: compensación de archivos', () => {
     await generarDocxF19Action('ronda1')
     expect(m.retirar).not.toHaveBeenCalled()
   })
+})
+
+test('generar DOCX devuelve un respaldo cuando Convex envía un error opaco antes de subir', async () => {
+  m.getActaInicio.mockRejectedValueOnce(new Error('[Request ID: abc] Server Error'))
+  await expect(generarDocxF19Action('ronda1')).resolves.toEqual({ ok: false, error: 'No fue posible generar el DOCX del acta.' })
+  expect(m.retirar).not.toHaveBeenCalled()
 })

@@ -265,3 +265,29 @@ describe('SubidaArchivo', () => {
     expect(iniciar).not.toHaveBeenCalled()
   })
 })
+
+test('durante el registro final muestra un estado enfocado y devuelve el error de la acción', async () => {
+  let responder!: (respuesta: Response) => void
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { responder = resolve })))
+  let registrar!: (resultado: { ok: false; error: string }) => void
+  const onSubido = () => new Promise<{ ok: false; error: string }>((resolve) => { registrar = resolve })
+  render(<SubidaArchivo iniciar={async () => ({ uploadId: 'archREGISTRO001', tamanoTrozo: 256 * 1024 })} onSubido={onSubido} />)
+
+  const input = screen.getByLabelText('Subir archivo') as HTMLInputElement
+  fireEvent.change(input, { target: { files: [archivo('acta.pdf')] } })
+  const cancelar = await screen.findByRole('button', { name: 'Cancelar' })
+  await waitFor(() => expect(document.activeElement).toBe(cancelar))
+  await waitFor(() => expect(responder).toBeTypeOf('function'))
+  responder(Response.json({ completo: true, archivoId: 'archREGISTRO001', url: '/api/archivos/archREGISTRO001' }))
+
+  const estado = await screen.findByText('Registrando… acta.pdf')
+  expect(estado.getAttribute('role')).toBe('status')
+  await waitFor(() => expect(document.activeElement).toBe(estado))
+  expect(screen.queryByRole('button', { name: 'Cancelar' })).toBeNull()
+  expect(input.disabled).toBe(true)
+
+  registrar({ ok: false, error: 'La subida caducó.' })
+  expect((await screen.findByRole('alert')).textContent).toContain('La subida caducó.')
+  expect(input.disabled).toBe(false)
+  await waitFor(() => expect(document.activeElement).toBe(input))
+})

@@ -1,3 +1,4 @@
+import { ConvexError } from 'convex/values'
 import { GoogleDriveHttpError } from '@/server/google-drive'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -16,14 +17,15 @@ const { subirBytesADrive, trashGoogleDriveFile } = vi.hoisted(() => ({
   subirBytesADrive: vi.fn<(args: unknown) => Promise<{ complete: true; fileId: string; size: number }>>(async () => ({ complete: true as const, fileId: 'drive-evidencia-01', size: 5 })),
   trashGoogleDriveFile: vi.fn<(id: string) => Promise<undefined>>(async () => undefined),
 }))
-vi.mock('./index', () => ({
+vi.mock('./index', async (original) => ({
+  ...(await original<typeof import('./index')>()),
   getConvex: () => ({
     mutation: vi.fn(async (ref: unknown, args: Record<string, unknown>) => {
       const nombre = getFunctionName(ref as never)
       estado.llamadas.push({ nombre, args })
       if (nombre === 'agent/index:crearArchivoEvidencia') return { archivoId: 'arch-ag', rondaCodigo: 'R-AG' }
       if (nombre === 'agent/index:registrarEvidenciaArchivo') {
-        if (estado.fallarRegistro) throw new Error('Serie de evidencia no encontrada.')
+        if (estado.fallarRegistro) throw new Error('[Request ID: abc] Server Error')
         return 'version-1'
       }
       if (nombre === 'agent/index:descartarArchivoEvidencia') {
@@ -103,7 +105,7 @@ describe('API de agentes: archivos', () => {
   test('si el registro falla y el descarte se confirma: manda el binario a la papelera y confirma', async () => {
     estado.fallarRegistro = true
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
-    expect(r.status).toBe(400)
+    expect(r.status).toBe(500)
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:confirmarPapeleraEvidencia')
     expect(trashGoogleDriveFile).toHaveBeenCalledWith('drive-evidencia-01')
@@ -113,7 +115,7 @@ describe('API de agentes: archivos', () => {
     estado.fallarRegistro = true
     estado.respuestaDescarte = { descartado: false, motivo: 'ya_activo' }
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion('%PDF-'))
-    expect(r.status).toBe(400)
+    expect(r.status).toBe(500)
     expect(llamadas.map((l) => l.nombre)).toContain('agent/index:descartarArchivoEvidencia')
     expect(trashGoogleDriveFile).not.toHaveBeenCalled()
   })
@@ -151,4 +153,25 @@ describe('API de agentes: archivos', () => {
     const r = await subirEvidenciaAgente('k'.repeat(40), 'serie-1', peticion(new Uint8Array([1]), { 'x-nombre-archivo': '' }))
     expect(r.status).toBe(400)
   })
+})
+
+test('el agente conserva el estado HTTP de un ConvexError y reserva 500 para fallos opacos', async () => {
+  const url = new Request('https://app.test/descarga')
+  const error = new ConvexError({ codigo: 403, mensaje: 'Permiso requerido.' })
+  error.message = '[Request ID: abc] Server Error'
+  estado.errorDescarga = error
+  const respuesta = await descargarEvidenciaAgente('k'.repeat(40), 'version-1', url)
+  expect(respuesta.status).toBe(403)
+  expect(await respuesta.json()).toEqual({ error: 'forbidden', message: 'Permiso requerido.' })
+  estado.errorDescarga = new Error('[Request ID: abc] Server Error')
+  expect((await descargarEvidenciaAgente('k'.repeat(40), 'version-1', url)).status).toBe(500)
+})
+
+test('una API key inválida en la ruta binaria conserva unauthorized y message', async () => {
+  const error = new ConvexError({ codigo: 401, mensaje: 'API key invalida.' })
+  error.message = '[Request ID: abc] Server Error'
+  estado.errorDescarga = error
+  const respuesta = await descargarEvidenciaAgente('key-invalida', 'version-1', new Request('https://app.test/descarga'))
+  expect(respuesta.status).toBe(401)
+  expect(await respuesta.json()).toEqual({ error: 'unauthorized', message: 'API key invalida.' })
 })

@@ -1,5 +1,9 @@
 'use server'
 
+import { mensajeErrorArchivo } from '@/lib/archivos'
+
+import { unstable_rethrow } from 'next/navigation'
+
 import { requireAdminAuth } from '@/server/auth'
 import { iniciarSubidaSegura } from '@/server/files'
 import { getRonda, getParticipanteRondaResumen } from '@/server/rondas'
@@ -43,9 +47,8 @@ export async function adminGuardarListasAction(
   analizadores: AnalizadorInput[],
   instrumentos: InstrumentoInput[]
 ): Promise<{ ok?: boolean; error?: string }> {
-  await requireAdminAuth()
-
   try {
+    await requireAdminAuth()
     await Promise.all([
       adminReplaceAcompanantes(fichaId, acompanantes),
       adminReplaceAnalizadores(fichaId, analizadores),
@@ -53,7 +56,8 @@ export async function adminGuardarListasAction(
     ])
     return { ok: true }
   } catch (e) {
-    return { error: e instanceof Error ? e.message : 'Error al guardar listas' }
+    unstable_rethrow(e)
+    return { ok: false, error: mensajeErrorArchivo(e, 'No fue posible guardar las listas.') }
   }
 }
 
@@ -61,24 +65,29 @@ export async function adminGuardarListasAction(
 export async function adminIniciarSubidaArlAction(
   rondaParticipanteId: string,
   meta: { nombre: string; mimeType: string; tamano: number }
-): Promise<{ uploadId: string; tamanoTrozo: number } | { error: string }> {
-  await requireAdminAuth()
-  const resumen = await getParticipanteRondaResumen(rondaParticipanteId)
-  if (!resumen) return { error: 'Participante no encontrado.' }
-  const rondaId = resumen.ronda_id
-  const ronda = rondaId ? await getRonda(rondaId) : null
-  // Misma regla que `adminReplaceAcompanantes` en `convex/fichas/index.ts` (`assertRondaActiva`).
-  if (!ronda) return { error: 'Ronda no encontrada' }
-  if (ronda.estado !== 'activa') return { error: 'La ronda no está activa y no admite edición' }
-  return iniciarSubidaSegura({
-    ...meta,
-    tiposPermitidos: ['application/pdf'],
-    tamanoMaximo: MAX_ACOMPANANTE_PDF_SIZE,
-    destino: {
-      visibilidad: 'participante',
-      rondaId,
-      rondaParticipanteId,
-      ruta: ['Rondas', ronda.codigo, 'Fichas', 'Seguridad social y ARL'],
-    },
-  })
+): Promise<{ uploadId: string; tamanoTrozo: number } | { ok?: false; error: string }> {
+  try {
+    await requireAdminAuth()
+    const resumen = await getParticipanteRondaResumen(rondaParticipanteId)
+    if (!resumen) return { error: 'Participante no encontrado.' }
+    const rondaId = resumen.ronda_id
+    const ronda = rondaId ? await getRonda(rondaId) : null
+    // Misma regla que `adminReplaceAcompanantes` en `convex/fichas/index.ts` (`assertRondaActiva`).
+    if (!ronda) return { error: 'Ronda no encontrada' }
+    if (ronda.estado !== 'activa') return { error: 'La ronda no está activa y no admite edición' }
+    return await iniciarSubidaSegura({
+      ...meta,
+      tiposPermitidos: ['application/pdf'],
+      tamanoMaximo: MAX_ACOMPANANTE_PDF_SIZE,
+      destino: {
+        visibilidad: 'participante',
+        rondaId,
+        rondaParticipanteId,
+        ruta: ['Rondas', ronda.codigo, 'Fichas', 'Seguridad social y ARL'],
+      },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida del soporte ARL.') }
+  }
 }

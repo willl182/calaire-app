@@ -10,7 +10,7 @@ import { importPtScoreDraft, previewPtScoreImport, publishPtResults, registrarPt
 import { rutaDeRonda } from '@/server/archivos-rutas'
 import { retirarArchivoHuerfano } from '@/server/archivos-compensacion'
 import { iniciarSubidaSegura, infoArchivoSubido } from '@/server/files'
-import { TAMANO_MAXIMO_CSV_PUNTAJES } from '@/lib/archivos'
+import { mensajeErrorArchivo, TAMANO_MAXIMO_CSV_PUNTAJES } from '@/lib/archivos'
 import { parsePtScoresCsv } from '@/server/rondas/pt-scores-csv'
 
 async function admin() { const auth = await requireAuth(); if (!isAdmin(auth)) redirect('/denied?reason=role') }
@@ -23,7 +23,9 @@ export async function importPtScoresAction(formData: FormData) {
     const file = formData.get('csv')
     if (!(file instanceof File) || file.size === 0) throw new Error('Seleccione un CSV.')
     if (file.size > TAMANO_MAXIMO_CSV_PUNTAJES) throw new Error('El CSV excede el máximo de 3 MB.')
-    const parsed = parsePtScoresCsv(await file.text())
+    const textoCsv = await file.text()
+    if (textoCsv.includes('\0')) throw new Error('El CSV contiene bytes nulos. Guarde el archivo como UTF-8 e intente de nuevo.')
+    const parsed = parsePtScoresCsv(textoCsv)
     if (parsed.errors.length) throw new Error(parsed.errors.slice(0, 5).map((error) => `Fila ${error.fila}, ${error.campo}: ${error.mensaje}`).join(' | '))
     const preview = await previewPtScoreImport(rondaId, parsed.rows)
     if (preview.errores.length) throw new Error(preview.errores.slice(0, 5).map((error) => `Fila ${error.fila}, ${error.campo}: ${error.mensaje}`).join(' | '))
@@ -32,7 +34,7 @@ export async function importPtScoresAction(formData: FormData) {
     redirect(url(rondaId, 'success', `${parsed.rows.length} puntajes importados como borrador.`))
   } catch (error) {
     if (error && typeof error === 'object' && 'digest' in error) throw error
-    redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo importar el CSV.'))
+    redirect(url(rondaId, 'error', mensajeErrorArchivo(error, 'No se pudo importar el CSV.')))
   }
 }
 
@@ -50,19 +52,24 @@ export async function uploadPtReportAction(formData: FormData) {
   } catch (error) {
     if (error && typeof error === 'object' && 'digest' in error) throw error
     await retirarArchivoHuerfano(archivoId, 'resultados')
-    redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo subir el informe.'))
+    redirect(url(rondaId, 'error', mensajeErrorArchivo(error, 'No se pudo subir el informe.')))
   }
 }
 
 /** F4 (punto 2): prepara la subida por trozos del informe general (PDF interno hasta publicar, máx. 20 MB). */
 export async function iniciarSubidaInformePtAction(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
-  await admin()
-  return iniciarSubidaSegura({
-    ...meta,
-    tiposPermitidos: ['application/pdf'],
-    tamanoMaximo: 20 * 1024 * 1024,
-    destino: { visibilidad: 'interna', rondaId, entidadTipo: 'ptEvaluaciones', ruta: await rutaDeRonda(rondaId, 'Resultados PT') },
-  })
+  try {
+    await admin()
+    return await iniciarSubidaSegura({
+      ...meta,
+      tiposPermitidos: ['application/pdf'],
+      tamanoMaximo: 20 * 1024 * 1024,
+      destino: { visibilidad: 'interna', rondaId, entidadTipo: 'ptEvaluaciones', ruta: await rutaDeRonda(rondaId, 'Resultados PT') },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida del informe.') }
+  }
 }
 
 export async function publishPtResultsAction(formData: FormData) {
@@ -75,7 +82,7 @@ export async function publishPtResultsAction(formData: FormData) {
     redirect(url(rondaId, 'success', 'Resultados publicados de forma irreversible.'))
   } catch (error) {
     if (error && typeof error === 'object' && 'digest' in error) throw error
-    redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudo publicar.'))
+    redirect(url(rondaId, 'error', mensajeErrorArchivo(error, 'No se pudo publicar.')))
   }
 }
 

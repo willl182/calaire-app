@@ -8,7 +8,7 @@ import { descartarArchivoSubidoAction } from '@/app/_acciones/archivos'
 type Props = {
   /** Server action que llama a `iniciarSubida` con el destino (carpeta y permisos) decidido en el servidor. */
   iniciar: (meta: { nombre: string; mimeType: string; tamano: number }) => Promise<ResultadoInicio>
-  onSubido?: (resultado: SubidaCompleta & { nombre: string; mimeType: string; tamano: number }) => void | Promise<void>
+  onSubido?: (resultado: SubidaCompleta & { nombre: string; mimeType: string; tamano: number }) => void | { ok: false; error: string } | Promise<void | { ok: false; error: string }>
   /** Se ejecuta en cuanto el usuario elige un archivo nuevo (antes de validar o subir). */
   onSeleccion?: () => void
   /** Notifica cuando comienza o termina una subida en curso. */
@@ -22,6 +22,8 @@ type Props = {
   ariaDescribedBy?: string
   /** Nombre accesible del selector cuando no hay texto visible que lo describa. */
   ariaLabel?: string
+  ariaRequired?: boolean
+  ariaInvalid?: boolean
   /** Id del `<input type="file">` (para enfocarlo desde fuera). */
   inputId?: string
 }
@@ -29,6 +31,7 @@ type Props = {
 type Estado =
   | { tipo: 'inactivo' }
   | { tipo: 'subiendo'; nombre: string; enviados: number; total: number }
+  | { tipo: 'registrando'; nombre: string }
   | { tipo: 'listo'; nombre: string }
   | { tipo: 'error'; mensaje: string }
 
@@ -45,17 +48,23 @@ export function SubidaArchivo({
   className,
   ariaDescribedBy,
   ariaLabel,
+  ariaRequired,
+  ariaInvalid,
   inputId,
 }: Props) {
   const autoId = useId()
   const id = inputId ?? autoId
+  const errorId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const cancelarRef = useRef<HTMLButtonElement>(null)
+  const estadoRef = useRef<HTMLParagraphElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const estabaSubiendo = useRef(false)
   const devolverFocoAlSelector = useRef(false)
   const [estado, setEstado] = useState<Estado>({ tipo: 'inactivo' })
   const subiendo = estado.tipo === 'subiendo'
+  const registrando = estado.tipo === 'registrando'
+  const ocupado = subiendo || registrando
 
   useEffect(() => {
     if (subiendo) {
@@ -69,13 +78,18 @@ export function SubidaArchivo({
     }
     estabaSubiendo.current = false
     if (!devolverFocoAlSelector.current) return
+    if (registrando) {
+      estadoRef.current?.focus()
+      return
+    }
 
     const activo = document.activeElement
     const focoEnOtroControl =
       activo !== null &&
       activo !== document.body &&
       activo !== document.documentElement &&
-      activo !== inputRef.current
+      activo !== inputRef.current &&
+      activo !== estadoRef.current
     if (focoEnOtroControl) {
       devolverFocoAlSelector.current = false
       return
@@ -96,7 +110,7 @@ export function SubidaArchivo({
     }
     document.addEventListener('focusin', alCambiarFoco)
     return () => document.removeEventListener('focusin', alCambiarFoco)
-  }, [subiendo, disabled])
+  }, [subiendo, registrando, disabled])
 
   useEffect(() => () => {
     abortRef.current?.abort()
@@ -143,7 +157,12 @@ export function SubidaArchivo({
         finalizar({ tipo: 'error', mensaje: 'Subida cancelada.' })
         return
       }
-      await onSubido?.({ ...subido, nombre: archivo.name, mimeType: inferirMimeType(archivo.name, archivo.type), tamano: archivo.size })
+      abortRef.current = null
+      if (onSubido) {
+        finalizar({ tipo: 'registrando', nombre: archivo.name })
+        const resultado = await onSubido({ ...subido, nombre: archivo.name, mimeType: inferirMimeType(archivo.name, archivo.type), tamano: archivo.size })
+        if (resultado?.ok === false) throw new Error(resultado.error)
+      }
       finalizar({ tipo: 'listo', nombre: archivo.name })
     } catch (error) {
       const mensaje = error instanceof Error && error.message ? error.message : 'No fue posible subir el archivo.'
@@ -172,6 +191,7 @@ export function SubidaArchivo({
   // F4 (#17, WCAG 2.5.3): el nombre accesible empieza por el texto visible del botón.
   const nombreAccesible = ariaLabel ? (ariaLabel.startsWith(etiqueta) ? ariaLabel : `${etiqueta}: ${ariaLabel}`) : undefined
 
+  const descripcionAccesible = [ariaDescribedBy, estado.tipo === 'error' ? errorId : null].filter(Boolean).join(' ') || undefined
   const porcentaje = estado.tipo === 'subiendo' && estado.total > 0 ? Math.round((estado.enviados / estado.total) * 100) : 0
 
   return (
@@ -182,9 +202,11 @@ export function SubidaArchivo({
           id={id}
           type="file"
           accept={accept}
-          aria-describedby={ariaDescribedBy}
+          aria-describedby={descripcionAccesible}
           aria-label={nombreAccesible}
-          disabled={disabled || subiendo}
+          aria-required={ariaRequired}
+          aria-invalid={ariaInvalid || estado.tipo === 'error'}
+          disabled={disabled || ocupado}
           className="peer sr-only"
           onChange={(event) => {
             const archivo = event.currentTarget.files?.[0]
@@ -194,7 +216,7 @@ export function SubidaArchivo({
         <label
           htmlFor={id}
           className={`btn-outline min-h-[44px] shrink-0 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--focus-outline)] ${
-            disabled || subiendo ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+            disabled || ocupado ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
           }`}
         >
           {etiqueta}
@@ -208,17 +230,19 @@ export function SubidaArchivo({
       {subiendo ? (
         <progress className="h-2 w-full" max={100} value={porcentaje} aria-label={`Progreso de la subida de ${estado.nombre}`} />
       ) : null}
-      <p className="min-w-0 text-sm text-[var(--foreground-muted)]" aria-live="polite" role="status">
+      <p ref={estadoRef} tabIndex={registrando ? -1 : undefined} className="min-w-0 text-sm text-[var(--foreground-muted)]" aria-live="polite" role="status">
         {estado.tipo === 'subiendo'
           ? `Subiendo ${estado.nombre}: ${porcentaje} % (${formatearTamano(estado.enviados)} de ${formatearTamano(estado.total)})`
-          : estado.tipo === 'listo'
-            ? `${estado.nombre} se subió correctamente.`
-            : estado.tipo === 'error'
-              ? null
-              : 'Ningún archivo seleccionado'}
+          : estado.tipo === 'registrando'
+            ? `Registrando… ${estado.nombre}`
+            : estado.tipo === 'listo'
+              ? `${estado.nombre} se subió correctamente.`
+              : estado.tipo === 'error'
+                ? null
+                : 'Ningún archivo seleccionado'}
       </p>
       {estado.tipo === 'error' ? (
-        <p className="text-sm text-[var(--danger,#b91c1c)]" role="alert">
+        <p id={errorId} className="text-sm text-[var(--danger,#b91c1c)]" role="alert">
           {estado.mensaje}
         </p>
       ) : null}

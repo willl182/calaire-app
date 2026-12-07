@@ -1,3 +1,4 @@
+import { proyectarRonda } from '../rondas/state'
 import { v } from 'convex/values'
 import { defineAgentQuery } from './definitions'
 import { requireAgentAdmin } from './shared'
@@ -26,7 +27,7 @@ export const getPanelSgcDefinition = defineAgentQuery({
         return { serieId: serie._id, vigente }
       })
     )
-    return { ronda, plan, revision, hitos, series, justificaciones, versiones, snapshots, audit }
+    return { ronda: proyectarRonda(ronda), plan, revision, hitos, series, justificaciones, versiones, snapshots, audit }
   },
 })
 

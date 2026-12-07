@@ -1,3 +1,4 @@
+import { proyectarRonda } from '../rondas/state'
 import { v } from 'convex/values'
 import { defineAgentQuery } from './definitions'
 import { requireAgentAuth, contaminanteIdx, PENDING_PREFIX } from './shared'
@@ -19,7 +20,7 @@ export const listRondasDefinition = defineAgentQuery({
           .withIndex('by_ronda', (q) => q.eq('rondaId', ronda._id))
           .collect()
         return {
-          ...ronda,
+          ...proyectarRonda(ronda),
           contaminantes,
           participantes_planeados: participantes.length,
           participantes_asignados: participantes.filter((p) => !p.workosUserId.startsWith(PENDING_PREFIX)).length,
@@ -41,7 +42,7 @@ export const getRondaDefinition = defineAgentQuery({
       .withIndex('by_ronda', (q) => q.eq('rondaId', id))
       .collect()
     contaminantes.sort((a, b) => contaminanteIdx(a.contaminante) - contaminanteIdx(b.contaminante))
-    return { ...ronda, contaminantes }
+    return { ...proyectarRonda(ronda), contaminantes }
   },
 })
 
@@ -59,6 +60,6 @@ export const getRondaByCodigoDefinition = defineAgentQuery({
       .withIndex('by_ronda', (q) => q.eq('rondaId', ronda._id))
       .collect()
     contaminantes.sort((a, b) => contaminanteIdx(a.contaminante) - contaminanteIdx(b.contaminante))
-    return { ...ronda, contaminantes }
+    return { ...proyectarRonda(ronda), contaminantes }
   },
 })

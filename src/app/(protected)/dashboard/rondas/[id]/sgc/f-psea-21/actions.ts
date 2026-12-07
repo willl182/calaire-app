@@ -1,6 +1,9 @@
 'use server'
 
+import { LIMITE_BYTES_EXPEDIENTE_ZIP, mensajeErrorArchivo } from '@/lib/archivos'
+
 import { resolverDescargaSgc } from '@/server/sgc/descargas'
+import { unstable_rethrow } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { canEditSgcMaestro, isAdmin, requireAuth } from '@/server/auth'
 import {
@@ -56,40 +59,59 @@ export async function guardarInstrumentoAction(rondaId: string, formData: FormDa
 }
 
 export async function eliminarInstrumentoAction(rondaId: string, itemId: string) {
-  await requireEditor()
-  await eliminarInstrumentoRonda(itemId)
-  revalidatePath(path(rondaId))
+  try {
+    await requireEditor()
+    await eliminarInstrumentoRonda(itemId)
+    revalidatePath(path(rondaId))
+    return { ok: true as const }
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible eliminar el instrumento.') }
+  }
 }
 
 /** F2: prepara la subida por trozos de una foto de instrumento (JPEG o PNG, máx. 10 MB). */
 export async function iniciarSubidaF21Action(rondaId: string, meta: { nombre: string; mimeType: string; tamano: number }) {
-  await requireEditor()
-  return iniciarSubidaSegura({
-    ...meta,
-    tiposPermitidos: ['image/jpeg', 'image/png'],
-    tamanoMaximo: 10 * 1024 * 1024,
-    destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-21', 'Fotos') },
-  })
+  try {
+    await requireEditor()
+    return await iniciarSubidaSegura({
+      ...meta,
+      tiposPermitidos: ['image/jpeg', 'image/png'],
+      tamanoMaximo: 10 * 1024 * 1024,
+      destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-21', 'Fotos') },
+    })
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible preparar la subida de la foto.') }
+  }
 }
 
 export async function registrarFotoF21Action(rondaId: string, args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; archivoId: string; fileName: string; contentType: string; size: number }) {
-  await requireEditor()
   try {
+    await requireEditor()
     await registrarFotoInstrumentoRonda(args)
   } catch (error) {
+    unstable_rethrow(error)
     await retirarArchivoHuerfano(args.archivoId, 'f-psea-21/foto')
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible registrar la foto.') }
   }
   revalidatePath(path(rondaId))
+  return { ok: true as const }
 }
 
 export async function retirarFotoF21Action(rondaId: string, itemId: string, tipoFoto: 'general' | 'placa_serial') {
-  await requireEditor()
-  const archivoRetirado = await retirarFotoInstrumentoRonda(itemId, tipoFoto)
-  // El retiro lógico + `papeleraPendiente` ya ocurrió en la mutación; aquí intentamos
-  // mandar a la papelera de Drive de inmediato (si falla, el cron reintenta).
-  if (archivoRetirado) await retirar(archivoRetirado).catch((error) => console.error('[F-PSEA-21] no se retiró la foto', error))
-  revalidatePath(path(rondaId))
+  try {
+    await requireEditor()
+    const archivoRetirado = await retirarFotoInstrumentoRonda(itemId, tipoFoto)
+    // El retiro lógico + `papeleraPendiente` ya ocurrió en la mutación; aquí intentamos
+    // mandar a la papelera de Drive de inmediato (si falla, el cron reintenta).
+    if (archivoRetirado) await retirar(archivoRetirado).catch((error) => console.error('[F-PSEA-21] no se retiró la foto', error))
+    revalidatePath(path(rondaId))
+    return { ok: true as const }
+  } catch (error) {
+    unstable_rethrow(error)
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible retirar la foto.') }
+  }
 }
 
 export async function enviarValidacionF21Action(rondaId: string, relacionId: string, tecnicoNombre: string) {
@@ -121,7 +143,8 @@ async function descargarFoto(url: string | null | undefined, contentType: string
     const origen = foto?.archivoId ? `/api/archivos/${foto.archivoId}` : foto?.storageUrl
     if (!origen || foto?.mimeType !== contentType) throw new Error('La foto cambió durante la exportación.')
     return leerContenidoDeUrl(origen)
-  })().catch(() => {
+  })().catch((error) => {
+    unstable_rethrow(error)
     throw new Error('No fue posible descargar una foto de instrumento.')
   })
   return {
@@ -131,31 +154,41 @@ async function descargarFoto(url: string | null | undefined, contentType: string
 }
 
 export async function generarExportacionesF21Action(rondaId: string) {
-  await requireEditor()
-  const [relacion, panel] = await Promise.all([getRelacionInstrumentosRonda(rondaId), getPanelSgc(rondaId)])
-  if (!relacion || !panel) throw new Error('Relación o ronda no disponible.')
-  if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
-  const items = await Promise.all(relacion.items.map(async (item: typeof relacion.items[number]) => ({
-    ...item,
-    fotoGeneral: await descargarFoto(item.fotoGeneralUrl, item.fotoGeneralContentType),
-    fotoPlaca: await descargarFoto(item.fotoPlacaUrl, item.fotoPlacaContentType),
-  })))
-  const data = {
-    rondaCodigo: panel.ronda.codigo,
-    rondaNombre: panel.ronda.nombre,
-    revision: relacion.revision,
-    tecnicoNombre: relacion.tecnicoNombre,
-    coordinadorNombre: relacion.coordinadorNombre,
-    items,
-  }
-  const outputs = {
-    pdf: { bytes: await crearInstrumentosPdf(data), contentType: 'application/pdf', fileName: `F-PSEA-21_${panel.ronda.codigo}_rev${relacion.revision}.pdf` },
-    xlsx: { bytes: await crearInstrumentosXlsx(data.items), contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', fileName: `F-PSEA-21_${panel.ronda.codigo}_rev${relacion.revision}.xlsx` },
-  }
-  const almacenados = {} as Record<keyof typeof outputs, { archivoId: string; fileName: string; contentType: string; size: number }>
   const subidos: string[] = []
-  const ruta = await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-21')
   try {
+    await requireEditor()
+    const [relacion, panel] = await Promise.all([getRelacionInstrumentosRonda(rondaId), getPanelSgc(rondaId)])
+    if (!relacion || !panel) throw new Error('Relación o ronda no disponible.')
+    if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
+    let bytesFotos = 0
+    const items = []
+    for (const item of relacion.items) {
+      const fotoGeneral = await descargarFoto(item.fotoGeneralUrl, item.fotoGeneralContentType)
+      bytesFotos += fotoGeneral.bytes.byteLength
+      if (bytesFotos > LIMITE_BYTES_EXPEDIENTE_ZIP) {
+        return { ok: false as const, error: 'Las fotos superan el límite total de 50 MB para exportar F-PSEA-21.' }
+      }
+      const fotoPlaca = await descargarFoto(item.fotoPlacaUrl, item.fotoPlacaContentType)
+      bytesFotos += fotoPlaca.bytes.byteLength
+      if (bytesFotos > LIMITE_BYTES_EXPEDIENTE_ZIP) {
+        return { ok: false as const, error: 'Las fotos superan el límite total de 50 MB para exportar F-PSEA-21.' }
+      }
+      items.push({ ...item, fotoGeneral, fotoPlaca })
+    }
+    const data = {
+      rondaCodigo: panel.ronda.codigo,
+      rondaNombre: panel.ronda.nombre,
+      revision: relacion.revision,
+      tecnicoNombre: relacion.tecnicoNombre,
+      coordinadorNombre: relacion.coordinadorNombre,
+      items,
+    }
+    const outputs = {
+      pdf: { bytes: await crearInstrumentosPdf(data), contentType: 'application/pdf', fileName: `F-PSEA-21_${panel.ronda.codigo}_rev${relacion.revision}.pdf` },
+      xlsx: { bytes: await crearInstrumentosXlsx(data.items), contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', fileName: `F-PSEA-21_${panel.ronda.codigo}_rev${relacion.revision}.xlsx` },
+    }
+    const almacenados = {} as Record<keyof typeof outputs, { archivoId: string; fileName: string; contentType: string; size: number }>
+    const ruta = await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-21')
     for (const tipo of ['pdf', 'xlsx'] as const) {
       const output = outputs[tipo]
       const { archivoId } = await subirArchivoServidor({
@@ -173,9 +206,11 @@ export async function generarExportacionesF21Action(rondaId: string) {
       pdf: almacenados.pdf,
       xlsx: almacenados.xlsx,
     })
+    revalidatePath(path(rondaId))
+    return { ok: true as const }
   } catch (error) {
+    unstable_rethrow(error)
     await retirarArchivosHuerfanos(subidos, 'f-psea-21/exportaciones')
-    throw error
+    return { ok: false as const, error: mensajeErrorArchivo(error, 'No fue posible generar las exportaciones de F-PSEA-21.') }
   }
-  revalidatePath(path(rondaId))
 }

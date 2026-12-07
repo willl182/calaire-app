@@ -1,3 +1,5 @@
+import { errorArchivo } from '../archivos/servidor'
+import { proyectarRonda } from '../rondas/state'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
@@ -273,7 +275,7 @@ export const listExpedientesSgcConfig = {
           ...hitos.filter((hito) => hito.bloqueaCierre && hito.estado !== 'completado').map((hito) => `${hito.codigo} ${hito.nombre}`),
         ].slice(0, 6)
         return {
-          ronda,
+          ronda: proyectarRonda(ronda),
           progreso: Math.min(100, Math.round((completado / totalEsperado) * 100)),
           registros: registros.length,
           evidenciasVigentes: versiones.filter(Boolean).length,
@@ -374,15 +376,18 @@ export const registrarVersionOficialConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const documento = await ctx.db.get(args.documentoId)
-    if (!documento) throw new Error('Documento SGC no encontrado.')
-    if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) throw new Error('Tipo de archivo no permitido para documento SGC.')
+    if (!documento) throw errorArchivo(404, 'Documento SGC no encontrado.')
+    if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) throw errorArchivo(415, 'Tipo de archivo no permitido para documento SGC.')
+    if (!(args.size > 0 && args.size <= 10 * 1024 * 1024)) {
+      throw errorArchivo(400, 'El archivo está vacío o excede el límite de 10 MB.')
+    }
     exigirArchivoNuevo(args)
     await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
     const anteriores = await ctx.db.query('documentoSgcVersiones').withIndex('by_documentoId', (q) => q.eq('documentoId', args.documentoId)).collect()
     const now = Date.now()
     const version = args.version ?? Math.max(0, ...anteriores.map((item) => item.version ?? 0)) + 1
-    if (!Number.isInteger(version) || version < 1) throw new Error('La version debe ser un entero positivo.')
-    if (anteriores.some((item) => item.version === version)) throw new Error('Ya existe una version con ese numero para este documento.')
+    if (!Number.isInteger(version) || version < 1) throw errorArchivo(400, 'La version debe ser un entero positivo.')
+    if (anteriores.some((item) => item.version === version)) throw errorArchivo(409, 'Ya existe una version con ese numero para este documento.')
     if (args.estado === 'vigente') {
       for (const vigente of anteriores.filter((version) => version.estado === 'vigente')) {
         await ctx.db.patch(vigente._id, { estado: 'reemplazada', updatedAt: now, updatedBy: actor })

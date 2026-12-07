@@ -12,7 +12,10 @@ const m = vi.hoisted(() => ({
   addPtCaseDocument: vi.fn<(args: unknown) => Promise<string>>(async () => 'version-1'),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
+vi.mock('next/navigation', async (original) => ({
+  ...(await original<typeof import('next/navigation')>()),
+  redirect: vi.fn(),
+}))
 vi.mock('@/server/files', () => ({ iniciarSubidaSegura: m.iniciarSubidaSegura, infoArchivoSubido: m.infoArchivoSubido, retirar: m.retirar }))
 vi.mock('@/server/rondas', () => ({
   getRondaByCodigo: vi.fn(async () => ({ id: 'ronda-1', codigo: 'R-01' })),
@@ -48,11 +51,11 @@ beforeEach(() => {
 describe('iniciarSubidaCasoAction', () => {
   test('caso ajeno, de otra ronda o cerrado: error sin tocar Drive', async () => {
     m.caso = null
-    expect(await iniciarSubidaCasoAction('R-01', 'carpeta-basura', meta)).toEqual({ error: 'No tiene acceso a este caso.' })
+    expect(await iniciarSubidaCasoAction('R-01', 'carpeta-basura', meta)).toEqual({ ok: false, error: 'No tiene acceso a este caso.' })
     m.caso = { admin: false, caso: { rondaId: 'otra', estado: 'abierto', codigo: 'X' } }
-    expect(await iniciarSubidaCasoAction('R-01', 'c1', meta)).toEqual({ error: 'No tiene acceso a este caso.' })
+    expect(await iniciarSubidaCasoAction('R-01', 'c1', meta)).toEqual({ ok: false, error: 'No tiene acceso a este caso.' })
     m.caso = { admin: false, caso: { rondaId: 'ronda-1', estado: 'cerrado', codigo: 'X' } }
-    expect(await iniciarSubidaCasoAction('R-01', 'c1', meta)).toEqual({ error: 'El caso no admite documentos en este estado.' })
+    expect(await iniciarSubidaCasoAction('R-01', 'c1', meta)).toEqual({ ok: false, error: 'El caso no admite documentos en este estado.' })
     expect(m.iniciarSubidaSegura).not.toHaveBeenCalled()
   })
 
@@ -73,27 +76,50 @@ describe('uploadCaseDocumentAction', () => {
   })
 
   test('categoría inválida con archivo ya confirmado: no registra y retira el archivo sin vincular', async () => {
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos('archivo1234567890', 'inventada'))).rejects.toThrow(/Categoría inválida/)
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos('archivo1234567890', 'inventada'))).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/Categoría inválida/) })
     expect(m.addPtCaseDocument).not.toHaveBeenCalled()
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 
-  test('caso cerrado entre la subida y el envío: no registra y retira el archivo ya confirmado', async () => {
-    m.caso = { admin: false, caso: { rondaId: 'ronda-1', estado: 'cerrado', codigo: 'X' } }
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/no admite documentos/)
-    expect(m.addPtCaseDocument).not.toHaveBeenCalled()
+  test('caso cerrado entre la subida y el envío: Convex decide si admite la versión y se compensa un rechazo', async () => {
+    m.caso!.caso.estado = 'cerrado'
+    const mensaje = 'El caso no admite documentos en este estado.'
+    m.addPtCaseDocument.mockRejectedValueOnce(Object.assign(new Error('[Request ID: abc] Server Error'), { data: { codigo: 400, mensaje } }))
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toEqual({ ok: false, error: mensaje })
+    expect(m.addPtCaseDocument).toHaveBeenCalledOnce()
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 
   test('sin acceso al caso al enviar: retira el archivo propio sin vincular', async () => {
     m.caso = null
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/No tiene acceso/)
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/No tiene acceso/) })
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
 
   test('si el registro falla, retira el archivo subido', async () => {
     m.addPtCaseDocument.mockRejectedValue(new Error('El archivo no pertenece a este caso.'))
-    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toThrow(/no pertenece/)
+    await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/no pertenece/) })
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
   })
+})
+
+test('el reintento del registro de un caso en revisión no retira el archivo', async () => {
+  m.caso!.caso.estado = 'en_revision'
+  await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toEqual({ ok: true })
+  expect(m.addPtCaseDocument).toHaveBeenCalledOnce()
+  expect(m.retirar).not.toHaveBeenCalled()
+})
+
+test('un conflicto estructurado de vínculo conserva el mensaje y evita intentar retirar el archivo', async () => {
+  const mensaje = 'El archivo ya está registrado en una versión de otro documento o caso.'
+  m.addPtCaseDocument.mockRejectedValueOnce(Object.assign(new Error('[Request ID: abc] Server Error'), { data: { codigo: 409, mensaje } }))
+  await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).resolves.toEqual({ ok: false, error: mensaje })
+  expect(m.retirar).not.toHaveBeenCalled()
+})
+
+test('el registro relanza un redirect de Next antes de la compensación', async () => {
+  const redirect = Object.assign(new Error('NEXT_REDIRECT'), { digest: 'NEXT_REDIRECT;replace;/sign-in;307;' })
+  m.addPtCaseDocument.mockRejectedValueOnce(redirect)
+  await expect(uploadCaseDocumentAction('R-01', 'c1', datos())).rejects.toBe(redirect)
+  expect(m.retirar).not.toHaveBeenCalled()
 })

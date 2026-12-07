@@ -1,3 +1,4 @@
+import { errorArchivo } from '../archivos/servidor'
 import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirMetadatos, refArchivoArgs, retirarArchivoVinculado, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
@@ -149,10 +150,10 @@ export const registrarInformeGeneral = mutation({
   handler: async (ctx, args) => {
     const identity = await requireAdminIdentity(ctx)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', args.rondaId)).unique()
-    if (!evaluation || evaluation.estado === 'publicada') throw new ConvexError('Primero importe un borrador no publicado.')
-    if (args.contentType !== 'application/pdf' || args.size > 20 * 1024 * 1024) throw new ConvexError('Solo se admite PDF de máximo 20 MB.')
+    if (!evaluation || evaluation.estado === 'publicada') throw errorArchivo(409, 'Primero importe un borrador no publicado.')
+    if (args.contentType !== 'application/pdf' || args.size > 20 * 1024 * 1024) throw errorArchivo(400, 'Solo se admite PDF de máximo 20 MB.')
     exigirArchivoNuevo(args)
-    await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size }).catch((e: Error) => { throw new ConvexError(e.message) })
+    await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'ptEvaluaciones', entidadId: evaluation._id, rondaId: args.rondaId })
     if (evaluation.informeArchivoId && evaluation.informeArchivoId !== args.archivoId) {
       await retirarArchivoVinculado(ctx, evaluation.informeArchivoId, { entidadTipo: 'ptEvaluaciones', entidadId: evaluation._id })

@@ -104,6 +104,17 @@ describe('archivos: permisos de descarga', () => {
     expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
   })
 
+  test('un archivo migrado entrega metadatos de Drive sin resolver la URL firmada heredada', async () => {
+    const { t, admin, id } = await activo('interna')
+    await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(['heredado']))
+      await ctx.db.patch(id, { storageId })
+    })
+    expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toMatchObject({
+      proveedor: 'drive', storageUrl: null, cacheable: true,
+    })
+  })
+
   test('interna: solo coordinador', async () => {
     const { admin, userA, id } = await activo('interna')
     expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).not.toBeNull()

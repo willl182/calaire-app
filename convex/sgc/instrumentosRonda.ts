@@ -1,4 +1,4 @@
-import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirMetadatos, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
@@ -74,7 +74,7 @@ function evaluar(items: Array<{
 
 async function invalidar(ctx: MutationCtx, relacionId: Id<'sgcInstrumentosRonda'>, actor: string) {
   const relacion = await ctx.db.get(relacionId)
-  if (!relacion) throw new Error('Relacion no encontrada.')
+  if (!relacion) throw errorArchivo(404, 'Relacion no encontrada.')
   const now = Date.now()
   await ctx.db.patch(relacionId, {
     estado: relacion.estado === 'validado' ? 'requiere_ajustes' : 'borrador',
@@ -205,19 +205,21 @@ export const registrarFotoInstrumentoRondaConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const item = await ctx.db.get(args.itemId)
-    if (!item) throw new Error('Instrumento no encontrado.')
-    if (!['image/jpeg', 'image/png'].includes(args.contentType)) throw new Error('Foto debe ser JPEG o PNG.')
-    if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw new Error('Foto vacia o superior a 10 MB.')
+    if (!item) throw errorArchivo(404, 'Instrumento no encontrado.')
+    if (!['image/jpeg', 'image/png'].includes(args.contentType)) throw errorArchivo(415, 'Foto debe ser JPEG o PNG.')
+    if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw errorArchivo(400, 'Foto vacia o superior a 10 MB.')
     exigirArchivoNuevo(args)
     // H3 (punto 4b): contrasta también `stored.contentType` contra el registro `archivos` (evita registrar un PDF como foto).
     const stored = await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
     if (!stored.contentType || !['image/jpeg', 'image/png'].includes(stored.contentType)) {
-      throw new Error('El objeto almacenado debe ser JPEG o PNG.')
+      throw errorArchivo(415, 'El objeto almacenado debe ser JPEG o PNG.')
     }
+    const otraFoto = args.tipoFoto === 'general' ? item.fotoPlacaArchivoId : item.fotoGeneralArchivoId
+    if (args.archivoId && args.archivoId === otraFoto) throw errorArchivo(409, 'Cada tipo de foto requiere un archivo distinto.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id, rondaId: relacion.rondaId })
     const anteriorFoto = args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
-    if (anteriorFoto && anteriorFoto !== args.archivoId) {
+    if (anteriorFoto && anteriorFoto !== args.archivoId && anteriorFoto !== otraFoto) {
       await retirarArchivoVinculado(ctx, anteriorFoto, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id })
     }
     const storageId = null
@@ -291,7 +293,7 @@ export const eliminarInstrumentoRondaConfig = {
   handler: async (ctx, { itemId }) => {
     const actor = await requireSgcManage(ctx)
     const item = await ctx.db.get(itemId)
-    if (!item) throw new Error('Instrumento no encontrado.')
+    if (!item) throw errorArchivo(404, 'Instrumento no encontrado.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
     const duenoItem = { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id }
     await retirarArchivoVinculado(ctx, item.fotoGeneralArchivoId, duenoItem)
@@ -313,9 +315,11 @@ export const retirarFotoInstrumentoRondaConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const item = await ctx.db.get(args.itemId)
-    if (!item) throw new Error('Instrumento no encontrado.')
+    if (!item) throw errorArchivo(404, 'Instrumento no encontrado.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
-    const retirado = (args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId) ?? null
+    const seleccionada = args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
+    const otraFoto = args.tipoFoto === 'general' ? item.fotoPlacaArchivoId : item.fotoGeneralArchivoId
+    const retirado = seleccionada === otraFoto ? null : seleccionada ?? null
     await retirarArchivoVinculado(ctx, retirado, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id })
     await ctx.db.patch(item._id, args.tipoFoto === 'general'
       ? { fotoGeneralStorageId: null, fotoGeneralArchivoId: null, fotoGeneralFileName: null, updatedAt: Date.now(), updatedBy: actor }
@@ -349,18 +353,18 @@ export const registrarExportacionesInstrumentosConfig = {
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
     const relacion = await ctx.db.get(args.relacionId)
-    if (!relacion) throw new Error('Relacion no encontrada.')
-    if (relacion.estado !== 'validado') throw new Error('Valide la relacion antes de exportar.')
-    if (relacion.revision !== args.revision) throw new Error('La revision exportada no coincide con la revision vigente.')
-    if (!args.pdf.fileName.trim() || !args.xlsx.fileName.trim()) throw new Error('Nombre de exportacion obligatorio.')
+    if (!relacion) throw errorArchivo(404, 'Relacion no encontrada.')
+    if (relacion.estado !== 'validado') throw errorArchivo(409, 'Valide la relacion antes de exportar.')
+    if (relacion.revision !== args.revision) throw errorArchivo(409, 'La revision exportada no coincide con la revision vigente.')
+    if (!args.pdf.fileName.trim() || !args.xlsx.fileName.trim()) throw errorArchivo(400, 'Nombre de exportacion obligatorio.')
     exigirArchivoNuevo(args.pdf)
     exigirArchivoNuevo(args.xlsx)
-    if ((args.pdf.archivoId ?? args.pdf.storageId) === (args.xlsx.archivoId ?? args.xlsx.storageId)) throw new Error('PDF y XLSX deben ser archivos diferentes.')
-    if (args.pdf.contentType !== 'application/pdf') throw new Error('Tipo de archivo PDF invalido.')
+    if ((args.pdf.archivoId ?? args.pdf.storageId) === (args.xlsx.archivoId ?? args.xlsx.storageId)) throw errorArchivo(400, 'PDF y XLSX deben ser archivos diferentes.')
+    if (args.pdf.contentType !== 'application/pdf') throw errorArchivo(400, 'Tipo de archivo PDF invalido.')
     if (args.xlsx.contentType !== 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
-      throw new Error('Tipo de archivo XLSX invalido.')
+      throw errorArchivo(400, 'Tipo de archivo XLSX invalido.')
     }
-    if (args.pdf.size <= 0 || args.xlsx.size <= 0) throw new Error('Exportacion vacia.')
+    if (args.pdf.size <= 0 || args.xlsx.size <= 0) throw errorArchivo(400, 'Exportacion vacia.')
     const [storedPdf, storedXlsx, recurso] = await Promise.all([
       metadatosArchivo(ctx, args.pdf),
       metadatosArchivo(ctx, args.xlsx),
@@ -368,19 +372,19 @@ export const registrarExportacionesInstrumentosConfig = {
     ])
     if (!storedPdf) await exigirNoCaducadoPorCron(ctx, args.pdf.archivoId)
     if (!storedPdf || storedPdf.size !== args.pdf.size) {
-      throw new Error('Exportacion PDF no disponible o metadata inconsistente.')
+      throw errorArchivo(400, 'Exportacion PDF no disponible o metadata inconsistente.')
     }
     if (storedPdf.contentType && storedPdf.contentType !== args.pdf.contentType) {
-      throw new Error('El objeto almacenado no es un PDF.')
+      throw errorArchivo(400, 'El objeto almacenado no es un PDF.')
     }
     if (!storedXlsx) await exigirNoCaducadoPorCron(ctx, args.xlsx.archivoId)
     if (!storedXlsx || storedXlsx.size !== args.xlsx.size) {
-      throw new Error('Exportacion XLSX no disponible o metadata inconsistente.')
+      throw errorArchivo(400, 'Exportacion XLSX no disponible o metadata inconsistente.')
     }
     if (storedXlsx.contentType && storedXlsx.contentType !== args.xlsx.contentType) {
-      throw new Error('El objeto almacenado no es un XLSX.')
+      throw errorArchivo(400, 'El objeto almacenado no es un XLSX.')
     }
-    if (!recurso) throw new Error('Recurso Drive F-PSEA-21 no encontrado.')
+    if (!recurso) throw errorArchivo(404, 'Recurso Drive F-PSEA-21 no encontrado.')
 
     const duenoRelacion = { entidadTipo: 'sgcInstrumentosRonda', entidadId: relacion._id }
     for (const ref of [args.pdf, args.xlsx]) {

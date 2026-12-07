@@ -124,20 +124,19 @@ describe('GET /api/archivos/[id]', () => {
     expect(await r.text()).toBe('0123')
   })
 
-  test('?ver=1 sirve en línea con CSP sandbox solo para tipos permitidos', async () => {
-    mocks.fetchQuery.mockResolvedValueOnce(accesoPdf)
-    const pdf = await GET(new Request('https://x.test/api/archivos/arch123456789?ver=1'), params())
-    expect(pdf.status).toBe(200)
-    expect(pdf.headers.get('content-disposition')).toMatch(/^inline;/)
-    expect(pdf.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
-
-    // Un tipo no permitido en línea (CSV) se fuerza como attachment y sin modo inline.
-    files.limpiarCachesDescarga()
-    mocks.fetchQuery.mockResolvedValueOnce({ ...accesoPdf, nombre: 'puntajes.csv', mimeType: 'text/csv' })
-    const csv = await GET(new Request('https://x.test/api/archivos/arch123456789?ver=1'), params())
-    expect(csv.status).toBe(200)
-    expect(csv.headers.get('content-disposition')).toMatch(/^attachment;/)
-    expect(csv.headers.get('content-security-policy')).toBeNull()
+  test('ignora ver=1: sirve el mismo adjunto sin CSP de vista en línea', async () => {
+    mocks.fetchQuery.mockResolvedValue(accesoPdf)
+    const descargar = (sufijo: string) =>
+      GET(new Request(`https://x.test/api/archivos/arch123456789${sufijo}`), params())
+    const normal = await descargar('')
+    const conParametro = await descargar('?ver=1')
+    expect(normal.status).toBe(200)
+    expect(normal.headers.get('content-disposition')).toMatch(/^attachment;/)
+    expect(normal.headers.get('content-security-policy')).toBeNull()
+    expect(conParametro.status).toBe(normal.status)
+    expect(conParametro.headers.get('content-disposition')).toBe(normal.headers.get('content-disposition'))
+    expect(conParametro.headers.get('content-security-policy')).toBeNull()
+    expect(await conParametro.text()).toBe(await normal.text())
   })
 
   test('rango inválido responde 416 con Content-Range', async () => {

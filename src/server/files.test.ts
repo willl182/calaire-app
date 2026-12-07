@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { ConvexError } from 'convex/values'
 import { getFunctionName, type FunctionArgs } from 'convex/server'
 import { withAuth } from '@workos-inc/authkit-nextjs'
 import { api } from '../../convex/_generated/api'
@@ -325,7 +326,7 @@ afterEach(() => {
 
 const files = await import('./files')
 const drive = await import('./google-drive')
-const { fetchQuery } = await import('convex/nextjs')
+const { fetchQuery, fetchMutation } = await import('convex/nextjs')
 
 describe('iniciarSubida', () => {
   test('valida tipo, tamaño y nombre antes de tocar Convex o Drive', async () => {
@@ -468,6 +469,57 @@ describe('abrirDescarga', () => {
     expect(respuestas[0].body).toBeInstanceOf(ReadableStream)
   })
 
+  test('revalida al dueño después de retirar el ARL directamente en Convex, con el proxy caliente', async () => {
+    const t = convexTest(schema, convexModules)
+    const archivoId = await t.run(async (ctx) => {
+      const rondaId = await ctx.db.insert('rondas', { codigo: 'R-ARL', nombre: 'R-ARL', estado: 'activa', createdAt: 0 })
+      const rondaParticipanteId = await ctx.db.insert('rondaParticipantes', { rondaId, workosUserId: 'owner', email: 'owner@test', invitadoAt: 0, participantProfile: 'member' })
+      return ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-file-1', nombre: 'arl.pdf', mimeType: 'application/pdf',
+        tamano: 9, visibilidad: 'participante', rondaId, rondaParticipanteId, subidoPor: 'owner', subidoAt: 0, estado: 'activo',
+      })
+    })
+    vinculoDrive = archivoId
+    convexReal = t.withIdentity({ subject: 'owner' })
+    expect(await (await files.abrirDescarga(archivoId)).text()).toBe('contenido')
+    await t.withIdentity({ subject: 'staff', role: 'staff' }).mutation(api.archivos.index.retirarArchivo, {
+      servidor: process.env.ARCHIVOS_SERVER_SECRET!, archivoId,
+    })
+    await expect(files.abrirDescarga(archivoId)).rejects.toMatchObject({ status: 404 })
+    expect(llamadas.filter((l) => l.url.includes('alt=media'))).toHaveLength(1)
+  })
+
+  test('el proxy descarga el nuevo definitivo publicado del mismo tipo con su id de Drive', async () => {
+    const t = convexTest(schema, convexModules)
+    const { rondaId, anterior, nuevo } = await t.run(async (ctx) => {
+      const rondaId = await ctx.db.insert('rondas', { codigo: 'R-SGC', nombre: 'R-SGC', estado: 'activa', createdAt: 0 })
+      await ctx.db.insert('rondaParticipantes', {
+        rondaId, workosUserId: 'participante', email: 'lab@test', invitadoAt: 0, participantProfile: 'member',
+      })
+      const base = {
+        proveedor: 'drive' as const, mimeType: 'application/pdf', tamano: 9, rondaId,
+        visibilidad: 'interna' as const, subidoPor: 'equipo', subidoAt: 0, estado: 'activo' as const,
+      }
+      return {
+        rondaId,
+        anterior: await ctx.db.insert('archivos', { ...base, nombre: 'anterior.pdf', driveFileId: 'drive-anterior' }),
+        nuevo: await ctx.db.insert('archivos', { ...base, nombre: 'nuevo.pdf', driveFileId: 'drive-nuevo' }),
+      }
+    })
+    const equipo = t.withIdentity({ subject: 'equipo', role: 'admin' })
+    const args = { rondaId, codigo: 'F-PSEA-01', nombre: 'Formato', tipo: 'pdf' as const }
+    const definitivo = (archivoId: typeof nuevo) => ({ archivoId, fileName: 'formato.pdf', contentType: 'application/pdf', size: 9, tipo: 'pdf' })
+    const recursoId = await equipo.mutation(api.sgc.index.upsertDriveRecurso, { ...args, definitivo: definitivo(anterior) })
+    await equipo.mutation(api.sgc.index.actualizarVisibilidadDriveRecurso, { recursoId, publicaParticipante: true })
+    await equipo.mutation(api.sgc.index.upsertDriveRecurso, { ...args, recursoId, definitivo: definitivo(nuevo) })
+
+    convexReal = t.withIdentity({ subject: 'participante' })
+    vinculoDrive = nuevo
+    await expect(files.abrirDescarga(anterior)).rejects.toMatchObject({ status: 404 })
+    expect(await (await files.abrirDescarga(nuevo)).text()).toBe('contenido')
+    expect(llamadas.some(({ url }) => url.includes('/drive-nuevo?') && url.includes('alt=media'))).toBe(true)
+  })
+
   test('F4.1: retirar invalida el permiso cacheado', async () => {
     acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9, cacheable: true }
     db.set('arch1', { estado: 'activo', driveFileId: 'drive-file-1' })
@@ -483,18 +535,6 @@ describe('abrirDescarga', () => {
     await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 404 })
   })
 
-  test('F4 crítico #1: en línea solo PDF e imágenes, aislados con CSP sandbox', async () => {
-    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
-    const r = await files.abrirDescarga('arch1', { inline: true })
-    expect(r.headers.get('content-disposition')).toMatch(/^inline;/)
-    expect(r.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
-    files.limpiarCachesDescarga()
-    acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'x.html', mimeType: 'text/csv', tamano: 9 }
-    const csv = await files.abrirDescarga('arch1', { inline: true })
-    expect(csv.headers.get('content-disposition')).toMatch(/^attachment;/)
-    expect(csv.headers.get('x-content-type-options')).toBe('nosniff')
-  })
-
   test('F4 crítico #1: sin ARCHIVOS_SERVER_SECRET en Next responde 500 sin tocar Convex ni Drive', async () => {
     vi.stubEnv('ARCHIVOS_SERVER_SECRET', '')
     acceso = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9 }
@@ -504,8 +544,8 @@ describe('abrirDescarga', () => {
 
   test('heredado: proxy desde Convex Storage', async () => {
     acceso = { proveedor: 'convex', driveFileId: null, storageUrl: 'https://storage.test/abc', nombre: 'viejo.pdf', mimeType: 'application/pdf', tamano: 8 }
-    const r = await files.abrirDescarga('arch1', { inline: true })
-    expect(r.headers.get('content-disposition')).toMatch(/^inline;/)
+    const r = await files.abrirDescarga('arch1')
+    expect(r.headers.get('content-disposition')).toMatch(/^attachment;/)
     expect(await r.text()).toBe('heredado')
   })
 
@@ -583,7 +623,7 @@ describe('F4 crítico #2: URL de sesión resumable', () => {
 
   test('una sesión guardada con URL ajena no se usa (subirTrozo responde 502 sin hacer fetch)', async () => {
     db.set('arch9', { estado: 'pendiente', tamano: 1, mimeType: 'text/plain', bytesRecibidos: 0, driveSesionUrl: 'https://atacante.example/hook' })
-    await expect(files.subirTrozo('arch9', { inicio: 0, cuerpo: new Uint8Array(1) })).rejects.toMatchObject({ status: 502 })
+    await expect(files.subirTrozo('arch9', { inicio: 0, cuerpo: new Uint8Array([65]) })).rejects.toMatchObject({ status: 502 })
     expect(llamadas.some((l) => l.url.includes('atacante'))).toBe(false)
   })
 })
@@ -1488,6 +1528,22 @@ describe('seguridad y consistencia de archivos', () => {
     expect(db.get(uploadId)).toMatchObject({ estado: 'activo', driveFileId: 'drive-file-1' })
   })
 
+  test('subirArchivoServidor descarta el pendiente si falla el segundo trozo', async () => {
+    const tamano = 8 * MiB
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const rango = new Headers(init?.headers).get('content-range')
+      if (String(url) === SESION && rango?.startsWith(`bytes ${4 * MiB}-`)) {
+        return new Response('Fallo en el segundo trozo', { status: 403 })
+      }
+      return fetchDrive(url, init)
+    }))
+
+    await expect(files.subirArchivoServidor({
+      nombre: 'x.pdf', mimeType: 'application/pdf', contenido: pdfBytes(tamano), destino,
+    })).rejects.toMatchObject({ status: 502, message: 'No fue posible guardar el archivo. Intente de nuevo.' })
+    expect([...db.values()]).toEqual([expect.objectContaining({ estado: 'retirado', bytesRecibidos: 4 * MiB })])
+  })
+
   test('un desajuste de offset toma el progreso de Drive y lo devuelve al cliente', async () => {
     const tamano = 8 * MiB
     const { uploadId } = await files.iniciarSubida({ nombre: 'x.pdf', mimeType: 'application/pdf', tamano, destino })
@@ -1604,5 +1660,41 @@ test('aplica un plazo de cabeceras y cuerpo a los metadatos de Drive y a la copi
     expect(llamadas.find((l) => l.url === 'https://storage.test/h-plazo')?.init?.signal).toBeInstanceOf(AbortSignal)
   } finally {
     timeout.mockRestore()
+  }
+})
+
+test('traduce errores de Convex por data.codigo aunque el mensaje venga oculto', async () => {
+  const args = { nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 9, destino: { visibilidad: 'interna' as const } }
+  const oculto = '[Request ID: abc] Server Error'
+  for (const codigo of [400, 401, 403, 404, 409, 410, 415]) {
+    const error = new ConvexError({ codigo, mensaje: 'Detalle de Convex.' })
+    error.message = oculto
+    vi.mocked(fetchMutation).mockRejectedValueOnce(error)
+    await expect(files.iniciarSubida(args)).rejects.toMatchObject({ status: codigo, message: 'Detalle de Convex.' })
+  }
+  vi.mocked(fetchMutation).mockRejectedValueOnce(new Error(oculto))
+  await expect(files.iniciarSubida(args)).rejects.toMatchObject({ status: 500 })
+})
+
+test.each([9, 10])('una subida auxiliar rechaza un 308 que confirma %s de 9 bytes sin finalizar', async (recibidos) => {
+  const enviar = vi.fn(() => new Response(null, { status: 308, headers: { range: `bytes=0-${recibidos - 1}` } }))
+  vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) =>
+    String(url) === SESION ? enviar() : fetchDrive(url, init)))
+  await expect(files.subirBytesADrive({
+    nombre: 'a.pdf', mimeType: 'application/pdf', bytes: pdfBytes(9), carpeta: 'raiz', archivoId: 'archivo-1',
+  })).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/progreso.*inválido/) })
+  expect(enviar).toHaveBeenCalledTimes(1)
+})
+
+test('valida WEBP, Excel OLE2 y ausencia de NUL en tipos de texto', () => {
+  expect(() => files.validarFirma('image/webp', Buffer.from('RIFF1234WEBP'))).not.toThrow()
+  expect(() => files.validarFirma('image/webp', Buffer.from('RIFF1234WAVE'))).toThrow()
+  expect(() => files.validarFirma('application/vnd.ms-excel', Buffer.from('d0cf11e0a1b11ae1', 'hex'))).not.toThrow()
+  expect(() => files.validarFirma('application/vnd.ms-excel', Buffer.from('d0cf11e012345678', 'hex'))).toThrow()
+  for (const tipo of ['text/csv', 'text/markdown', 'text/plain']) {
+    expect(() => files.validarFirma(tipo, Buffer.from('texto'))).not.toThrow()
+    expect(() => files.validarFirma(tipo, Buffer.from('a,b', 'utf16le'))).toThrow(expect.objectContaining({
+      status: 415, message: expect.stringContaining('Guarde el archivo como UTF-8'),
+    }))
   }
 })

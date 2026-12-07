@@ -11,7 +11,7 @@ const m = vi.hoisted(() => ({
   retirar: vi.fn<(id: string, opciones?: { soloSinVincular?: boolean }) => Promise<undefined>>(async () => undefined),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('next/navigation', () => ({ redirect: vi.fn((url: string) => { throw new Error(`REDIRECT ${url}`) }) }))
+vi.mock('next/navigation', async (original) => ({ ...(await original<typeof import('next/navigation')>()), redirect: vi.fn((url: string) => { throw new Error(`REDIRECT ${url}`) }) }))
 vi.mock('@/server/auth', () => ({ requireAuth: vi.fn(async () => ({})), canEditSgcMaestro: () => true }))
 vi.mock('@/server/archivos-rutas', () => ({ rutaTransversal: (...s: string[]) => ['Transversal', ...s] }))
 vi.mock('@/server/files', () => ({ iniciarSubidaSegura: m.iniciar, infoArchivoSubido: m.info, retirar: m.retirar }))
@@ -45,7 +45,9 @@ describe('versión oficial SGC', () => {
   })
 
   test('fallo al registrar versión oficial: retira el archivo huérfano sin vincular', async () => {
-    m.registrar.mockRejectedValue(new Error('Documento no encontrado.'))
+    m.registrar.mockRejectedValue(Object.assign(new Error('[Request ID: abc] Server Error'), {
+      data: { codigo: 404, mensaje: 'Documento no encontrado.' },
+    }))
     const f = new FormData()
     f.set('documento_id', 'doc-1')
     f.set('estado', 'vigente')

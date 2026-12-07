@@ -150,6 +150,7 @@ export default defineSchema({
     updatedBy: v.string(),
   })
     .index('by_rondaId', ['rondaId'])
+    .index('by_csvArchivoId', ['csvArchivoId'])
     .index('by_informeArchivoId', ['informeArchivoId'])
     .index('by_csvStorageId', ['csvStorageId'])
     .index('by_informeStorageId', ['informeStorageId']),
@@ -1078,6 +1079,9 @@ export default defineSchema({
     papeleraPendiente: v.optional(v.boolean()),
     papeleraIntentos: v.optional(v.number()),
     papeleraError: v.optional(v.union(v.string(), v.null())),
+    papeleraBusquedasVacias: v.optional(v.number()),
+    papeleraUltimaBusquedaVaciaAt: v.optional(v.number()),
+    papeleraCerradaPorAusencia: v.optional(v.boolean()),
     papeleraAt: v.optional(v.number()),
     // Hito 4: reserva de copia fase 2, verificación de integridad y depuración fase 3.
     copiaReclamadaAt: v.optional(v.union(v.number(), v.null())),
@@ -1092,6 +1096,7 @@ export default defineSchema({
     .index('by_rondaParticipanteId', ['rondaParticipanteId'])
     .index('by_estado_and_subidoAt', ['estado', 'subidoAt'])
     .index('by_estado_proveedor_entidadId_confirmadoAt', ['estado', 'proveedor', 'entidadId', 'confirmadoAt'])
+    .index('by_papeleraPendiente', ['papeleraPendiente'])
     .index('by_papeleraPendiente_and_papeleraIntentos', ['papeleraPendiente', 'papeleraIntentos'])
     .index('by_storageId', ['storageId'])
     .index('by_proveedor_estado_subidoAt', ['proveedor', 'estado', 'subidoAt']),

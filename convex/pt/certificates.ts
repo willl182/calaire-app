@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import { internalMutation, internalQuery, mutation, query, type MutationCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
-import type { Id } from '../_generated/dataModel'
+import type { Doc, Id } from '../_generated/dataModel'
 import { requireAdminIdentity, requireParticipantForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
 import { exigirServidor, servidorArg } from '../archivos/servidor'
@@ -66,6 +66,7 @@ export const getConfirmationState = internalQuery({
       certificadoArchivoId: certificado?.archivoId ?? null,
       archivoEstado: archivo?.estado ?? null,
       archivoDriveFileId: archivo?.driveFileId ?? null,
+      archivoPapeleraPendiente: archivo?.papeleraPendiente === true,
     }
   },
 })
@@ -211,6 +212,43 @@ export const markGenerating = internalMutation({
   },
 })
 
+async function retirarArchivoCertificado(ctx: MutationCtx, archivo: Doc<'archivos'> | null, datos: {
+  certificateId: Id<'ptCertificados'>
+  motivo: string
+  ahora: number
+  driveFileId?: string
+  driveFolderId?: string
+}) {
+  if (archivo?.entidadTipo !== 'ptCertificados' || archivo.entidadId !== datos.certificateId || archivo.estado === 'activo') return
+  if (archivo.estado === 'retirado' && (!datos.driveFileId || archivo.driveFileId === datos.driveFileId) &&
+      (archivo.papeleraPendiente || archivo.papeleraAt != null)) return
+
+  await ctx.db.patch(archivo._id, {
+    estado: 'retirado',
+    ...(datos.driveFileId ? { driveFileId: datos.driveFileId } : {}),
+    ...(datos.driveFolderId ? { driveFolderId: datos.driveFolderId } : {}),
+    driveSesionUrl: null,
+    retiradoAt: datos.ahora,
+    retiradoPor: datos.motivo,
+    papeleraPendiente: true,
+    papeleraIntentos: 0,
+    papeleraError: null,
+  })
+}
+
+export const descartarCopiaCertificado = internalMutation({
+  args: {
+    certificateId: v.id('ptCertificados'),
+    archivoId: v.id('archivos'),
+    driveFileId: v.string(),
+    driveFolderId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const archivo = await ctx.db.get(args.archivoId)
+    await retirarArchivoCertificado(ctx, archivo, { ...args, ahora: Date.now(), motivo: 'sistema:certificado-carpeta-en-papelera' })
+  },
+})
+
 /**
  * F4: solo registra fallos; el certificado generado se guarda en Drive con `markResultDrive`.
  * Nunca sobrescribe un certificado ya `generado` ni un intento distinto al `intento` indicado.
@@ -227,15 +265,7 @@ export const markFailed = internalMutation({
     const now = Date.now()
     if (args.archivoId) {
       const archivo = await ctx.db.get(args.archivoId)
-      if (archivo && archivo.estado !== 'activo') {
-        await ctx.db.patch(args.archivoId, {
-          estado: 'retirado',
-          driveSesionUrl: null,
-          ...(args.driveFileId ? { driveFileId: args.driveFileId } : {}),
-          retiradoAt: now,
-          retiradoPor: 'sistema:certificado-fallido',
-        })
-      }
+      await retirarArchivoCertificado(ctx, archivo, { ...args, ahora: now, motivo: 'sistema:certificado-fallido' })
     }
     const row = await ctx.db.get(args.certificateId)
     if (!row || row.estado === 'generado') return false
@@ -313,17 +343,7 @@ export const markResultDrive = internalMutation({
     const now = Date.now()
     const [row, archivo] = await Promise.all([ctx.db.get(args.certificateId), ctx.db.get(args.archivoId)])
 
-    const retirarDescartado = async (motivo: string) => {
-      if (!archivo || archivo.estado === 'activo') return
-      await ctx.db.patch(args.archivoId, {
-        estado: 'retirado',
-        driveFileId: args.driveFileId,
-        driveFolderId: args.driveFolderId,
-        driveSesionUrl: null,
-        retiradoAt: now,
-        retiradoPor: motivo,
-      })
-    }
+    const retirarDescartado = (motivo: string) => retirarArchivoCertificado(ctx, archivo, { ...args, ahora: now, motivo })
 
     if (!row) {
       await retirarDescartado('sistema:certificado-inexistente')
@@ -485,13 +505,13 @@ export const getMine = query({
 })
 
 export const getMineDownload = mutation({
-  args: { ...servidorArg, rondaId: v.id('rondas') },
-  handler: async (ctx, { servidor, rondaId }) => {
+  args: { ...servidorArg, rondaId: v.id('rondas'), auditar: v.optional(v.boolean()) },
+  handler: async (ctx, { servidor, rondaId, auditar = true }) => {
     await exigirServidor(servidor)
     const { participante, identity } = await requireParticipantForRonda(ctx, rondaId)
     const row = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', rondaId).eq('rondaParticipanteId', participante._id)).unique()
     if (!row || row.estado !== 'generado' || (!row.storageId && !row.archivoId)) return null
-    await writeAudit(ctx, { rondaId, actor: identity.subject, evento: 'pt.certificado.descargado', targetTipo: 'ptCertificados', targetId: row._id })
+    if (auditar) await writeAudit(ctx, { rondaId, actor: identity.subject, evento: 'pt.certificado.descargado', targetTipo: 'ptCertificados', targetId: row._id })
     return { url: await urlDeRef(ctx, row), nombreArchivo: `certificado-${row._id}.pdf` }
   },
 })
