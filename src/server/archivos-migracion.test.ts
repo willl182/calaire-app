@@ -27,8 +27,8 @@ vi.mock('convex/nextjs', () => ({
 }))
 
 type ArchivoDrive = {
-  id: string; trashed: boolean; size: string; md5Checksum?: string; sha256Checksum?: string; parents?: string[]; appProperties?: Record<string, string>
-  name?: string; createdTime?: string
+  id: string; trashed?: boolean; size: string; md5Checksum?: string; sha256Checksum?: string; parents?: string[]; appProperties?: Record<string, string>
+  name?: string; createdTime?: string; version?: number
 }
 const driveArchivos = new Map<string, ArchivoDrive>()
 const storage = new Map<string, (init?: RequestInit) => Response>()
@@ -43,6 +43,15 @@ const SESION = 'https://www.googleapis.com/upload/drive/v3/files?upload_id=X'
 let subidas = 0
 let sesion: { appProperties: Record<string, string>; parents: string[] }
 let alSubir: (() => void) | null = null
+/** Sustituye la creación de carpetas en Drive (p. ej. una que no responde). */
+let alCrearCarpeta: (() => Promise<Response>) | null = null
+
+/** Escritura de otro proceso sobre las propiedades de un archivo de Drive: como Drive, sube la versión. */
+function escrituraAjena(id: string, calaireArchivoId: string) {
+  const archivo = driveArchivos.get(id)!
+  archivo.appProperties = { ...archivo.appProperties, calaireArchivoId }
+  archivo.version = (archivo.version ?? 1) + 1
+}
 
 function resumenes(contenido: string | Uint8Array) {
   return { md5Checksum: createHash('md5').update(contenido).digest('hex'), sha256Checksum: createHash('sha256').update(contenido).digest('hex') }
@@ -71,7 +80,7 @@ async function fetchSimulado(url: string | URL, init?: RequestInit): Promise<Res
       if (fallarPapelera && cuerpo.trashed) throw new DOMException('La petición expiró.', 'TimeoutError')
       parches.push({ id, cuerpo })
       const { appProperties, ...resto } = cuerpo
-      Object.assign(archivo, resto, { appProperties: { ...archivo.appProperties, ...appProperties } })
+      Object.assign(archivo, resto, { appProperties: { ...archivo.appProperties, ...appProperties }, version: (archivo.version ?? 1) + 1 })
       const respuesta = Response.json(structuredClone(archivo))
       alParchear?.(id)
       return respuesta
@@ -83,7 +92,7 @@ async function fetchSimulado(url: string | URL, init?: RequestInit): Promise<Res
     return respuesta
   }
   if (u.pathname === '/drive/v3/files') {
-    if (init?.method === 'POST') return Response.json({ id: 'carpeta-nueva' })
+    if (init?.method === 'POST') return alCrearCarpeta ? alCrearCarpeta() : Response.json({ id: 'carpeta-nueva' })
     const vinculo = u.searchParams.get('q')?.match(/value='([^']+)'/)?.[1]
     return Response.json({ files: vinculo ? [...driveArchivos.values()].filter((a) => !a.trashed && a.appProperties?.calaireArchivoId === vinculo) : [] })
   }
@@ -109,6 +118,7 @@ beforeEach(() => {
   subidas = 0
   cortarEn = null
   alSubir = null
+  alCrearCarpeta = null
   parches = []
   alLeer = null
   alParchear = null
@@ -247,33 +257,44 @@ describe('fase 3', () => {
   })
 })
 
-describe('vínculos (B4)', () => {
+describe('vínculos (B4, N2)', () => {
   const casos: Record<string, Id<'archivos'>> = {}
-  /** Registro de Drive previo a F4 y su binario, con evidencia de identidad completa por defecto. */
+  const SHA = resumenes('heredado').sha256Checksum
+  /** Registro de Drive previo a F4 y su binario, con nombre, carpeta, tamaño y fecha coincidentes por defecto. */
   async function caso(nombre: string, drive: Partial<ArchivoDrive> | null, datos: Partial<Doc<'archivos'>> = {}) {
     const id = `drive-${nombre}`
     casos[nombre] = await heredado({ proveedor: 'drive', storageId: null, driveFileId: id, driveFolderId: 'carpeta', nombre, subidoAt: 1_000_000, confirmadoAt: 1_060_000, ...datos })
     if (drive) {
-      driveArchivos.set(id, { id, trashed: false, size: '8', parents: ['carpeta'], name: nombre, createdTime: new Date(1_030_000).toISOString(), ...drive })
+      driveArchivos.set(id, { id, trashed: false, size: '8', parents: ['carpeta'], name: nombre, createdTime: new Date(1_030_000).toISOString(), version: 1, ...drive })
     }
   }
+  /** Caso con evidencia de contenido completa: el registro guarda el SHA-256 que Drive confirma. */
+  const acreditado = (nombre: string, drive: Partial<ArchivoDrive> = {}, datos: Partial<Doc<'archivos'>> = {}) =>
+    caso(nombre, { ...resumenes('heredado'), ...drive }, { sha256: SHA, ...datos })
   const motivos = (r: { rechazados: Array<{ nombre: string; motivo: string }> }) => Object.fromEntries(r.rechazados.map((x) => [x.nombre, x.motivo]))
   const revision = (r: { revisionManual: Array<{ nombre: string; motivo: string }> }) => Object.fromEntries(r.revisionManual.map((x) => [x.nombre, x.motivo]))
+  /** Tuplas de aprobación tal como las ofrece el informe en seco. */
+  async function tuplasDelInforme(...nombres: string[]) {
+    const seco = await reconciliarVinculosDrive()
+    return nombres.map((n) => seco.revisionManual.find((r) => r.nombre === n)!.aprobacion!)
+  }
 
-  test('fija solo lo acreditado; nombre, fecha, carpeta o resumen discordantes van a revisión manual sin PATCH', async () => {
-    await caso('acreditable', { appProperties: { otra: 'x' } })
-    await caso('con-resumen', resumenes('heredado'), { ...{ sha256: resumenes('heredado').sha256Checksum } })
+  test('fija solo lo acreditado por contenido; sin resumen guardado o con nombre, fecha, carpeta o resumen discordantes va a revisión manual sin PATCH', async () => {
+    // N2: nombre, carpeta, tamaño y fecha coinciden, pero el registro no guarda resumen.
+    await caso('sin-evidencia', { appProperties: { otra: 'x' }, ...resumenes('heredado') })
+    await acreditado('con-resumen')
     await caso('correcto', {})
     driveArchivos.get('drive-correcto')!.appProperties = { calaireArchivoId: casos.correcto }
     await caso('ajeno', { appProperties: { calaireArchivoId: 'otro' } })
     await caso('papelera', { trashed: true })
+    await caso('papelera-desconocida', { trashed: undefined })
     await caso('inexistente', null)
     await caso('tamano', { size: '9' })
-    await caso('nombre', { name: 'otro.pdf' })
-    await caso('fecha', { createdTime: new Date(1_060_000 + 11 * 60_000).toISOString() })
-    await caso('sin-fecha', { createdTime: undefined })
-    await caso('carpeta', { parents: ['otra'] })
-    await caso('resumen', resumenes('OTROBYTE'), { sha256: resumenes('heredado').sha256Checksum })
+    await acreditado('nombre', { name: 'otro.pdf' })
+    await acreditado('fecha', { createdTime: new Date(1_060_000 + 11 * 60_000).toISOString() })
+    await acreditado('sin-fecha', { createdTime: undefined })
+    await acreditado('carpeta', { parents: ['otra'] })
+    await caso('resumen', resumenes('OTROBYTE'), { sha256: SHA })
     await caso('compartido', {})
     await caso('copia', null, { driveFileId: 'drive-compartido' })
     // Un registro retirado con el mismo binario también impide acreditarlo.
@@ -285,77 +306,154 @@ describe('vínculos (B4)', () => {
     const seco = await reconciliarVinculosDrive()
     expect(JSON.stringify([...driveArchivos])).toBe(antes)
     expect(seco).toMatchObject({ dryRun: true, modo: 'automatico', correctos: 1, vinculados: [], terminado: true })
-    expect(seco.porVincular.map((p) => p.nombre).sort()).toEqual(['acreditable', 'con-resumen'])
+    expect(seco.porVincular.map((p) => p.nombre)).toEqual(['con-resumen'])
     const esperadosRechazo = {
-      ajeno: 'vinculo_ajeno', papelera: 'en_papelera', inexistente: 'no_existe', tamano: 'tamano_distinto',
+      ajeno: 'vinculo_ajeno', papelera: 'en_papelera', 'papelera-desconocida': 'papelera_desconocida', inexistente: 'no_existe', tamano: 'tamano_distinto',
       compartido: 'binario_compartido', copia: 'binario_compartido', 'con-retirado': 'binario_compartido', 'sin-id': 'sin_drive_file_id',
     }
     const esperadosRevision = {
+      'sin-evidencia': 'sin_evidencia_de_contenido',
       nombre: 'nombre_distinto', fecha: 'fecha_fuera_de_ventana', 'sin-fecha': 'sin_fecha_drive', carpeta: 'carpeta_distinta', resumen: 'resumen_distinto',
     }
     expect(motivos(seco)).toEqual(esperadosRechazo)
     expect(revision(seco)).toEqual(esperadosRevision)
+    // El informe da a la persona lo necesario para decidir y la tupla ligada al binario revisado.
+    const md5 = resumenes('heredado').md5Checksum
+    expect(seco.revisionManual.find((r) => r.nombre === 'sin-evidencia')).toEqual({
+      archivoId: casos['sin-evidencia'], driveFileId: 'drive-sin-evidencia', nombre: 'sin-evidencia',
+      motivo: 'sin_evidencia_de_contenido', motivos: ['sin_evidencia_de_contenido'],
+      registro: { nombre: 'sin-evidencia', tamano: 8, driveFolderId: 'carpeta', subidoAt: 1_000_000, confirmadoAt: 1_060_000, md5: null, sha256: null },
+      drive: { nombre: 'sin-evidencia', tamano: 8, createdTime: new Date(1_030_000).toISOString(), carpetas: ['carpeta'], md5, sha256: SHA },
+      aprobacion: { archivoId: casos['sin-evidencia'], driveFileId: 'drive-sin-evidencia', md5, sha256: SHA },
+    })
+    expect(seco.revisionManual.find((r) => r.nombre === 'nombre')?.motivos).toEqual(['nombre_distinto'])
 
     const real = await reconciliarVinculosDrive({ dryRun: false })
-    expect(real.vinculados.sort()).toEqual([casos.acreditable, casos['con-resumen']].sort())
+    expect(real.vinculados).toEqual([casos['con-resumen']])
     expect(motivos(real)).toEqual(esperadosRechazo)
     expect(revision(real)).toEqual(esperadosRevision)
-    // Solo se escribió en los dos acreditados.
-    expect(parches.map((p) => p.id).sort()).toEqual(['drive-acreditable', 'drive-con-resumen'])
-    expect(driveArchivos.get('drive-acreditable')?.appProperties).toEqual({ otra: 'x', calaireArchivoId: casos.acreditable })
+    // Solo se escribió en el acreditado por contenido.
+    expect(parches.map((p) => p.id)).toEqual(['drive-con-resumen'])
+    expect(driveArchivos.get('drive-sin-evidencia')?.appProperties).toEqual({ otra: 'x' })
     expect(driveArchivos.get('drive-ajeno')?.appProperties).toEqual({ calaireArchivoId: 'otro' })
-    expect(await reconciliarVinculosDrive({ dryRun: false })).toMatchObject({ correctos: 3, vinculados: [] })
+    // El reclamo de la ejecución se libera al terminar.
+    expect((await leer(casos['con-resumen']))?.copiaReclamadaPor).toBeNull()
+    expect(await reconciliarVinculosDrive({ dryRun: false })).toMatchObject({ correctos: 2, vinculados: [] })
 
     admin = t.withIdentity({ subject: 'sgc', role: 'admin_sgc' })
     await expect(reconciliarVinculosDrive()).rejects.toThrow()
   })
 
-  test('la aprobación explícita por archivoId fija los casos de revisión manual con solo las condiciones duras', async () => {
-    await caso('nombre', { name: 'otro.pdf' })
-    await caso('fecha', { createdTime: new Date(0).toISOString() })
-    await caso('carpeta', { parents: ['otra'] })
-    await caso('resumen', resumenes('OTROBYTE'), { sha256: resumenes('heredado').sha256Checksum })
-    await caso('papelera', { trashed: true, name: 'otro.pdf' })
-    await caso('ajeno', { appProperties: { calaireArchivoId: 'otro' } })
-    await caso('retirado-propio', {}, { estado: 'retirado' })
-    const aprobados = [casos.nombre, casos.fecha, casos.carpeta, casos.resumen, casos.papelera, casos.ajeno, casos['retirado-propio']]
+  test('la aprobación explícita exige la tupla del binario revisado y las condiciones duras', async () => {
+    const bytes = resumenes('heredado')
+    await caso('nombre', { name: 'otro.pdf', ...bytes })
+    await caso('fecha', { createdTime: new Date(0).toISOString(), ...bytes })
+    await caso('carpeta', { parents: ['otra'], ...bytes })
+    await caso('sin-evidencia', bytes)
+    await caso('cambiado', bytes)
+    await caso('otro-id', bytes)
+    const tuplas = await tuplasDelInforme('nombre', 'fecha', 'carpeta', 'sin-evidencia', 'cambiado', 'otro-id')
+    expect(tuplas.every((x) => x.md5 === bytes.md5Checksum && x.sha256 === bytes.sha256Checksum)).toBe(true)
+    // Tras la revisión, el binario de `cambiado` es otro; la tupla de `otro-id` apunta a otro archivo de Drive.
+    Object.assign(driveArchivos.get('drive-cambiado')!, resumenes('OTROBYTE'))
+    const [, , , , , otroId] = tuplas
+    otroId!.driveFileId = 'drive-nombre'
+    await caso('resumen', resumenes('OTROBYTE'), { sha256: SHA })
+    await caso('papelera', { trashed: true, name: 'otro.pdf', ...bytes })
+    await caso('papelera-desconocida', { trashed: undefined, ...bytes })
+    await caso('ajeno', { appProperties: { calaireArchivoId: 'otro' }, ...bytes })
+    await caso('retirado-propio', bytes, { estado: 'retirado' })
+    await caso('sin-sha', { md5Checksum: bytes.md5Checksum })
+    const tupla = (n: string, extra: object = {}) => ({ archivoId: casos[n]!, driveFileId: `drive-${n}`, md5: bytes.md5Checksum, sha256: bytes.sha256Checksum, ...extra })
+    const aprobados = [
+      ...tuplas,
+      { archivoId: casos.resumen!, driveFileId: 'drive-resumen', md5: resumenes('OTROBYTE').md5Checksum, sha256: resumenes('OTROBYTE').sha256Checksum },
+      tupla('papelera'), tupla('papelera-desconocida'), tupla('ajeno'), tupla('retirado-propio'),
+      // Drive no devuelve SHA-256 pero la tupla sí lo trae: no describe el binario actual.
+      tupla('sin-sha'),
+    ]
 
     const seco = await reconciliarVinculosDrive({ aprobados })
     expect(seco).toMatchObject({ modo: 'aprobados', dryRun: true, vinculados: [], revisionManual: [] })
-    expect(seco.porVincular.map((p) => p.nombre).sort()).toEqual(['carpeta', 'fecha', 'nombre'])
+    expect(seco.porVincular.map((p) => p.nombre).sort()).toEqual(['carpeta', 'fecha', 'nombre', 'sin-evidencia'])
     expect(parches).toEqual([])
 
     const real = await reconciliarVinculosDrive({ dryRun: false, aprobados })
-    expect(real.vinculados.sort()).toEqual([casos.nombre, casos.fecha, casos.carpeta].sort())
+    expect(real.vinculados.sort()).toEqual([casos.nombre, casos.fecha, casos.carpeta, casos['sin-evidencia']].sort())
     expect(Object.fromEntries(real.rechazados.map((r) => [r.archivoId, r.motivo]))).toEqual({
-      [casos.resumen]: 'resumen_distinto', [casos.papelera]: 'en_papelera', [casos.ajeno]: 'vinculo_ajeno', [casos['retirado-propio']]: 'no_elegible',
+      [casos.cambiado!]: 'aprobacion_resumen_distinto',
+      [casos['otro-id']!]: 'aprobacion_drive_file_id_distinto',
+      [casos.resumen!]: 'resumen_distinto',
+      [casos.papelera!]: 'en_papelera',
+      [casos['papelera-desconocida']!]: 'papelera_desconocida',
+      [casos.ajeno!]: 'vinculo_ajeno',
+      [casos['retirado-propio']!]: 'no_elegible',
+      [casos['sin-sha']!]: 'aprobacion_resumen_distinto',
     })
-    expect(driveArchivos.get('drive-nombre')?.appProperties).toEqual({ calaireArchivoId: casos.nombre })
-    expect(driveArchivos.get('drive-resumen')?.appProperties).toBeUndefined()
+    expect(parches.map((p) => p.id).sort()).toEqual(['drive-carpeta', 'drive-fecha', 'drive-nombre', 'drive-sin-evidencia'])
+    expect(driveArchivos.get('drive-cambiado')?.appProperties).toBeUndefined()
+    expect(driveArchivos.get('drive-otro-id')?.appProperties).toBeUndefined()
+
+    await expect(reconciliarVinculosDrive({ aprobados: [tupla('nombre'), tupla('nombre', { md5: 'f'.repeat(32) })] })).rejects.toThrow(/datos distintos/)
   })
 
-  test('una propiedad ajena escrita entre la lectura y el PATCH no se pisa; la verificación posterior lo detecta', async () => {
-    await caso('carrera', {})
+  test('una propiedad ajena escrita tras la primera lectura no se pisa', async () => {
+    await acreditado('carrera')
     alLeer = (id, lectura) => {
       // Otra escritura fija un vínculo justo después de la primera lectura.
-      if (id === 'drive-carrera' && lectura === 1) driveArchivos.get(id)!.appProperties = { calaireArchivoId: 'ajeno' }
+      if (id === 'drive-carrera' && lectura === 1) escrituraAjena(id, 'ajeno')
     }
     const r = await reconciliarVinculosDrive({ dryRun: false })
-    expect(r).toMatchObject({ vinculados: [], rechazados: [{ nombre: 'carrera', motivo: 'vinculo_ajeno' }] })
+    expect(r).toMatchObject({ vinculados: [], rechazados: [{ nombre: 'carrera', motivo: 'vinculo_ajeno' }], conflicto: null })
     expect(parches).toEqual([])
     expect(driveArchivos.get('drive-carrera')?.appProperties).toEqual({ calaireArchivoId: 'ajeno' })
+  })
 
-    await caso('posterior', {})
-    alLeer = null
-    alParchear = (id) => { driveArchivos.get(id)!.appProperties = { calaireArchivoId: 'ajeno' } }
-    const r2 = await reconciliarVinculosDrive({ dryRun: false, aprobados: [casos.posterior] })
-    expect(r2).toMatchObject({ vinculados: [], rechazados: [{ archivoId: casos.posterior, motivo: 'verificacion_posterior_fallida' }] })
+  test('N2: una escritura ajena tras la segunda lectura (antes del PATCH) se detecta como conflicto y detiene el lote', async () => {
+    await acreditado('pisado', {}, { subidoAt: 1_000_000 })
+    await acreditado('siguiente', {}, { subidoAt: 1_000_001 })
+    alLeer = (id, lectura) => {
+      // Lectura 1: evaluación; lectura 2: relectura previa al PATCH. La ajena llega justo después.
+      if (id === 'drive-pisado' && lectura === 2) escrituraAjena(id, 'ajeno')
+    }
+    const r = await reconciliarVinculosDrive({ dryRun: false, cursor: null })
+    expect(r.conflicto).toEqual({
+      archivoId: casos.pisado, driveFileId: 'drive-pisado', esperado: casos.pisado, encontrado: casos.pisado, versionAntes: 1, versionDespues: 3,
+    })
+    expect(r).toMatchObject({ detenidoPorConflicto: true, terminado: false, cursor: null, vinculados: [] })
+    expect(motivos(r)).toEqual({ pisado: 'vinculo_en_conflicto', siguiente: 'lote_detenido' })
+    // No se siguió con el lote: el siguiente no recibió ninguna escritura.
+    expect(parches.map((p) => p.id)).toEqual(['drive-pisado'])
+  })
+
+  test('N2: una escritura ajena tras el PATCH se informa con ambos valores', async () => {
+    await caso('posterior', resumenes('heredado'))
+    const [tupla] = await tuplasDelInforme('posterior')
+    alParchear = (id) => escrituraAjena(id, 'ajeno')
+    const r2 = await reconciliarVinculosDrive({ dryRun: false, aprobados: [tupla!] })
+    expect(r2).toMatchObject({
+      vinculados: [], detenidoPorConflicto: true,
+      rechazados: [{ archivoId: casos.posterior, motivo: 'vinculo_en_conflicto' }],
+      conflicto: { esperado: casos.posterior, encontrado: 'ajeno' },
+    })
+  })
+
+  test('N2: no escribe un archivo que otra ejecución de la fase tiene reclamado', async () => {
+    await acreditado('reclamado')
+    await t.run((ctx) => ctx.db.patch(casos.reclamado!, { copiaReclamadaAt: Date.now(), copiaReclamadaPor: 'vinculo:otra' }))
+    const r = await reconciliarVinculosDrive({ dryRun: false })
+    expect(motivos(r)).toEqual({ reclamado: 'en_curso_otra_ejecucion' })
+    expect(parches).toEqual([])
+    // Tras el TTL, el reclamo caducado ya no bloquea.
+    vi.setSystemTime(Date.now() + 11 * 60_000)
+    expect((await reconciliarVinculosDrive({ dryRun: false })).vinculados).toEqual([casos.reclamado])
   })
 
   test('no fija el vínculo si otro binario de Drive ya está ligado al registro', async () => {
-    await caso('duplicado', {})
-    driveArchivos.set('drive-otro-ligado', { id: 'drive-otro-ligado', trashed: false, size: '8', appProperties: { calaireArchivoId: casos.duplicado } })
-    for (const opciones of [{ dryRun: false }, { dryRun: false, aprobados: [casos.duplicado] }]) {
+    await acreditado('duplicado')
+    driveArchivos.set('drive-otro-ligado', { id: 'drive-otro-ligado', trashed: false, size: '8', appProperties: { calaireArchivoId: casos.duplicado! } })
+    const tupla = { archivoId: casos.duplicado!, driveFileId: 'drive-duplicado', md5: resumenes('heredado').md5Checksum, sha256: SHA }
+    for (const opciones of [{ dryRun: false }, { dryRun: false, aprobados: [tupla] }]) {
       expect((await reconciliarVinculosDrive(opciones)).rechazados).toEqual([expect.objectContaining({ motivo: 'otro_binario_vinculado' })])
     }
     expect(parches).toEqual([])
@@ -441,6 +539,60 @@ describe('fase 2: plazo común y descartes (I1, I2)', () => {
     for (const dryRun of [true, false]) {
       const r = await depurarStorageHeredado({ dryRun })
       expect(r).toMatchObject({ borrados: [], rechazadosDrive: [{ archivoId: id, driveFileId: 'drive-previa-1', motivo: 'en_papelera' }] })
+    }
+    expect(await t.run(async (ctx) => ctx.db.system.get((await ctx.db.get(id))!.storageId!))).not.toBeNull()
+  })
+
+  test('N3: una carpeta de Drive que no responde dentro del plazo corta el lote, libera el reclamo y devuelve un cursor válido', async () => {
+    const ids = [await heredado({ subidoAt: 1 }), await heredado({ subidoAt: 2 })]
+    let peticionesCarpeta = 0
+    alCrearCarpeta = () => {
+      peticionesCarpeta += 1
+      return new Promise<Response>(() => undefined)
+    }
+    const inicio = performance.now()
+    const r = await copiarHeredadosADrive({ dryRun: false, presupuestoMs: 400, peorCasoMinimoMs: 50 })
+    expect(performance.now() - inicio).toBeLessThan(5_000)
+    expect(peticionesCarpeta).toBe(1)
+    expect(r).toMatchObject({ copiados: [], fallidos: [], interrumpido: ids[0], detenidoPorTiempo: true, terminado: false, reclamosSinLiberar: [] })
+    // Ninguna copia sin registrar y ningún reclamo pendiente.
+    expect(subidas).toBe(0)
+    expect(driveArchivos.size).toBe(0)
+    for (const id of ids) expect(await leer(id)).toMatchObject({ proveedor: 'convex' })
+    expect((await leer(ids[0]!))?.copiaReclamadaPor).toBeNull()
+
+    limpiarCacheCarpetas()
+    alCrearCarpeta = null
+    const r2 = await copiarHeredadosADrive({ dryRun: false, cursor: r.cursor })
+    expect(r2).toMatchObject({ copiados: ids, terminado: true })
+  })
+
+  test('N3: sin plazo para copiar ni el archivo más pequeño no recolecta el lote y conserva el cursor', async () => {
+    await heredado()
+    const r = await copiarHeredadosADrive({ dryRun: false, presupuestoMs: 10, peorCasoMinimoMs: 50 })
+    expect(r).toMatchObject({ revisados: 0, copiados: [], detenidoPorTiempo: true, terminado: false, cursor: null })
+    const seco = await copiarHeredadosADrive({ presupuestoMs: 10, peorCasoMinimoMs: 50 })
+    expect(seco).toMatchObject({ revisados: 0, pendientes: [], detenidoPorTiempo: true, terminado: false })
+  })
+
+  test('N2: una copia previa con `trashed` ausente ni se adopta ni se sube otra', async () => {
+    const id = await heredado()
+    driveArchivos.set('drive-previa-1', { id: 'drive-previa-1', size: '8', parents: ['c'], appProperties: { calaireArchivoId: id }, ...resumenes('heredado') })
+    const r = await copiarHeredadosADrive({ dryRun: false })
+    expect(r).toMatchObject({ copiados: [], fallidos: [{ archivoId: id, error: expect.stringMatching(/papelera desconocido/) }] })
+    expect(subidas).toBe(0)
+    expect(await leer(id)).toMatchObject({ proveedor: 'convex', copiaReclamadaPor: null })
+  })
+
+  test('N2: la fase 3 no borra el original si Drive no informa `trashed` de la copia', async () => {
+    const id = await heredado()
+    driveArchivos.set('drive-previa-1', { id: 'drive-previa-1', trashed: false, size: '8', parents: ['c'], appProperties: { calaireArchivoId: id }, ...resumenes('heredado') })
+    expect(await copiarHeredadosADrive({ dryRun: false })).toMatchObject({ copiados: [id] })
+    delete driveArchivos.get('drive-previa-1')!.trashed
+    vi.setSystemTime(Date.now() + 8 * 86_400_000)
+    for (const dryRun of [true, false]) {
+      const r = await depurarStorageHeredado({ dryRun })
+      expect(r).toMatchObject({ borrados: [], rechazadosDrive: [{ archivoId: id, driveFileId: 'drive-previa-1', motivo: 'papelera_desconocida' }] })
     }
     expect(await t.run(async (ctx) => ctx.db.system.get((await ctx.db.get(id))!.storageId!))).not.toBeNull()
   })

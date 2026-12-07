@@ -8,7 +8,7 @@ import schema from './schema'
 import { GENERACION_TTL_MS, TAMANO_LOTE_CERTIFICADOS } from './pt/certificates'
 import { decidirAccionTrasErrorConfirmacion } from './pt/certificate_generation'
 import { RECLAMO_COPIA_TTL_MS } from './archivos/index'
-import { consultasDominioArchivo, consultasDominioStorage, LIMITE_FILAS_ENLACES_POR_TABLA } from './archivos/migracion'
+import { analizarEnlaceStorage, consultasDominioArchivo, consultasDominioStorage, LIMITE_FILAS_ENLACES_POR_TABLA, relacionEnlaceStorage } from './archivos/migracion'
 import { normalizarSha256 } from '../src/lib/archivos-migracion'
 
 const SERVIDOR = process.env.ARCHIVOS_SERVER_SECRET!
@@ -1575,6 +1575,90 @@ describe('ronda 3 — borrado de `_storage`', () => {
       cursor = r.terminado ? null : r.cursor
     } while (cursor)
     expect(originales).toEqual([expect.objectContaining({ storageId, archivoIds: expect.any(Array) })])
+  })
+
+  test('N4: el representante del grupo que llega segundo en la misma página no se omite', async () => {
+    const { t, admin: a } = await preparar()
+    vi.setSystemTime(20 * DIA)
+    const { storageId, representante } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      const ids = []
+      for (const n of [1, 2]) {
+        ids.push(await ctx.db.insert('archivos', {
+          proveedor: 'convex', storageId, nombre: `r${n}.pdf`, mimeType: 'application/pdf', tamano: 15,
+          visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt: n, retiradoAt: DIA,
+        }))
+      }
+      // El representante es el de menor `_id`; se le da el `subidoAt` mayor para que llegue segundo.
+      const [representante, otro] = [...ids].sort()
+      await ctx.db.patch(representante!, { subidoAt: 10 })
+      await ctx.db.patch(otro!, { subidoAt: 5 })
+      return { storageId, representante: representante! }
+    })
+    const seco = await a.mutation(idx.depurarStorageInactivo, { servidor: SERVIDOR, estado: 'retirado', limite: 2 })
+    expect(seco.originales).toEqual([expect.objectContaining({ storageId })])
+    const real = await a.mutation(idx.depurarStorageInactivo, { servidor: SERVIDOR, estado: 'retirado', limite: 2, dryRun: false })
+    expect(real.originales).toEqual([expect.objectContaining({ storageId })])
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).toBeNull()
+    expect((await t.run((ctx) => ctx.db.get(representante)))?.storageBorradoAt).toEqual(expect.any(Number))
+  })
+
+  test('N1: la detección de enlaces a Storage decodifica, ignora parámetros y bloquea lo ambiguo', () => {
+    const id = 'kg2abcdefghijklmnopqrstuvwxyz012'
+    const otro = 'kg2zzzzzzzzzzzzzzzzzzzzzzzzzzzzz'
+    const seg = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    const candidatos = [id, seg]
+    const rel = (texto: string) => relacionEnlaceStorage(analizarEnlaceStorage(texto), candidatos)
+    const codificado = `${id.slice(0, 5)}%${id.charCodeAt(5).toString(16)}${id.slice(6)}`
+    // Un carácter codificado, doble codificación, parámetros, fragmento y caja del esquema y el dominio.
+    expect(rel(`https://dep.convex.cloud/api/storage/${codificado}`)).toBe('referencia')
+    expect(rel(`https://dep.convex.cloud/api/storage/${codificado.replace('%', '%25')}`)).toBe('referencia')
+    expect(rel(`https://dep.convex.cloud/api/storage/${seg}?token=abc123`)).toBe('referencia')
+    expect(rel(`https://dep.convex.cloud/api/storage/${seg}#frag`)).toBe('referencia')
+    expect(rel(`HTTPS://DEP.CONVEX.CLOUD/api/storage/${seg}`)).toBe('referencia')
+    expect(rel(`Https://Dep.Convex.Site/API/Storage/${seg}?x=1#y`)).toBe('referencia')
+    expect(rel(`https://app.test/descarga?storageId=${encodeURIComponent(encodeURIComponent(id))}`)).toBe('referencia')
+    // Fuera de una URL: token completo delimitado.
+    expect(rel(`ver ${id}.`)).toBe('referencia')
+    expect(rel(`x${id}`)).toBeNull()
+    // Otro binario completo: no lo referencia.
+    expect(rel(`https://dep.convex.cloud/api/storage/${otro}`)).toBeNull()
+    expect(rel('https://drive.google.com/file/d/abc/view')).toBeNull()
+    // Enlaces de Storage truncados o ilegibles: ambiguos, bloquean.
+    expect(rel(`https://dep.convex.cloud/api/storage/${seg.slice(0, 20)}`)).toBe('ambiguo')
+    expect(rel('https://dep.convex.cloud/api/storage/kg2ab')).toBe('ambiguo')
+    expect(rel('https://dep.convex.cloud/api/storage/')).toBe('ambiguo')
+    expect(rel(`https://dep.convex.cloud/api/storage/${seg.slice(0, 10)}%2`)).toBe('ambiguo')
+    expect(rel('https://otro.convex.cloud/descargas')).toBe('ambiguo')
+    expect(rel('/api/storage/%E0%A4%A')).toBe('ambiguo')
+  })
+
+  test('N1: un enlace codificado o con parámetros protege el binario y uno truncado lo deja no clasificable', async () => {
+    vi.setSystemTime(DIA)
+    const { t, rondaId, admin: a } = await preparar()
+    const ids = await t.run(async (ctx) => {
+      const codificado = await ctx.storage.store(binario('codificado'))
+      const conToken = await ctx.storage.store(binario('con-token'))
+      const truncado = await ctx.storage.store(binario('truncado'))
+      const urlToken = (await ctx.storage.getUrl(conToken))!
+      const urlTruncado = (await ctx.storage.getUrl(truncado))!
+      // Un carácter del id codificado dos veces: la comparación literal no lo veía.
+      const conCodigo = `https://dep.convex.cloud/api/storage/${codificado.slice(0, 3)}%25${codificado.charCodeAt(3).toString(16)}${codificado.slice(4)}`
+      await ctx.db.insert('sgcDriveRecursos', recurso(rondaId, { webUrl: conCodigo }))
+      await ctx.db.insert('sgcDriveRecursos', recurso(rondaId, { webUrl: `${urlToken.replace(/^https:\/\/[^/]+/, (m) => m.toUpperCase())}?token=t#f` }))
+      await ctx.db.insert('sgcDriveRecursos', recurso(rondaId, { webUrl: urlTruncado.slice(0, urlTruncado.length - 30) }))
+      return { codificado, conToken, truncado }
+    })
+    vi.setSystemTime(20 * DIA)
+    const inventario = await a.query(idx.inventarioStorage, { servidor: SERVIDOR })
+    expect(inventario.sinReferencia).toEqual([])
+    expect(inventario.referenciadosPorEnlace.map((b) => b.storageId).sort()).toEqual([ids.codificado, ids.conToken].sort())
+    expect(inventario.noClasificables).toEqual([expect.objectContaining({ storageId: ids.truncado, motivo: 'enlace_storage_ilegible:sgcDriveRecursos.webUrl' })])
+    const real = await a.mutation(idx.borrarStorageSinReferencia, {
+      servidor: SERVIDOR, storageIds: [ids.codificado, ids.conToken, ids.truncado], dryRun: false, confirmacion: 'BORRAR_SIN_REFERENCIA',
+    })
+    expect(real.resultados.map((r) => r.resultado)).toEqual(['rechazado', 'rechazado', 'rechazado'])
+    for (const id of Object.values(ids)) expect(await t.run((ctx) => ctx.db.system.get(id))).not.toBeNull()
   })
 
   test('B3: la búsqueda inversa por archivoId cubre todos los campos del esquema que guardan un id de `archivos`', async () => {

@@ -20,6 +20,8 @@ type GoogleDriveFile = {
   sha256Checksum?: string
   appProperties?: Record<string, string>
   parents?: string[]
+  /** Entero de 64 bits en texto; Drive lo incrementa con cada cambio, también de metadatos. */
+  version?: string
 }
 
 type GoogleDriveConfig = {
@@ -499,7 +501,8 @@ export async function findGoogleDriveFileByCalaireId(calaireArchivoId: string): 
 
 export type GoogleDriveFileMetadata = {
   id: string
-  trashed: boolean
+  /** `null` si Drive no lo devolvió: no se puede afirmar que no está en la papelera. */
+  trashed: boolean | null
   size: number | null
   md5Checksum: string | null
   sha256Checksum: string | null
@@ -508,6 +511,8 @@ export type GoogleDriveFileMetadata = {
   name: string | null
   /** RFC 3339, tal como lo devuelve Drive. */
   createdTime: string | null
+  /** Versión del archivo en Drive (cambia con cada escritura), o `null` si no vino. */
+  version: number | null
 }
 
 /**
@@ -563,7 +568,7 @@ export async function getGoogleDriveFileMetadata(fileId: string, opciones: { sig
   const response = await fetchDrive(
     `/files/${encodeURIComponent(fileId)}`,
     { method: 'GET' },
-    { fields: 'id,name,createdTime,trashed,size,md5Checksum,sha256Checksum,appProperties,parents' },
+    { fields: 'id,name,createdTime,trashed,size,md5Checksum,sha256Checksum,appProperties,parents,version' },
     opciones.signal,
   )
   if (response.status === 404) return null
@@ -574,7 +579,7 @@ export async function getGoogleDriveFileMetadata(fileId: string, opciones: { sig
   const parsedSize = body.size !== undefined && body.size !== null ? Number(body.size) : null
   return {
     id: body.id,
-    trashed: Boolean(body.trashed),
+    trashed: typeof body.trashed === 'boolean' ? body.trashed : null,
     size: parsedSize !== null && Number.isFinite(parsedSize) ? parsedSize : null,
     md5Checksum: body.md5Checksum ?? null,
     sha256Checksum: body.sha256Checksum ?? null,
@@ -582,14 +587,16 @@ export async function getGoogleDriveFileMetadata(fileId: string, opciones: { sig
     parents: body.parents ?? [],
     name: body.name ?? null,
     createdTime: body.createdTime ?? null,
+    version: body.version !== undefined && /^\d+$/.test(String(body.version)) ? Number(body.version) : null,
   }
 }
 
 /** Manda el archivo a la papelera de Drive (recuperable; no es borrado definitivo). */
-export async function trashGoogleDriveFile(fileId: string) {
+export async function trashGoogleDriveFile(fileId: string, opciones: { signal?: AbortSignal } = {}) {
   const accessToken = await getAccessToken()
+  const plazo = AbortSignal.timeout(TIMEOUT_DRIVE_MS)
   const response = await fetch(driveUrl(`/files/${encodeURIComponent(fileId)}`), {
-    signal: AbortSignal.timeout(TIMEOUT_DRIVE_MS),
+    signal: opciones.signal ? AbortSignal.any([plazo, opciones.signal]) : plazo,
     method: 'PATCH',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ trashed: true }),

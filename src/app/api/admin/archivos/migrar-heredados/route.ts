@@ -8,6 +8,7 @@ import {
   depurarStorageHeredado,
   inventariarStorage,
   reconciliarVinculosDrive,
+  type AprobacionVinculo,
 } from '@/server/archivos-migracion'
 import { ArchivoError } from '@/server/files'
 import { respuestaError } from '@/server/files-http'
@@ -47,7 +48,13 @@ const headers = { 'Cache-Control': 'no-store' }
 //           (opcional "maxBytesArchivo": tope por archivo, 64 MiB por defecto)
 //   Fase 3: { "fase": 3, "dryRun": true, "limite": 10, "cursor": null, "antiguedadMinimaDias": 7 }
 //   Vínculos: { "fase": "vinculos", "dryRun": true, "limite": 20, "cursor": null }
-//     Aprobación explícita de casos en revisión manual: { "fase": "vinculos", "dryRun": false, "aprobados": ["<archivoId>", ...] } (máx. 20)
+//     Aprobación explícita de casos en revisión manual, ligada al binario revisado (máx. 20):
+//     { "fase": "vinculos", "dryRun": false, "aprobados": [{ "archivoId": "...", "driveFileId": "...", "md5": "...", "sha256": "..." }] }
+//     Cada tupla se copia de `revisionManual[].aprobacion` del informe en seco; si el binario de Drive
+//     cambió desde entonces, se rechaza.
+//     CONCURRENCIA: la fase de vínculos exige ejecutarse con la aplicación SIN tráfico de subidas y
+//     sin otra ejecución concurrente de la propia fase (cada archivo se reclama en Convex; un
+//     conflicto detectado tras escribir detiene el lote con `vinculo_en_conflicto`).
 //   Inventario (solo lectura): { "fase": "inventario", "limite": 20, "cursor": null }
 //   Borrado aprobado: { "fase": "borrar_sin_referencia", "storageIds": ["<storageId>", ...], "dryRun": true, "antiguedadMinimaDias": 7 }
 //     (máx. 20). Para borrar: "dryRun": false y "confirmacion": "BORRAR_SIN_REFERENCIA".
@@ -75,6 +82,44 @@ function idsAprobados(valor: unknown, nombre: string): string[] {
     throw new ArchivoError(400, `${nombre} contiene identificadores no válidos.`)
   }
   return [...new Set(valor as string[])]
+}
+
+const DRIVE_FILE_ID = /^[A-Za-z0-9_-]{10,200}$/
+const MD5 = /^[0-9a-f]{32}$/i
+const SHA256 = /^[0-9a-f]{64}$/i
+
+/**
+ * N2: aprobaciones de vínculos ligadas al binario revisado. Cada elemento es la tupla
+ * `{ archivoId, driveFileId, md5, sha256? }` del informe en seco (`revisionManual[].aprobacion`).
+ */
+function aprobacionesVinculo(valor: unknown): AprobacionVinculo[] {
+  if (!Array.isArray(valor) || valor.length === 0 || valor.length > MAX_IDS_APROBADOS) {
+    throw new ArchivoError(400, `aprobados debe ser una lista de 1 a ${MAX_IDS_APROBADOS} aprobaciones.`)
+  }
+  const porId = new Map<string, AprobacionVinculo>()
+  for (const item of valor as unknown[]) {
+    const a = item as Record<string, unknown> | null
+    const valida = !!a && typeof a === 'object' && !Array.isArray(a) &&
+      typeof a.archivoId === 'string' && ID_CONVEX.test(a.archivoId) &&
+      typeof a.driveFileId === 'string' && DRIVE_FILE_ID.test(a.driveFileId) &&
+      typeof a.md5 === 'string' && MD5.test(a.md5) &&
+      (a.sha256 === undefined || a.sha256 === null || (typeof a.sha256 === 'string' && SHA256.test(a.sha256)))
+    if (!valida) {
+      throw new ArchivoError(400, 'Cada aprobación debe ser { archivoId, driveFileId, md5, sha256? } tomada del informe en seco.')
+    }
+    const aprobacion: AprobacionVinculo = {
+      archivoId: a.archivoId as Id<'archivos'>,
+      driveFileId: a.driveFileId as string,
+      md5: (a.md5 as string).toLowerCase(),
+      ...(typeof a.sha256 === 'string' ? { sha256: a.sha256.toLowerCase() } : {}),
+    }
+    const previa = porId.get(aprobacion.archivoId)
+    if (previa && JSON.stringify(previa) !== JSON.stringify(aprobacion)) {
+      throw new ArchivoError(400, 'Un mismo archivoId aparece aprobado con datos distintos.')
+    }
+    porId.set(aprobacion.archivoId, aprobacion)
+  }
+  return [...porId.values()]
 }
 
 function diasMinimos(valor: unknown) {
@@ -128,7 +173,7 @@ export async function POST(request: Request) {
     if (fase === 'vinculos') {
       const dryRun = cuerpo.dryRun !== false
       if (cuerpo.aprobados !== undefined) {
-        const aprobados = idsAprobados(cuerpo.aprobados, 'aprobados') as Array<Id<'archivos'>>
+        const aprobados = aprobacionesVinculo(cuerpo.aprobados)
         return Response.json(await reconciliarVinculosDrive({ dryRun, aprobados }), { headers })
       }
       const limite = enteroAcotado(cuerpo.limite, 20, 50)

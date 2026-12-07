@@ -1078,6 +1078,7 @@ describe('depurarStorageHeredado (fase 3 en dos pasos — B1, M3, M4, M5)', () =
     expect(seco.resumen.bytesRecuperables).toBe(8)
     expect(seco.omitidosDrive).toEqual({
       en_papelera: 1,
+      papelera_desconocida: 0,
       no_existe: 1,
       resumen_distinto: 1,
       tamano_distinto: 1,

@@ -27,6 +27,30 @@ const PEOR_CASO_MINIMO_MS = 20_000
 /** Ritmo mínimo supuesto para leer de Convex Storage y subir a Drive el mismo archivo: 1 MiB/s en total. */
 const BYTES_POR_MS_PEOR_CASO = (1024 * 1024) / 1000
 
+/**
+ * N3: tras el plazo común solo se intentan, con su propio tope, la liberación del reclamo y el
+ * descarte de una copia fallida. Sumado al plazo deja margen para responder con el cursor dentro
+ * del `maxDuration` de 300 s.
+ */
+const MARGEN_CIERRE_MS = 20_000
+
+/**
+ * Espera `promesa` salvo que `signal` se aborte antes: entonces rechaza con su motivo. Para los
+ * ayudantes que no admiten señal (carpetas): la petición sigue en curso, pero el lote no la espera.
+ */
+function conSenal<T>(promesa: Promise<T>, signal: AbortSignal): Promise<T> {
+  promesa.catch(() => undefined)
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolver, rechazar) => {
+    const alAbortar = () => rechazar(signal.reason)
+    signal.addEventListener('abort', alAbortar, { once: true })
+    promesa.then(
+      (valor) => { signal.removeEventListener('abort', alAbortar); resolver(valor) },
+      (error) => { signal.removeEventListener('abort', alAbortar); rechazar(error) },
+    )
+  })
+}
+
 /** Tiempo que debe quedar en el plazo común para empezar a copiar un archivo de `tamano` bytes. */
 export function peorCasoCopiaMs(tamano: number, minimoMs = PEOR_CASO_MINIMO_MS) {
   return minimoMs + Math.ceil(Math.max(tamano, 0) / BYTES_POR_MS_PEOR_CASO)
@@ -121,6 +145,8 @@ async function recolectarLoteFase2(args: {
   limiteBytes: number
   topeArchivo: number
   unoAUno: boolean
+  /** N3: `true` si ya no queda plazo para pedir otra página (se devuelve el cursor actual). */
+  sinTiempo: () => boolean
 }) {
   const copiable = (item: PendienteCopia) => motivoExclusionCopia(item.tamano, args.topeArchivo) === null
   const pendientes: PendienteConCursor[] = []
@@ -130,9 +156,14 @@ async function recolectarLoteFase2(args: {
   let detenidoPorBytes = false
   let cursorActual: string | null = args.cursorInicial
   let terminado = false
+  let detenidoPorTiempo = false
 
   const consumirPaginaUnoAUno = async () => {
     while (pendientes.length + sinBinario.length < args.limiteItems) {
+      if (args.sinTiempo()) {
+        detenidoPorTiempo = true
+        return
+      }
       const pagina = await convex((token) =>
         fetchQuery(
           api.archivos.index.heredadosPendientesDeCopia,
@@ -178,6 +209,10 @@ async function recolectarLoteFase2(args: {
 
   if (args.unoAUno) await consumirPaginaUnoAUno()
   else while (pendientes.length + sinBinario.length < args.limiteItems) {
+    if (args.sinTiempo()) {
+      detenidoPorTiempo = true
+      break
+    }
     const restantes = args.limiteItems - (pendientes.length + sinBinario.length)
     const pagina = await convex((token) =>
       fetchQuery(
@@ -230,6 +265,7 @@ async function recolectarLoteFase2(args: {
     sinBinario,
     revisados,
     detenidoPorBytes,
+    detenidoPorTiempo,
     cursor: terminado ? null : cursorActual,
     terminado,
   }
@@ -274,9 +310,16 @@ export async function copiarHeredadosADrive(
       : MAX_BYTES_MIGRACION_DRIVE
 
   const topeArchivo = Math.min(maxBytesArchivo, limiteBytes)
+  // N3: el plazo común cubre también la recolección del lote, las carpetas y la papelera.
+  const plazo = inicio + presupuestoMs
+  const senalPlazo = AbortSignal.timeout(Math.max(plazo - Date.now(), 0))
 
-  // En real se recolecta de uno en uno para tener el cursor exacto de cada archivo.
-  const lote = await recolectarLoteFase2({ cursorInicial: cursor, limiteItems, limiteBytes, topeArchivo, unoAUno: !dryRun })
+  // En real se recolecta de uno en uno para tener el cursor exacto de cada archivo. No se pide
+  // otra página si lo que queda del plazo no alcanza para copiar ni el archivo más pequeño.
+  const lote = await recolectarLoteFase2({
+    cursorInicial: cursor, limiteItems, limiteBytes, topeArchivo, unoAUno: !dryRun,
+    sinTiempo: () => plazo - Date.now() < peorCasoMinimoMs,
+  })
   const sinBinario = [...lote.sinBinario]
   const excluidos: Array<{ archivoId: Id<'archivos'>; nombre: string; tamano: number; motivo: MotivoExclusionCopia }> = []
   const pendientes: Array<PendienteConCursor & { storageUrl: string }> = []
@@ -309,7 +352,7 @@ export async function copiarHeredadosADrive(
       dryRun: true,
       cursor: lote.cursor,
       terminado: lote.terminado,
-      detenidoPorTiempo: false,
+      detenidoPorTiempo: lote.detenidoPorTiempo,
       pendientes: pendientes.map(({ archivoId, nombre, mimeType, tamano, rondaId, rondaCodigo, entidadTipo }) => (
         { archivoId, nombre, mimeType, tamano, rondaId, rondaCodigo: rondaCodigo ?? null, entidadTipo }
       )),
@@ -318,6 +361,7 @@ export async function copiarHeredadosADrive(
       fallidos: [] as Array<{ archivoId: string; error: string; driveFileId?: string }>,
       reconciliar: [] as Array<{ archivoId: string; driveFileId: string; motivo: string }>,
       descarteIncierto: [] as Array<{ archivoId: string; driveFileId: string }>,
+      reclamosSinLiberar: [] as string[],
       interrumpido: null as string | null,
       resumen: {
         ...resumenComun,
@@ -342,14 +386,21 @@ export async function copiarHeredadosADrive(
   /** Primer archivo que no se alcanzó a procesar (o que se interrumpió) dentro del plazo común. */
   let corte: PendienteConCursor | null = null
   let interrumpido: string | null = null
-  const plazo = inicio + presupuestoMs
-  const senalPlazo = AbortSignal.timeout(Math.max(plazo - Date.now(), 0))
+  /** N3: reclamos que no se pudieron liberar a tiempo: caducan por TTL (`RECLAMO_COPIA_TTL_MS`). */
+  const reclamosSinLiberar: string[] = []
+  /** Tope de lo que se hace tras el plazo común (liberar el reclamo y descartar una copia fallida). */
+  const senalCierre = () => AbortSignal.timeout(Math.max(plazo + MARGEN_CIERRE_MS - Date.now(), 0))
 
   // Solo tras confirmar el marcado: hasta entonces cualquiera de las copias puede ser la buena.
   async function descartarDuplicadas(archivoId: string, duplicadas: readonly string[]) {
     for (const driveFileId of duplicadas) {
+      // N3: con el plazo agotado no se espera a Drive; la duplicada es una copia válida.
+      if (senalPlazo.aborted) {
+        reconciliar.push({ archivoId, driveFileId, motivo: 'Copia duplicada no descartada: plazo agotado.' })
+        continue
+      }
       try {
-        await trashGoogleDriveFile(driveFileId)
+        await trashGoogleDriveFile(driveFileId, { signal: senalPlazo })
       } catch (e) {
         console.error('[archivos] no se pudo mandar una copia duplicada a la papelera de Drive', e)
         reconciliar.push({ archivoId, driveFileId, motivo: 'No se pudo enviar la copia duplicada a la papelera.' })
@@ -391,7 +442,9 @@ export async function copiarHeredadosADrive(
       let previa: Awaited<ReturnType<typeof getGoogleDriveFileMetadata>> = null
       for (const driveFileId of await listGoogleDriveFileIdsByCalaireId(archivo.archivoId, { signal: senalPlazo })) {
         const meta = await getGoogleDriveFileMetadata(driveFileId, { signal: senalPlazo })
-        if (!meta || meta.trashed) continue
+        if (!meta || meta.trashed === true) continue
+        // Sin `trashed` no se puede afirmar que siga fuera de la papelera: ni se adopta ni se sube otra.
+        if (meta.trashed !== false) throw new Error('Copia previa en Drive con estado de papelera desconocido.')
         if (
           meta.appProperties.calaireArchivoId !== archivo.archivoId ||
           meta.size !== archivo.tamano ||
@@ -408,7 +461,7 @@ export async function copiarHeredadosADrive(
       const rutaCarpeta = archivo.rondaId
         ? ['Migrados', 'Rondas', archivo.rondaCodigo ?? archivo.rondaId, archivo.entidadTipo ?? 'otros']
         : ['Migrados', 'Transversal', archivo.entidadTipo ?? 'otros']
-      const carpeta = previa?.parents[0] ?? await carpetaArchivos(rutaCarpeta)
+      const carpeta = previa?.parents[0] ?? await conSenal(carpetaArchivos(rutaCarpeta), senalPlazo)
       adoptada = previa !== null
       const subido = previa
         ? { fileId: previa.id, size: archivo.tamano, md5Checksum: previa.md5Checksum, sha256Checksum: previa.sha256Checksum }
@@ -428,7 +481,7 @@ export async function copiarHeredadosADrive(
       let sizeDrive = subido.size
       if (!sha256Drive && !md5Drive) {
         const metaDrive = await getGoogleDriveFileMetadata(subido.fileId, { signal: senalPlazo })
-        if (metaDrive && !metaDrive.trashed) {
+        if (metaDrive && metaDrive.trashed === false) {
           md5Drive = metaDrive.md5Checksum
           sha256Drive = metaDrive.sha256Checksum
           if (metaDrive.size !== null) sizeDrive = metaDrive.size
@@ -485,13 +538,14 @@ export async function copiarHeredadosADrive(
       if (senalPlazo.aborted && !intentoConfirmar) {
         // I1: plazo agotado a mitad de archivo. Una subida ya completa queda en Drive con su vínculo y
         // la adopta el reintento; aquí solo se libera el reclamo y se devuelve el cursor previo.
-        await convex((token) =>
+        const liberado = await conSenal(convex((token) =>
           fetchMutation(
             api.archivos.index.liberarReclamoCopia,
             { servidor: servidor(), archivoId: archivo.archivoId, ejecucionId },
             { token },
           ),
-        ).catch(() => false)
+        ), senalCierre()).catch(() => false)
+        if (!liberado) reclamosSinLiberar.push(archivo.archivoId)
         corte = archivo
         interrumpido = archivo.archivoId
         break
@@ -555,7 +609,7 @@ export async function copiarHeredadosADrive(
         }
         let descartada = false
         try {
-          await trashGoogleDriveFile(aDescartar)
+          await trashGoogleDriveFile(aDescartar, { signal: senalCierre() })
           descartada = true
         } catch (e) {
           // I2: tras un error o un tiempo de espera la petición pudo llegar a Drive. El reclamo del
@@ -586,7 +640,8 @@ export async function copiarHeredadosADrive(
     dryRun: false,
     cursor: corte ? corte.cursorPrevio : lote.cursor,
     terminado: corte ? false : lote.terminado,
-    detenidoPorTiempo: corte !== null,
+    detenidoPorTiempo: corte !== null || lote.detenidoPorTiempo,
+    reclamosSinLiberar,
     pendientes: [],
     copiados,
     omitidos,
@@ -608,6 +663,7 @@ export async function copiarHeredadosADrive(
 
 export type MotivoRechazoDrive =
   | 'en_papelera'
+  | 'papelera_desconocida'
   | 'no_existe'
   | 'resumen_distinto'
   | 'tamano_distinto'
@@ -706,8 +762,8 @@ export async function depurarStorageHeredado(
           rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'no_existe' })
           continue
         }
-        if (meta.trashed) {
-          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: 'en_papelera' })
+        if (meta.trashed !== false) {
+          rechazadosDrive.push({ archivoId: cand.archivoId, driveFileId: cand.driveFileId, motivo: meta.trashed ? 'en_papelera' : 'papelera_desconocida' })
           continue
         }
         if (meta.appProperties.calaireArchivoId !== cand.archivoId) {
@@ -789,7 +845,9 @@ export async function depurarStorageHeredado(
     try {
       const meta = await getGoogleDriveFileMetadata(archivo.driveFileId)
       if (!meta) return rechazo('no_existe')
-      if (meta.trashed) return rechazo('en_papelera')
+      if (meta.trashed === true) return rechazo('en_papelera')
+      // Sin `trashed` no se puede afirmar que la copia siga fuera de la papelera.
+      if (meta.trashed !== false) return rechazo('papelera_desconocida')
       if (meta.id !== archivo.driveFileId || meta.appProperties.calaireArchivoId !== archivo.archivoId) return rechazo('sin_vinculo')
       if (meta.size === null || meta.size !== archivo.tamano) return rechazo('tamano_distinto')
       if (!verificarResumenesDrive(archivo, meta)) return rechazo('resumen_distinto')
@@ -811,6 +869,7 @@ export async function depurarStorageHeredado(
 
   const omitidosDrive: Record<MotivoRechazoDrive, number> = {
     en_papelera: 0,
+    papelera_desconocida: 0,
     no_existe: 0,
     resumen_distinto: 0,
     tamano_distinto: 0,
@@ -966,16 +1025,23 @@ export type MotivoVinculo =
   | 'sin_drive_file_id'
   | 'no_existe'
   | 'en_papelera'
+  | 'papelera_desconocida'
   | 'vinculo_ajeno'
   | 'tamano_distinto'
   | 'resumen_distinto'
   | 'binario_compartido'
   | 'otro_binario_vinculado'
   | 'no_elegible'
+  | 'sin_resumen_drive'
+  | 'aprobacion_drive_file_id_distinto'
+  | 'aprobacion_resumen_distinto'
+  | 'en_curso_otra_ejecucion'
   | 'verificacion_posterior_fallida'
+  | 'vinculo_en_conflicto'
+  | 'lote_detenido'
   | 'error_drive'
 
-/** Motivos que impiden fijarlo automáticamente: requieren revisión y aprobación por `archivoId`. */
+/** Motivos que impiden fijarlo automáticamente: requieren revisión y aprobación explícita. */
 export type MotivoRevisionVinculo =
   | 'carpeta_distinta'
   | 'nombre_distinto'
@@ -983,6 +1049,18 @@ export type MotivoRevisionVinculo =
   | 'fecha_fuera_de_ventana'
   | 'resumen_distinto'
   | 'resumen_no_comparable'
+  | 'sin_evidencia_de_contenido'
+
+/**
+ * Aprobación explícita de un caso de `revisionManual`, ligada al binario revisado: se copia del
+ * informe en seco (`revisionManual[].aprobacion`). `sha256` es obligatorio si Drive lo devuelve.
+ */
+export type AprobacionVinculo = {
+  archivoId: Id<'archivos'>
+  driveFileId: string
+  md5: string
+  sha256?: string | null
+}
 
 /** Margen alrededor de `subidoAt`/`confirmadoAt` en el que debe caer el `createdTime` de Drive. */
 export const VENTANA_VINCULO_MS = 10 * 60 * 1000
@@ -1003,69 +1081,133 @@ function comparaResumenes(
  * `appProperties.calaireArchivoId` y la descarga los rechaza. Nunca reemplaza un vínculo existente.
  * En seco por defecto.
  *
- * Condiciones duras (siempre): existe, no está en la papelera, sin `calaireArchivoId`, mismo tamaño,
- * ningún otro registro (en cualquier estado) con ese `driveFileId` y ningún otro binario de Drive
- * ya ligado al registro. En la aprobación explícita, además, un resumen guardado que Drive
- * contradice (`resumen_distinto`) se rechaza: prueba que los bytes son otros.
- * Evidencia de identidad para fijarlo AUTOMÁTICAMENTE (B4): carpeta padre = `driveFolderId`,
- * nombre = `nombre` del registro, `createdTime` entre `subidoAt - 10 min` y
- * `confirmadoAt + 10 min`, y, si el registro guarda `md5`/`sha256`, coincidencia con Drive. Lo que
- * no la reúne va a `revisionManual` sin tocar Drive; el operador lo aprueba con `aprobados`
- * (lista explícita de `archivoId`), que solo exige las condiciones duras.
+ * Condiciones duras (siempre): existe, `trashed === false` (un `trashed` ausente es desconocido y
+ * se rechaza), sin `calaireArchivoId`, mismo tamaño, ningún otro registro (en cualquier estado) con
+ * ese `driveFileId` y ningún otro binario de Drive ya ligado al registro. En la aprobación
+ * explícita, además, un resumen guardado que Drive contradice (`resumen_distinto`) se rechaza.
  *
- * Concurrencia: se releen los metadatos justo antes del `PATCH` y se verifica el valor después.
- * Drive no ofrece aquí una escritura condicional confirmada, así que queda una ventana residual
- * entre la relectura y el `PATCH` en la que otra escritura podría fijar un vínculo y ser pisada.
- * Por eso esta fase se ejecuta con la aplicación SIN tráfico de subidas, antes de abrir la
- * versión nueva a los usuarios.
+ * Fijación AUTOMÁTICA (B4, N2) solo con evidencia de contenido: el registro guarda `md5` o `sha256`
+ * y coincide con el de Drive, además de carpeta padre = `driveFolderId`, nombre = `nombre` y
+ * `createdTime` entre `subidoAt - 10 min` y `confirmadoAt + 10 min`. Sin resumen guardado
+ * (lo normal en lo subido con F1–F3) va a `revisionManual` con `sin_evidencia_de_contenido`: dos
+ * archivos distintos pueden coincidir en nombre, carpeta, tamaño y fecha.
+ *
+ * `revisionManual` lleva los datos de Drive para decidir (nombre, tamaño, `createdTime`, carpetas,
+ * resúmenes) y qué condiciones fallaron. La aprobación (`aprobados`) es una lista de tuplas
+ * `{ archivoId, driveFileId, md5, sha256? }` tomadas de ese informe; en real se exige que el
+ * `driveFileId` del registro y el resumen ACTUAL de Drive sean los aprobados, además de las
+ * condiciones duras.
+ *
+ * Concurrencia: esta fase exige ejecutarse con la aplicación SIN tráfico de subidas y sin otra
+ * ejecución concurrente de la propia fase. Cada archivo se reclama en Convex (`reclamarVinculoDrive`,
+ * caduca por TTL) antes de releerlo y escribir. Drive no ofrece aquí una escritura condicional, así
+ * que entre la relectura y el `PATCH` otra escritura podría fijar un vínculo y ser pisada. La
+ * verificación posterior lo detecta comparando el valor y la `version` de Drive (debe ser la leída
+ * + 1, la de nuestra única escritura): si no cuadra, informa `vinculo_en_conflicto` con ambos
+ * valores y DETIENE el lote (en real se procesa de uno en uno). El cursor devuelto repite la misma
+ * página tras la reconciliación manual.
  */
 export async function reconciliarVinculosDrive(
-  opciones: { dryRun?: boolean; limite?: number; cursor?: string | null; aprobados?: Array<Id<'archivos'>> } = {},
+  opciones: { dryRun?: boolean; limite?: number; cursor?: string | null; aprobados?: AprobacionVinculo[] } = {},
 ) {
   const { dryRun = true, limite = 20, cursor = null, aprobados } = opciones
   const modo = aprobados ? ('aprobados' as const) : ('automatico' as const)
+  const aprobacionPorId = new Map<Id<'archivos'>, AprobacionVinculo>()
+  for (const aprobacion of aprobados ?? []) {
+    const previa = aprobacionPorId.get(aprobacion.archivoId)
+    if (previa && JSON.stringify(previa) !== JSON.stringify(aprobacion)) {
+      throw new ArchivoError(400, 'Un mismo archivoId aparece aprobado con datos distintos.')
+    }
+    aprobacionPorId.set(aprobacion.archivoId, aprobacion)
+  }
   const lote = await convex((token) =>
     fetchQuery(
       api.archivos.index.vinculosDrivePorReconciliar,
-      aprobados ? { servidor: servidor(), archivoIds: aprobados } : { servidor: servidor(), limite, cursor },
+      aprobados ? { servidor: servidor(), archivoIds: [...aprobacionPorId.keys()] } : { servidor: servidor(), limite, cursor },
       { token },
     ),
   )
   type Item = (typeof lote.archivos)[number]
   type Meta = NonNullable<Awaited<ReturnType<typeof getGoogleDriveFileMetadata>>>
 
+  /** La tupla aprobada debe describir el binario que hay AHORA en Drive para ese registro. */
+  function motivoAprobacion(archivo: Item, meta: Meta): MotivoVinculo | null {
+    const aprobada = aprobacionPorId.get(archivo.archivoId)
+    if (!aprobada) return 'no_elegible'
+    if (archivo.driveFileId !== aprobada.driveFileId || meta.id !== aprobada.driveFileId) return 'aprobacion_drive_file_id_distinto'
+    const md5 = meta.md5Checksum?.toLowerCase() ?? null
+    if (!md5) return 'sin_resumen_drive'
+    if (md5 !== aprobada.md5.toLowerCase()) return 'aprobacion_resumen_distinto'
+    if ((meta.sha256Checksum?.toLowerCase() ?? null) !== (aprobada.sha256?.toLowerCase() ?? null)) return 'aprobacion_resumen_distinto'
+    return null
+  }
+
   function motivoDuro(archivo: Item, meta: Meta | null): MotivoVinculo | 'correcto' | null {
     if (!meta || meta.id !== archivo.driveFileId) return 'no_existe'
-    if (meta.trashed) return 'en_papelera'
+    if (meta.trashed === true) return 'en_papelera'
+    if (meta.trashed !== false) return 'papelera_desconocida'
     const vinculo = meta.appProperties.calaireArchivoId
     if (vinculo !== undefined) return vinculo === archivo.archivoId ? 'correcto' : 'vinculo_ajeno'
     if (meta.size !== archivo.tamano) return 'tamano_distinto'
     if (archivo.compartido) return 'binario_compartido'
-    return modo === 'aprobados' && comparaResumenes(archivo, meta) === false ? 'resumen_distinto' : null
+    if (modo !== 'aprobados') return null
+    if (comparaResumenes(archivo, meta) === false) return 'resumen_distinto'
+    return motivoAprobacion(archivo, meta)
   }
 
-  function motivoRevision(archivo: Item, meta: Meta): MotivoRevisionVinculo | null {
-    if (!archivo.driveFolderId || !meta.parents.includes(archivo.driveFolderId)) return 'carpeta_distinta'
-    if (meta.name !== archivo.nombre) return 'nombre_distinto'
+  function motivosRevision(archivo: Item, meta: Meta): MotivoRevisionVinculo[] {
+    const motivos: MotivoRevisionVinculo[] = []
+    if (!archivo.driveFolderId || !meta.parents.includes(archivo.driveFolderId)) motivos.push('carpeta_distinta')
+    if (meta.name !== archivo.nombre) motivos.push('nombre_distinto')
     const creado = meta.createdTime ? Date.parse(meta.createdTime) : Number.NaN
-    if (!Number.isFinite(creado)) return 'sin_fecha_drive'
-    const desde = archivo.subidoAt - VENTANA_VINCULO_MS
-    const hasta = (archivo.confirmadoAt ?? archivo.subidoAt) + VENTANA_VINCULO_MS
-    if (creado < desde || creado > hasta) return 'fecha_fuera_de_ventana'
-    if (archivo.md5 || archivo.sha256) {
-      const resumen = comparaResumenes(archivo, meta)
-      if (resumen === false) return 'resumen_distinto'
-      if (resumen === null) return 'resumen_no_comparable'
+    if (!Number.isFinite(creado)) motivos.push('sin_fecha_drive')
+    else {
+      const desde = archivo.subidoAt - VENTANA_VINCULO_MS
+      const hasta = (archivo.confirmadoAt ?? archivo.subidoAt) + VENTANA_VINCULO_MS
+      if (creado < desde || creado > hasta) motivos.push('fecha_fuera_de_ventana')
     }
-    return null
+    // N2: sin un resumen guardado no hay evidencia de que los bytes sean los del registro.
+    if (!archivo.md5 && !archivo.sha256) motivos.push('sin_evidencia_de_contenido')
+    else {
+      const resumen = comparaResumenes(archivo, meta)
+      if (resumen === false) motivos.push('resumen_distinto')
+      if (resumen === null) motivos.push('resumen_no_comparable')
+    }
+    return motivos
   }
+
+  type DatosDrive = { nombre: string | null; tamano: number | null; createdTime: string | null; carpetas: string[]; md5: string | null; sha256: string | null }
+  const datosDrive = (meta: Meta): DatosDrive => ({
+    nombre: meta.name, tamano: meta.size, createdTime: meta.createdTime, carpetas: meta.parents, md5: meta.md5Checksum, sha256: meta.sha256Checksum,
+  })
+  /** Tupla para `aprobados`, solo si Drive devuelve MD5 (sin él no se puede ligar al binario). */
+  const tuplaAprobacion = (archivoId: Id<'archivos'>, meta: Meta): AprobacionVinculo | null =>
+    meta.md5Checksum ? { archivoId, driveFileId: meta.id, md5: meta.md5Checksum, ...(meta.sha256Checksum ? { sha256: meta.sha256Checksum } : {}) } : null
 
   let correctos = 0
-  const porVincular: Array<{ archivoId: Id<'archivos'>; driveFileId: string; nombre: string }> = []
+  const porVincular: Array<{ archivoId: Id<'archivos'>; driveFileId: string; nombre: string; drive: DatosDrive }> = []
   const vinculados: Array<Id<'archivos'>> = []
-  const revisionManual: Array<{ archivoId: Id<'archivos'>; driveFileId: string; nombre: string; motivo: MotivoRevisionVinculo }> = []
+  const revisionManual: Array<{
+    archivoId: Id<'archivos'>
+    driveFileId: string
+    nombre: string
+    motivo: MotivoRevisionVinculo
+    motivos: MotivoRevisionVinculo[]
+    registro: { nombre: string; tamano: number; driveFolderId: string | null; subidoAt: number; confirmadoAt: number | null; md5: string | null; sha256: string | null }
+    drive: DatosDrive
+    aprobacion: AprobacionVinculo | null
+  }> = []
   const rechazados: Array<{ archivoId: Id<'archivos'>; driveFileId: string | null; nombre: string; motivo: MotivoVinculo }> = []
   for (const archivoId of lote.noElegibles ?? []) rechazados.push({ archivoId, driveFileId: null, nombre: '', motivo: 'no_elegible' })
+  /** N2: escritura que la verificación posterior no puede atribuir solo a esta ejecución. */
+  let conflicto: {
+    archivoId: Id<'archivos'>
+    driveFileId: string
+    esperado: Id<'archivos'>
+    encontrado: string | null
+    versionAntes: number | null
+    versionDespues: number | null
+  } | null = null
 
   /** Aplica las comprobaciones a unos metadatos; devuelve `true` si el binario sigue siendo vinculable. */
   function evaluar(archivo: Item, driveFileId: string, meta: Meta | null) {
@@ -1079,47 +1221,98 @@ export async function reconciliarVinculosDrive(
       rechazados.push({ archivoId, driveFileId, nombre, motivo: duro })
       return false
     }
-    const revision = modo === 'automatico' ? motivoRevision(archivo, meta!) : null
-    if (revision) {
-      revisionManual.push({ archivoId, driveFileId, nombre, motivo: revision })
+    const revision = modo === 'automatico' ? motivosRevision(archivo, meta!) : []
+    if (revision.length) {
+      revisionManual.push({
+        archivoId,
+        driveFileId,
+        nombre,
+        motivo: revision[0]!,
+        motivos: revision,
+        registro: {
+          nombre: archivo.nombre, tamano: archivo.tamano, driveFolderId: archivo.driveFolderId ?? null, subidoAt: archivo.subidoAt,
+          confirmadoAt: archivo.confirmadoAt ?? null, md5: archivo.md5, sha256: archivo.sha256,
+        },
+        drive: datosDrive(meta!),
+        aprobacion: tuplaAprobacion(archivoId, meta!),
+      })
       return false
     }
     return true
   }
 
+  const ejecucionId = randomUUID()
+
+  async function escribir(archivo: Item, driveFileId: string) {
+    const { archivoId, nombre } = archivo
+    // Relectura inmediatamente antes de escribir: si otra escritura fijó un vínculo, no se pisa.
+    const previo = await getGoogleDriveFileMetadata(driveFileId)
+    if (!evaluar(archivo, driveFileId, previo)) return
+    await setGoogleDriveCalaireId(driveFileId, archivoId)
+    const despues = await getGoogleDriveFileMetadata(driveFileId)
+    const encontrado = despues ? (despues.appProperties.calaireArchivoId ?? null) : null
+    const versionAntes = previo!.version
+    const versionDespues = despues?.version ?? null
+    // Solo nuestra escritura entre ambas lecturas: mismo valor y versión exactamente +1.
+    if (encontrado !== archivoId || versionAntes === null || versionDespues !== versionAntes + 1) {
+      conflicto = { archivoId, driveFileId, esperado: archivoId, encontrado, versionAntes, versionDespues }
+      rechazados.push({ archivoId, driveFileId, nombre, motivo: 'vinculo_en_conflicto' })
+      return
+    }
+    if (despues!.trashed !== false) {
+      rechazados.push({ archivoId, driveFileId, nombre, motivo: 'verificacion_posterior_fallida' })
+      return
+    }
+    vinculados.push(archivoId)
+  }
+
   async function procesar(archivo: Item) {
     const { archivoId, driveFileId, nombre } = archivo
+    if (conflicto) {
+      rechazados.push({ archivoId, driveFileId, nombre, motivo: 'lote_detenido' })
+      return
+    }
     try {
       if (!driveFileId) {
         rechazados.push({ archivoId, driveFileId, nombre, motivo: 'sin_drive_file_id' })
         return
       }
-      if (!evaluar(archivo, driveFileId, await getGoogleDriveFileMetadata(driveFileId))) return
+      const meta = await getGoogleDriveFileMetadata(driveFileId)
+      if (!evaluar(archivo, driveFileId, meta)) return
       // Otro binario ya ligado a este registro haría ambigua la descarga.
       if ((await listGoogleDriveFileIdsByCalaireId(archivoId)).some((id) => id !== driveFileId)) {
         rechazados.push({ archivoId, driveFileId, nombre, motivo: 'otro_binario_vinculado' })
         return
       }
       if (dryRun) {
-        porVincular.push({ archivoId, driveFileId, nombre })
+        porVincular.push({ archivoId, driveFileId, nombre, drive: datosDrive(meta!) })
         return
       }
-      // Relectura inmediatamente antes de escribir: si otra escritura fijó un vínculo, no se pisa.
-      if (!evaluar(archivo, driveFileId, await getGoogleDriveFileMetadata(driveFileId))) return
-      await setGoogleDriveCalaireId(driveFileId, archivoId)
-      const despues = await getGoogleDriveFileMetadata(driveFileId)
-      if (!despues || despues.trashed || despues.appProperties.calaireArchivoId !== archivoId) {
-        rechazados.push({ archivoId, driveFileId, nombre, motivo: 'verificacion_posterior_fallida' })
+      // Exclusión entre ejecuciones concurrentes de esta fase.
+      const reclamo = await convex((token) =>
+        fetchMutation(api.archivos.index.reclamarVinculoDrive, { servidor: servidor(), archivoId, ejecucionId }, { token }),
+      )
+      if (!reclamo.reclamado) {
+        rechazados.push({ archivoId, driveFileId, nombre, motivo: reclamo.motivo === 'en_curso' ? 'en_curso_otra_ejecucion' : 'no_elegible' })
         return
       }
-      vinculados.push(archivoId)
+      try {
+        await escribir(archivo, driveFileId)
+      } finally {
+        await convex((token) =>
+          fetchMutation(api.archivos.index.liberarReclamoVinculo, { servidor: servidor(), archivoId, ejecucionId }, { token }),
+        ).catch(() => false) // Si no se libera, caduca por TTL.
+      }
     } catch (error) {
       console.error('[archivos] falló la reconciliación del vínculo', error)
       rechazados.push({ archivoId, driveFileId, nombre, motivo: 'error_drive' })
     }
   }
-  for (let i = 0; i < lote.archivos.length; i += 5) await Promise.all(lote.archivos.slice(i, i + 5).map(procesar))
+  // En real, de uno en uno: un conflicto detiene el lote antes de la siguiente escritura.
+  const paralelo = dryRun ? 5 : 1
+  for (let i = 0; i < lote.archivos.length; i += paralelo) await Promise.all(lote.archivos.slice(i, i + paralelo).map(procesar))
 
+  const detenido = conflicto !== null
   return {
     fase: 'vinculos' as const,
     modo,
@@ -1130,8 +1323,11 @@ export async function reconciliarVinculosDrive(
     vinculados,
     revisionManual,
     rechazados,
-    cursor: lote.cursor,
-    terminado: lote.terminado,
+    conflicto,
+    detenidoPorConflicto: detenido,
+    // Detenido: se repite la misma página tras la reconciliación manual (lo ya fijado cuenta como correcto).
+    cursor: detenido ? (modo === 'aprobados' ? null : cursor) : lote.cursor,
+    terminado: detenido ? false : lote.terminado,
   }
 }
 

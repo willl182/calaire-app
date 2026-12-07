@@ -10,10 +10,16 @@ import { MAX_BYTES_ARCHIVO_MIGRACION } from '../../src/lib/archivos-migracion'
 // Salvo la fase 1, se invocan con `POST /api/admin/archivos/migrar-heredados` (solo rol admin).
 //
 // 1. Reconciliación de vínculos (`fase: 'vinculos'`), ANTES de abrir la versión nueva a los
-//    usuarios y SIN tráfico de subidas: los binarios subidos por versiones previas no llevan
-//    `calaireArchivoId` en Drive y la descarga los rechaza hasta fijarlo. Solo se fija solo cuando
-//    nombre, carpeta, tamaño, fecha de creación y resúmenes guardados acreditan la identidad; el
-//    resto queda en `revisionManual` y se fija con `aprobados` (lista explícita de `archivoId`).
+//    usuarios: los binarios subidos por versiones previas no llevan `calaireArchivoId` en Drive y
+//    la descarga los rechaza hasta fijarlo. Se fija solo automáticamente cuando el registro guarda
+//    `md5`/`sha256` y coincide con Drive (además de nombre, carpeta, tamaño y fecha de creación);
+//    sin resumen guardado va a `revisionManual` (`sin_evidencia_de_contenido`). Lo revisado se fija
+//    con `aprobados`: tuplas `{ archivoId, driveFileId, md5, sha256? }` copiadas del informe en seco,
+//    que se rechazan si el binario de Drive cambió.
+//    CONCURRENCIA: exige ejecutarse SIN tráfico de subidas y SIN otra ejecución concurrente de la
+//    propia fase. Cada archivo se reclama en Convex (`reclamarVinculoDrive`, con TTL) y la escritura
+//    se verifica después (valor y `version` de Drive); un conflicto (`vinculo_en_conflicto`) detiene
+//    el lote para reconciliarlo a mano: Drive no permite una escritura condicional.
 // 2. Fase 1 en seco y 3. fase 1 real (`internal.migrations.migrarStorageAArchivos`, solo Convex):
 //    por cada `...StorageId` sin `...ArchivoId` crea un registro `archivos` con
 //    `proveedor: 'convex'` (mismo binario y permisos de dominio) y lo enlaza. No borra ni mueve
@@ -816,28 +822,177 @@ export const CAMPOS_ENLACE_STORAGE = {
  */
 export const LIMITE_FILAS_ENLACES_POR_TABLA = 2000
 
-/** `tokens`: `null` si el texto no parece un enlace de Convex; `[]` si lo parece pero sin identificador legible. */
 /**
  * URL de descarga de un binario, para compararla con los enlaces. La crea cada handler protegido
  * con `(id) => ctx.storage.getUrl(id)` tras `exigirServidor`; la URL nunca sale de Convex.
  */
 export type UrlDeStorage = (storageId: Id<'_storage'>) => Promise<string | null>
 
-type EnlaceStorage = { tabla: string; filaId: string; campo: string; texto: string; tokens: string[] | null }
-export type EscaneoEnlacesStorage = { incompletas: string[]; enlaces: EnlaceStorage[] }
+/**
+ * Lo que se extrajo de un texto persistido:
+ * - `identificadores`: identificadores COMPLETOS extraídos de las URL que contiene (ruta
+ *   `/api/storage/<id>` o parámetros `storageId`/`storage_id`/`id`), ya decodificados.
+ * - `variantes`: el texto original y sus decodificaciones sucesivas, para buscar un identificador
+ *   como token completo delimitado cuando el valor no es una URL.
+ * - `ambiguo`: el texto parece un enlace de Convex/Storage y no se pudo extraer de él un
+ *   identificador completo y válido. Nunca se ignora: bloquea cualquier binario candidato.
+ */
+export type AnalisisEnlaceStorage = {
+  pareceConvex: boolean
+  identificadores: string[]
+  variantes: string[]
+  ambiguo: boolean
+}
+
+/** Máximo de decodificaciones sucesivas (`%2541` → `%41` → `A`). */
+const MAX_DECODIFICACIONES = 5
+/** Identificador completo: id de documento de Convex, UUID de la URL o resumen (hex o base64). */
+const ID_VALIDO = /^[A-Za-z0-9_\-+/=]{16,}$/
+const PARECE_CONVEX = /convex\.(?:cloud|site)|\/api\/storage(?:\/|$|\?|#)/i
+const PARAMETROS_ID = new Set(['storageid', 'storage_id', 'id'])
+
+/** Decodifica hasta estabilizar (con tope). `null` si una secuencia `%xx` es inválida o no se estabiliza. */
+export function decodificarRepetido(texto: string): string | null {
+  let actual = texto
+  for (let n = 0; n <= MAX_DECODIFICACIONES; n += 1) {
+    let siguiente: string
+    try {
+      siguiente = decodeURIComponent(actual)
+    } catch {
+      return null
+    }
+    if (siguiente === actual) return actual
+    actual = siguiente
+  }
+  return null
+}
+
+function variantesDecodificadas(texto: string): { variantes: string[]; completas: boolean } {
+  const variantes = [texto]
+  let actual = texto
+  for (let n = 0; n <= MAX_DECODIFICACIONES; n += 1) {
+    let siguiente: string
+    try {
+      siguiente = decodeURIComponent(actual)
+    } catch {
+      // Un `%` suelto puede ser texto normal; la decodificación por segmentos lo vuelve a intentar.
+      return { variantes, completas: !/%[0-9a-f]{2}/i.test(actual) }
+    }
+    if (siguiente === actual) return { variantes, completas: true }
+    variantes.push(siguiente)
+    actual = siguiente
+  }
+  return { variantes, completas: false }
+}
+
+/** Candidatos a URL dentro del texto: URL absolutas (esquema en cualquier caja) y rutas `/api/storage/`. */
+function urlsEnTexto(texto: string): string[] {
+  const urls = new Set<string>()
+  for (const m of texto.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi)) urls.add(m[0])
+  for (const m of texto.matchAll(/(?:^|[\s"'(<])(\/api\/storage\/[^\s"'<>]*)/gi)) urls.add(m[1]!)
+  return [...urls]
+}
 
 /**
- * Identificadores candidatos de un enlace a Convex (`/api/storage/<x>`, `?storageId=<x>`, `?id=<x>`),
- * o `null` si el texto no parece un enlace de Convex. Un enlace de Convex sin identificador legible
- * devuelve `[]`: no se puede descartar que apunte a cualquier binario.
+ * Extrae los identificadores de una URL. `ambiguo` si es de Convex/Storage y no se pudo obtener
+ * un identificador completo y válido de ella.
  */
-export function tokensEnlaceStorage(texto: string): string[] | null {
-  if (!/convex\.(?:cloud|site)|\/api\/storage\//i.test(texto)) return null
-  const tokens = new Set<string>()
-  for (const m of texto.matchAll(/\/api\/storage\/([A-Za-z0-9_-]+)/g)) tokens.add(m[1]!)
-  for (const m of texto.matchAll(/[?&](?:storageId|storage_id|id)=([A-Za-z0-9_-]+)/g)) tokens.add(m[1]!)
-  return [...tokens]
+function analizarUrl(cruda: string): { identificadores: string[]; ambiguo: boolean; pareceConvex: boolean } {
+  const decodificadaEntera = decodificarRepetido(cruda)
+  const pareceConvex = PARECE_CONVEX.test(cruda) || (decodificadaEntera !== null && PARECE_CONVEX.test(decodificadaEntera))
+  let url: URL
+  try {
+    url = new URL(cruda, 'https://relativa.invalid')
+  } catch {
+    return { identificadores: [], ambiguo: pareceConvex, pareceConvex }
+  }
+  const identificadores: string[] = []
+  let ambiguo = false
+  const ruta = decodificarRepetido(url.pathname)
+  if (ruta === null) {
+    ambiguo = pareceConvex
+  } else {
+    // El identificador es todo lo que sigue a `/api/storage/` (puede contener `/`, `+` o `=` si es
+    // base64); se compara completo, sin partirlo por segmentos.
+    const inicio = ruta.toLowerCase().indexOf('/api/storage/')
+    if (inicio >= 0) {
+      const id = ruta.slice(inicio + '/api/storage/'.length).replace(/\/+$/, '')
+      // `upload` es la ruta de subida de Convex, no un binario.
+      if (ID_VALIDO.test(id)) identificadores.push(id)
+      else if (id.toLowerCase() !== 'upload') ambiguo = true
+    } else if (/\/api\/storage\/?$/i.test(ruta)) {
+      ambiguo = true
+    }
+  }
+  for (const [clave, valorBruto] of url.searchParams) {
+    if (!PARAMETROS_ID.has(clave.toLowerCase())) continue
+    const valor = decodificarRepetido(valorBruto)
+    if (valor !== null && ID_VALIDO.test(valor)) identificadores.push(valor)
+    else if (pareceConvex) ambiguo = true
+  }
+  // Un enlace de Convex del que no sale ningún identificador puede apuntar a cualquier binario.
+  if (pareceConvex && identificadores.length === 0) ambiguo = true
+  return { identificadores, ambiguo, pareceConvex }
 }
+
+/**
+ * Analiza un texto persistido. Ante la duda (enlace de Convex/Storage sin identificador completo,
+ * secuencia `%xx` inválida, decodificación que no se estabiliza) lo marca `ambiguo`.
+ */
+export function analizarEnlaceStorage(texto: string): AnalisisEnlaceStorage {
+  const { variantes, completas } = variantesDecodificadas(texto)
+  const pareceConvexTexto = variantes.some((v) => PARECE_CONVEX.test(v))
+  const identificadores = new Set<string>()
+  let ambiguo = pareceConvexTexto && !completas
+  let pareceConvex = pareceConvexTexto
+  const vistas = new Set<string>()
+  for (const variante of variantes) {
+    for (const cruda of urlsEnTexto(variante)) {
+      if (vistas.has(cruda)) continue
+      vistas.add(cruda)
+      const r = analizarUrl(cruda)
+      for (const id of r.identificadores) identificadores.add(id)
+      ambiguo ||= r.ambiguo
+      pareceConvex ||= r.pareceConvex
+    }
+  }
+  // Parece de Convex pero no contiene ninguna URL reconocible (p. ej. `otro.convex.cloud` suelto).
+  if (pareceConvex && identificadores.size === 0) ambiguo = true
+  return { pareceConvex, identificadores: [...identificadores], variantes, ambiguo }
+}
+
+function escaparRegExp(texto: string) {
+  return texto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** El candidato aparece como token completo (delimitado por caracteres fuera de `[A-Za-z0-9_-]`). */
+function contieneToken(texto: string, candidato: string) {
+  return new RegExp(`(?:^|[^A-Za-z0-9_-])${escaparRegExp(candidato)}(?:$|[^A-Za-z0-9_-])`).test(texto)
+}
+
+/**
+ * Relación de un texto analizado con los identificadores candidatos de un binario:
+ * - `referencia`: contiene uno de ellos completo (identificador extraído idéntico o token delimitado).
+ * - `ambiguo`: parece un enlace de Convex/Storage sin identificador completo, o uno de los
+ *   identificadores extraídos es un prefijo/sufijo propio de un candidato (enlace truncado).
+ * - `null`: no lo referencia.
+ */
+export function relacionEnlaceStorage(analisis: AnalisisEnlaceStorage, candidatos: readonly string[]): 'referencia' | 'ambiguo' | null {
+  for (const candidato of candidatos) {
+    if (analisis.identificadores.includes(candidato)) return 'referencia'
+    if (analisis.variantes.some((v) => contieneToken(v, candidato))) return 'referencia'
+  }
+  if (analisis.ambiguo) return 'ambiguo'
+  for (const candidato of candidatos) {
+    // Enlace truncado o con restos tras el identificador: uno es prefijo o sufijo propio del otro.
+    const parcial = (a: string, b: string) => a !== b && (a.startsWith(b) || a.endsWith(b))
+    if (analisis.identificadores.some((id) => parcial(candidato, id) || parcial(id, candidato))) return 'ambiguo'
+  }
+  return null
+}
+
+type EnlaceStorage = { tabla: string; filaId: string; campo: string; texto: string; analisis: AnalisisEnlaceStorage }
+export type EscaneoEnlacesStorage = { incompletas: string[]; enlaces: EnlaceStorage[] }
 
 function valorEnRuta(fila: unknown, ruta: string): unknown {
   return ruta.split('.').reduce<unknown>((valor, clave) => (valor && typeof valor === 'object' ? (valor as Record<string, unknown>)[clave] : undefined), fila)
@@ -866,7 +1021,7 @@ export function escanearEnlacesStorage(ctx: QueryCtx | MutationCtx): Promise<Esc
           for (const campo of campos) {
             const texto = valorEnRuta(fila, campo)
             if (typeof texto !== 'string' || !texto.trim()) continue
-            enlaces.push({ tabla, filaId: fila._id, campo, texto, tokens: tokensEnlaceStorage(texto) })
+            enlaces.push({ tabla, filaId: fila._id, campo, texto, analisis: analizarEnlaceStorage(texto) })
           }
         }
       }
@@ -877,11 +1032,23 @@ export function escanearEnlacesStorage(ctx: QueryCtx | MutationCtx): Promise<Esc
   return escaneo
 }
 
+/** Identificadores con los que se compara un binario: su `_id` y el de su URL de `getUrl`. */
+async function candidatosStorage(storageId: Id<'_storage'>, urlDe: UrlDeStorage): Promise<string[] | null> {
+  const url = await urlDe(storageId)
+  if (!url) return [storageId]
+  const { identificadores } = analizarUrl(url)
+  // Si la URL actual no se deja analizar no se puede comparar con lo guardado: falla cerrado.
+  if (identificadores.length === 0) return null
+  return [storageId, ...identificadores]
+}
+
 /**
  * Motivo por el que un enlace persistido impide tratar el binario como libre, o `null`:
  * - `busqueda_incompleta:enlaces:<tablas>`: alguna tabla supera el límite de lectura.
- * - `referenciado_por_enlace:<tabla.campo>`: un enlace contiene su id o el identificador de su URL.
- * - `enlace_storage_ilegible:<tabla.campo>`: hay un enlace de Convex sin identificador reconocible.
+ * - `referenciado_por_enlace:<tabla.campo>`: un enlace contiene su id o el identificador de su URL
+ *   (comparación exacta tras decodificar; los parámetros y el fragmento no la alteran).
+ * - `enlace_storage_ilegible:<tabla.campo>`: hay un enlace de Convex/Storage del que no se extrae
+ *   un identificador completo y válido (o uno truncado del candidato). Bloquea, nunca se ignora.
  * La URL se obtiene con `urlDe` (`ctx.storage.getUrl`); si una versión antigua usó otro formato de URL que no
  * contenga ninguno de los dos identificadores, esta comprobación no lo detecta (riesgo residual).
  */
@@ -889,13 +1056,13 @@ export async function referenciaEnlaceStorage(ctx: QueryCtx | MutationCtx, stora
   const { incompletas, enlaces } = await escanearEnlacesStorage(ctx)
   if (incompletas.length) return `busqueda_incompleta:enlaces:${incompletas.join(',')}`
   if (!enlaces.length) return null
-  const url = await urlDe(storageId)
-  const segmento = url ? new URL(url).pathname.split('/').filter(Boolean).pop() ?? null : null
-  const agujas = [storageId, ...(segmento && segmento.length >= 8 ? [segmento] : [])]
-  const coincide = enlaces.find((e) => agujas.some((aguja) => e.texto.includes(aguja)))
-  if (coincide) return `referenciado_por_enlace:${coincide.tabla}.${coincide.campo}`
-  const ilegible = enlaces.find((e) => e.tokens?.length === 0)
-  return ilegible ? `enlace_storage_ilegible:${ilegible.tabla}.${ilegible.campo}` : null
+  const candidatos = await candidatosStorage(storageId, urlDe)
+  if (!candidatos) return 'url_storage_ilegible'
+  const relaciones = enlaces.map((e) => ({ e, relacion: relacionEnlaceStorage(e.analisis, candidatos) }))
+  const coincide = relaciones.find((r) => r.relacion === 'referencia')
+  if (coincide) return `referenciado_por_enlace:${coincide.e.tabla}.${coincide.e.campo}`
+  const ambiguo = relaciones.find((r) => r.relacion === 'ambiguo')
+  return ambiguo ? `enlace_storage_ilegible:${ambiguo.e.tabla}.${ambiguo.e.campo}` : null
 }
 
 /**

@@ -1151,7 +1151,6 @@ export const depurarStorageInactivo = mutation({
     for (const archivo of pagina.page) {
       const storageId = archivo.storageId!
       if (vistos.has(storageId)) continue
-      vistos.add(storageId)
       const registros = await ctx.db
         .query('archivos')
         .withIndex('by_storageId', (q) => q.eq('storageId', storageId))
@@ -1162,6 +1161,8 @@ export const depurarStorageInactivo = mutation({
         .map((a) => a._id)
         .sort()[0]
       if (registros.length <= LIMITE_REFS_POR_INDICE && representante !== undefined && representante !== archivo._id) continue
+      // N4: se marca visto solo al procesar al representante; si llega después en la misma página no se omite.
+      vistos.add(storageId)
       let motivo: string | null =
         registros.length > LIMITE_REFS_POR_INDICE ? 'busqueda_incompleta:archivos'
         : registros.some((a) => a.estado !== 'retirado' && a.estado !== 'fallido') ? 'compartido_con_archivo_vigente'
@@ -1322,6 +1323,52 @@ async function datosVinculo(ctx: Ctx, archivo: Doc<'archivos'>) {
     compartido: mismoBinario.length > LIMITE_REFS_POR_INDICE || mismoBinario.some((a) => a._id !== archivo._id),
   }
 }
+
+/** Prefijo del reclamo de la reconciliación de vínculos; comparte campos con el de la fase 2. */
+const PREFIJO_RECLAMO_VINCULO = 'vinculo:'
+
+/**
+ * N2: exclusión entre ejecuciones concurrentes de la reconciliación de vínculos. Reclama un archivo
+ * activo de Drive antes de releerlo y escribir su `calaireArchivoId`; caduca por
+ * `RECLAMO_COPIA_TTL_MS` si la ejecución muere. Usa los campos `copiaReclamada*`, que solo tienen
+ * valor en registros `proveedor: 'convex'` (la fase 2 los limpia al pasar a Drive).
+ */
+export const reclamarVinculoDrive = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), ejecucionId: v.string() },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await exigirRolAdmin(ctx)
+    const ejecucion = `${PREFIJO_RECLAMO_VINCULO}${args.ejecucionId}`
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!args.ejecucionId.trim() || !archivo || archivo.estado !== 'activo' || archivo.proveedor !== 'drive') {
+      return { reclamado: false as const, motivo: 'no_elegible' as const }
+    }
+    const now = Date.now()
+    if (
+      archivo.copiaReclamadaAt != null &&
+      now - archivo.copiaReclamadaAt < RECLAMO_COPIA_TTL_MS &&
+      archivo.copiaReclamadaPor &&
+      archivo.copiaReclamadaPor !== ejecucion
+    ) {
+      return { reclamado: false as const, motivo: 'en_curso' as const }
+    }
+    await ctx.db.patch(args.archivoId, { copiaReclamadaAt: now, copiaReclamadaPor: ejecucion })
+    return { reclamado: true as const, motivo: null }
+  },
+})
+
+/** Libera el reclamo de `reclamarVinculoDrive` si sigue siendo de esta ejecución. */
+export const liberarReclamoVinculo = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), ejecucionId: v.string() },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await exigirRolAdmin(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.proveedor !== 'drive' || archivo.copiaReclamadaPor !== `${PREFIJO_RECLAMO_VINCULO}${args.ejecucionId}`) return false
+    await ctx.db.patch(args.archivoId, { copiaReclamadaAt: null, copiaReclamadaPor: null })
+    return true
+  },
+})
 
 /**
  * Archivos activos de Drive cuyo vínculo `calaireArchivoId` debe comprobar Next contra la API de

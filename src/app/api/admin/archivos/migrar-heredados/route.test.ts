@@ -98,18 +98,27 @@ describe('POST /api/admin/archivos/migrar-heredados', () => {
     expect((await POST(peticion({ fase: 99 }))).status).toBe(400)
   })
 
-  test('vínculos en seco por defecto; la aprobación explícita exige una lista acotada de ids', async () => {
+  test('vínculos en seco por defecto; la aprobación explícita exige tuplas ligadas al binario revisado', async () => {
     await POST(peticion({ fase: 'vinculos', ejecutar: true }))
     expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: true, limite: 20, cursor: null })
     await POST(peticion({ fase: 'vinculos', dryRun: false, limite: 999, cursor: 'c' }))
     expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: false, limite: 50, cursor: 'c' })
     const id = 'k57abcdefghijklmnop12345'
-    await POST(peticion({ fase: 'vinculos', aprobados: [id, id] }))
-    expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: true, aprobados: [id] })
-    await POST(peticion({ fase: 'vinculos', dryRun: false, aprobados: [id] }))
-    expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: false, aprobados: [id] })
+    const tupla = { archivoId: id, driveFileId: 'drive-file-abc123', md5: 'A'.repeat(32), sha256: 'b'.repeat(64) }
+    const normalizada = { ...tupla, md5: 'a'.repeat(32) }
+    await POST(peticion({ fase: 'vinculos', aprobados: [tupla, tupla] }))
+    expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: true, aprobados: [normalizada] })
+    const { sha256: _sha, ...sinSha } = tupla
+    void _sha
+    await POST(peticion({ fase: 'vinculos', dryRun: false, aprobados: [sinSha] }))
+    expect(m.vinculos).toHaveBeenLastCalledWith({ dryRun: false, aprobados: [{ ...sinSha, md5: 'a'.repeat(32) }] })
     m.vinculos.mockClear()
-    for (const aprobados of [[], 'x', [1], ['../x'], Array.from({ length: 21 }, (_, n) => `${id}${n}`)]) {
+    for (const aprobados of [
+      [], 'x', [1], [id], ['../x'],
+      [{ ...tupla, archivoId: '../x' }], [{ ...tupla, driveFileId: 'a/b' }], [{ ...tupla, md5: 'x' }], [{ ...tupla, sha256: 'corto' }],
+      [{ archivoId: id, md5: tupla.md5 }], [tupla, { ...tupla, md5: 'c'.repeat(32) }],
+      Array.from({ length: 21 }, (_, n) => ({ ...tupla, archivoId: `${id}${n}` })),
+    ]) {
       expect((await POST(peticion({ fase: 'vinculos', dryRun: false, aprobados }))).status).toBe(400)
     }
     expect(m.vinculos).not.toHaveBeenCalled()
