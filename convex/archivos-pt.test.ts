@@ -8,7 +8,7 @@ import schema from './schema'
 import { GENERACION_TTL_MS, TAMANO_LOTE_CERTIFICADOS } from './pt/certificates'
 import { decidirAccionTrasErrorConfirmacion } from './pt/certificate_generation'
 import { RECLAMO_COPIA_TTL_MS } from './archivos/index'
-import { consultasDominioStorage } from './archivos/migracion'
+import { consultasDominioArchivo, consultasDominioStorage, LIMITE_FILAS_ENLACES_POR_TABLA } from './archivos/migracion'
 import { normalizarSha256 } from '../src/lib/archivos-migracion'
 
 const SERVIDOR = process.env.ARCHIVOS_SERVER_SECRET!
@@ -759,7 +759,7 @@ describe('migrarStorageAArchivos', () => {
       for (const estado of ['retirado', 'fallido'] as const) {
         inactivos.push(await ctx.db.insert('archivos', {
           proveedor: 'convex', storageId, nombre: 'viejo.pdf', mimeType: 'application/pdf',
-          tamano: 15, rondaId, visibilidad: 'interna', estado, subidoPor: 's', subidoAt: 0,
+          tamano: 15, rondaId, visibilidad: 'interna', estado, subidoPor: 's', subidoAt: 0, retiradoAt: 1,
         }))
       }
       return { storageId, comprobantes, informeId, inactivos }
@@ -1339,49 +1339,266 @@ describe('ronda 3 — borrado de `_storage`', () => {
     const registros = await t.run((ctx) => ctx.db.query('archivos').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).collect())
     expect(registros).toMatchObject([{ proveedor: 'convex', estado: 'activo', nombre: 'firmada.pdf', entidadTipo: 'sgcActasInicio', entidadId: actaId, visibilidad: 'interna' }])
     vi.setSystemTime(Date.now() + 30 * DIA)
-    expect((await a.mutation(idx.inventarioStorage, { servidor: SERVIDOR })).sinReferencia).toEqual([])
+    expect((await a.query(idx.inventarioStorage, { servidor: SERVIDOR })).sinReferencia).toEqual([])
+    const borrado = await a.mutation(idx.borrarStorageSinReferencia, { servidor: SERVIDOR, storageIds: [storageId], dryRun: false, confirmacion: 'BORRAR_SIN_REFERENCIA' })
+    expect(borrado.resultados).toEqual([{ storageId, resultado: 'rechazado', motivo: expect.stringMatching(/^referenciado_por_archivo:/) }])
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
   })
 
-  test('3c: el inventario lista binarios sin referencia y solo los borra con confirmación y antigüedad', async () => {
+  /** Contenido distinto por binario: convex-test deriva la URL de Storage del SHA-256. */
+  const binario = (n: string) => new Blob([`%PDF-1.4 ${n}`], { type: 'application/pdf' })
+  const recurso = (rondaId: Id<'rondas'>, extra: Record<string, unknown>) => ({
+    rondaId, proveedor: 'google_drive' as const, tipo: 'documento' as const, codigo: 'F-PSEA-19', nombre: 'Acta',
+    publicaParticipante: false, estado: 'diligenciado' as const, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's', ...extra,
+  })
+
+  test('B2: el inventario es de solo lectura y el borrado exige ids aprobados, confirmación y revalidación', async () => {
     vi.setSystemTime(DIA) // antes de preparar: `_creationTime` nunca retrocede
     const { t, rondaId, admin: a, adminSgc } = await preparar()
-    const { suelto, deArchivo, deDominio } = await t.run(async (ctx) => {
-      const [suelto, deArchivo, deDominio] = [await ctx.storage.store(pdf()), await ctx.storage.store(pdf()), await ctx.storage.store(pdf())]
+    const { suelto, firmado, deArchivo, deDominio } = await t.run(async (ctx) => {
+      const [suelto, firmado, deArchivo, deDominio] = [
+        await ctx.storage.store(binario('suelto')), await ctx.storage.store(binario('firmado')),
+        await ctx.storage.store(binario('archivo')), await ctx.storage.store(binario('dominio')),
+      ]
       await ctx.db.insert('archivos', {
         proveedor: 'convex', storageId: deArchivo, nombre: 'a', mimeType: 'application/pdf', tamano: 15,
         visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt: 1,
       })
-      await ctx.db.insert('sgcDriveRecursos', {
-        rondaId, proveedor: 'google_drive', tipo: 'documento', codigo: 'F-PSEA-19', nombre: 'Acta', driveFileId: 'd', webUrl: 'https://x.test',
-        publicaParticipante: false, definitivo: { storageId: deDominio, fileName: 'a.pdf', contentType: 'application/pdf', size: 15, tipo: 'pdf' },
-        estado: 'diligenciado', createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
-      })
-      return { suelto, deArchivo, deDominio }
+      await ctx.db.insert('sgcDriveRecursos', recurso(rondaId, {
+        driveFileId: 'd', webUrl: 'https://x.test',
+        definitivo: { storageId: deDominio, fileName: 'a.pdf', contentType: 'application/pdf', size: 15, tipo: 'pdf' },
+      }))
+      return { suelto, firmado, deArchivo, deDominio }
     })
     vi.setSystemTime(20 * DIA)
-    const reciente = await t.run((ctx) => ctx.storage.store(pdf()))
+    const reciente = await t.run((ctx) => ctx.storage.store(binario('reciente')))
     const confirmacion = 'BORRAR_SIN_REFERENCIA'
 
-    await expect(adminSgc.mutation(idx.inventarioStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin/)
-    await expect(a.mutation(idx.inventarioStorage, { servidor: SERVIDOR, dryRun: false })).rejects.toThrow(/confirmación explícita/)
-    const seco = await a.mutation(idx.inventarioStorage, { servidor: SERVIDOR, confirmacion })
-    expect(seco).toMatchObject({ dryRun: true, borrados: [], bytesRecuperables: 15, terminado: true })
-    expect(seco.sinReferencia).toEqual(expect.arrayContaining([
-      { storageId: suelto, tamano: 15, tipo: null, creadoAt: expect.any(Number), borrable: true },
-      { storageId: reciente, tamano: 15, tipo: null, creadoAt: expect.any(Number), borrable: false },
-    ]))
-    expect(seco.sinReferencia).toHaveLength(2)
+    await expect(adminSgc.query(idx.inventarioStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin/)
+    // Ya no acepta ningún modo de borrado.
+    await expect(a.query(idx.inventarioStorage, { servidor: SERVIDOR, dryRun: false, confirmacion } as never)).rejects.toThrow(/Unexpected field/)
+    const inventario = await a.query(idx.inventarioStorage, { servidor: SERVIDOR })
+    expect(inventario).toMatchObject({ soloLectura: true, referenciadosPorEnlace: [], noClasificables: [], terminado: true })
+    // El PDF firmado que una versión anterior dejó suelto aparece como cualquier otro: lo decide una persona.
+    expect(inventario.sinReferencia.map((b) => b.storageId).sort()).toEqual([suelto, firmado, reciente].sort())
+    expect(inventario.sinReferencia[0]).toEqual({
+      storageId: expect.any(String), tamano: expect.any(Number), tipo: null, creadoAt: expect.any(Number), sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+    for (const id of [suelto, firmado, deArchivo, deDominio, reciente]) expect(await t.run((ctx) => ctx.db.system.get(id))).not.toBeNull()
 
-    // Por lotes con cursor se recorre todo `_storage` una vez aunque se borre por el camino.
-    const borrados = []
+    const borrar = (storageIds: Array<Id<'_storage'>>, extra: object = {}) =>
+      a.mutation(idx.borrarStorageSinReferencia, { servidor: SERVIDOR, storageIds, ...extra })
+    await expect(adminSgc.mutation(idx.borrarStorageSinReferencia, { servidor: SERVIDOR, storageIds: [suelto] })).rejects.toThrow(/rol admin/)
+    await expect(borrar([suelto], { dryRun: false })).rejects.toThrow(/confirmación explícita/)
+    await expect(borrar([])).rejects.toThrow(/entre 1 y 20/)
+    const muchos = await t.run(async (ctx) => Promise.all(Array.from({ length: 21 }, (_, n) => ctx.storage.store(binario(`m${n}`)))))
+    await expect(borrar(muchos)).rejects.toThrow(/entre 1 y 20/)
+
+    const eliminado = await t.run(async (ctx) => {
+      const id = await ctx.storage.store(binario('eliminado'))
+      await ctx.storage.delete(id)
+      return id
+    })
+    const seco = await borrar([suelto, deArchivo, deDominio, reciente, eliminado])
+    expect(seco).toEqual({
+      dryRun: true,
+      resultados: [
+        { storageId: suelto, resultado: 'borrable', tamano: expect.any(Number) },
+        { storageId: deArchivo, resultado: 'rechazado', motivo: expect.stringMatching(/^referenciado_por_archivo:/) },
+        { storageId: deDominio, resultado: 'rechazado', motivo: 'referenciado_por_dominio:sgcDriveRecursos.storageId' },
+        { storageId: reciente, resultado: 'rechazado', motivo: 'antiguedad_insuficiente' },
+        { storageId: eliminado, resultado: 'rechazado', motivo: 'no_existe' },
+      ],
+    })
+    expect(await t.run((ctx) => ctx.db.system.get(suelto))).not.toBeNull()
+
+    const real = await borrar([suelto, deArchivo], { dryRun: false, confirmacion })
+    expect(real.resultados.map((r) => r.resultado)).toEqual(['borrado', 'rechazado'])
+    expect(await t.run((ctx) => ctx.db.system.get(suelto))).toBeNull()
+    // Solo lo aprobado: el firmado sigue en `_storage` aunque esté igual de suelto.
+    for (const id of [firmado, deArchivo, deDominio, reciente]) expect(await t.run((ctx) => ctx.db.system.get(id))).not.toBeNull()
+  })
+
+  test('B1: un enlace persistido a la URL de Storage protege el binario en el inventario, el borrado y la fase 3', async () => {
+    vi.setSystemTime(DIA)
+    const { t, rondaId, admin: a } = await preparar()
+    const ids = await t.run(async (ctx) => {
+      const enlazado = await ctx.storage.store(binario('enlazado'))
+      const porId = await ctx.storage.store(binario('por-id'))
+      const libre = await ctx.storage.store(binario('libre'))
+      const url = (await ctx.storage.getUrl(enlazado))!
+      // El panel SGC guarda el definitivo como enlace: ningún índice ve el binario.
+      await ctx.db.insert('sgcDriveRecursos', recurso(rondaId, { definitivo: { webUrl: url, tipo: 'pdf' } }))
+      await ctx.db.insert('mapaSgcRelaciones', {
+        bloque: 'b', origenCodigo: 'X', tipoRelacion: 'referencia', ambito: 'a', destinoTipo: 'externo',
+        externalUrl: `https://app.test/descarga?storageId=${porId}`, estadoResolucion: 'resuelto', createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
+      })
+      return { enlazado, porId, libre }
+    })
+    vi.setSystemTime(20 * DIA)
+
+    const inventario = await a.query(idx.inventarioStorage, { servidor: SERVIDOR })
+    expect(inventario.sinReferencia.map((b) => b.storageId)).toEqual([ids.libre])
+    expect(Object.fromEntries(inventario.referenciadosPorEnlace.map((b) => [b.storageId, b.referencia]))).toEqual({
+      [ids.enlazado]: 'referenciado_por_enlace:sgcDriveRecursos.definitivo.webUrl',
+      [ids.porId]: 'referenciado_por_enlace:mapaSgcRelaciones.externalUrl',
+    })
+    const real = await a.mutation(idx.borrarStorageSinReferencia, {
+      servidor: SERVIDOR, storageIds: [ids.enlazado, ids.porId], dryRun: false, confirmacion: 'BORRAR_SIN_REFERENCIA',
+    })
+    expect(real.resultados.map((r) => r.resultado)).toEqual(['rechazado', 'rechazado'])
+    for (const id of [ids.enlazado, ids.porId]) expect(await t.run((ctx) => ctx.db.system.get(id))).not.toBeNull()
+
+    // Fase 3 de inactivos y de activos: el mismo enlace impide borrar el original.
+    const retirado = await t.run((ctx) => ctx.db.insert('archivos', {
+      proveedor: 'convex', storageId: ids.enlazado, nombre: 'r.pdf', mimeType: 'application/pdf', tamano: 18,
+      visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt: 1, retiradoAt: DIA,
+    }))
+    for (const dryRun of [true, false]) {
+      const r = await a.mutation(idx.depurarStorageInactivo, { servidor: SERVIDOR, estado: 'retirado', dryRun })
+      expect(r.originales).toEqual([])
+      expect(r.bloqueados).toEqual([{ storageId: ids.enlazado, archivoId: retirado, motivo: 'referenciado_por_enlace:sgcDriveRecursos.definitivo.webUrl' }])
+    }
+    const activo = await t.run(async (ctx) => {
+      await ctx.db.patch(retirado, { estado: 'activo', proveedor: 'drive', driveFileId: 'drive-enlazado-1', copiadoADriveAt: DIA, sha256: 'f'.repeat(64) })
+      return retirado
+    })
+    const consulta = await a.query(idx.candidatosDepuracionStorage, { servidor: SERVIDOR })
+    expect(consulta.candidatos).toEqual([])
+    expect(consulta.bloqueadosDominio).toEqual([{ archivoId: activo, storageId: ids.enlazado, motivo: 'referenciado_por_enlace:sgcDriveRecursos.definitivo.webUrl' }])
+    expect(await t.run((ctx) => ctx.db.system.get(ids.enlazado))).not.toBeNull()
+  })
+
+  test('B1: un enlace de Convex ilegible o una búsqueda de enlaces incompleta dejan el binario no clasificable', async () => {
+    vi.setSystemTime(DIA)
+    const { t, rondaId, admin: a } = await preparar()
+    const libre = await t.run(async (ctx) => {
+      const libre = await ctx.storage.store(binario('libre'))
+      await ctx.db.insert('sgcDriveRecursos', recurso(rondaId, { webUrl: 'https://otro.convex.cloud/descargas' }))
+      return libre
+    })
+    vi.setSystemTime(20 * DIA)
+    const borrar = () => a.mutation(idx.borrarStorageSinReferencia, { servidor: SERVIDOR, storageIds: [libre], dryRun: false, confirmacion: 'BORRAR_SIN_REFERENCIA' })
+
+    let inventario = await a.query(idx.inventarioStorage, { servidor: SERVIDOR })
+    expect(inventario.sinReferencia).toEqual([])
+    expect(inventario.noClasificables).toEqual([expect.objectContaining({ storageId: libre, motivo: 'enlace_storage_ilegible:sgcDriveRecursos.webUrl' })])
+    expect((await borrar()).resultados).toEqual([{ storageId: libre, resultado: 'rechazado', motivo: 'enlace_storage_ilegible:sgcDriveRecursos.webUrl' }])
+
+    await t.run(async (ctx) => {
+      for (const r of await ctx.db.query('sgcDriveRecursos').collect()) await ctx.db.delete(r._id)
+      for (let n = 0; n <= LIMITE_FILAS_ENLACES_POR_TABLA; n++) {
+        await ctx.db.insert('mapaSgcRelaciones', {
+          bloque: 'b', origenCodigo: `X${n}`, tipoRelacion: 'referencia', ambito: 'a', destinoTipo: 'externo',
+          estadoResolucion: 'resuelto', createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
+        })
+      }
+    })
+    inventario = await a.query(idx.inventarioStorage, { servidor: SERVIDOR })
+    expect(inventario.sinReferencia).toEqual([])
+    expect(inventario.noClasificables).toEqual([expect.objectContaining({ storageId: libre, motivo: 'busqueda_incompleta:enlaces:mapaSgcRelaciones' })])
+    expect((await borrar()).resultados[0]).toMatchObject({ resultado: 'rechazado', motivo: 'busqueda_incompleta:enlaces:mapaSgcRelaciones' })
+    expect(await t.run((ctx) => ctx.db.system.get(libre))).not.toBeNull()
+  })
+
+  test('B3: un definitivo heredado migrado y retirado no pierde el original si el recurso aún lo usa', async () => {
+    const { t, rondaId, admin: a } = await preparar()
+    vi.setSystemTime(DIA)
+    const { storageId, recursoId } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(binario('definitivo'))
+      const recursoId = await ctx.db.insert('sgcDriveRecursos', recurso(rondaId, {
+        definitivo: { storageId, fileName: 'def.pdf', contentType: 'application/pdf', size: 20, tipo: 'pdf' },
+      }))
+      return { storageId, recursoId }
+    })
+    await t.mutation(internal.migrations.migrarStorageAArchivos, { tabla: 'sgcDriveRecursos', dryRun: false })
+    const definitivo = (await t.run((ctx) => ctx.db.get(recursoId)))!.definitivo as { archivoId: Id<'archivos'> }
+    expect(definitivo).not.toHaveProperty('storageId')
+    // Un gestor retira el registro `archivos` sin modificar el recurso; nunca se copió a Drive.
+    await t.run((ctx) => ctx.db.patch(definitivo.archivoId, { estado: 'retirado', retiradoAt: DIA }))
+    vi.setSystemTime(30 * DIA)
+    for (const dryRun of [true, false]) {
+      const r = await a.mutation(idx.depurarStorageInactivo, { servidor: SERVIDOR, estado: 'retirado', dryRun })
+      expect(r.originales).toEqual([])
+      expect(r.bloqueados).toEqual([{ storageId, archivoId: definitivo.archivoId, motivo: 'dependiente_por_archivoId:sgcDriveRecursos.archivoId' }])
+      expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
+    }
+    expect(await t.run((ctx) => ctx.db.get(definitivo.archivoId))).toMatchObject({ storageId })
+  })
+
+  test('B3: la fase 3 de activos tampoco borra si un retirado del grupo es reciente o sigue enlazado por su archivoId', async () => {
+    const { t, rondaId, admin: a } = await preparar()
+    vi.setSystemTime(20 * DIA)
+    const { storageId, comprobante, retirado } = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      const archivoId = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-b3-activo', storageId, nombre: 'a.pdf', mimeType: 'application/pdf', tamano: 15,
+        visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: 1, copiadoADriveAt: 1, md5, sha256: SHA256_PDF,
+      })
+      const retirado = await ctx.db.insert('archivos', {
+        proveedor: 'convex', storageId, nombre: 'r.pdf', mimeType: 'application/pdf', tamano: 15,
+        visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt: 1, retiradoAt: 19 * DIA,
+      })
+      const comprobante = { archivoId, driveFileId: 'drive-b3-activo', tamanoVerificado: 15, md5Verificado: md5, sha256Verificado: SHA256_PDF, appPropertyArchivoId: archivoId }
+      return { storageId, comprobante, retirado }
+    })
+    const borrar = () => a.mutation(idx.depurarStorageMigrado, { servidor: SERVIDOR, verificados: [comprobante] })
+    expect((await borrar()).rechazadosRevalidacion).toEqual([{ archivoId: comprobante.archivoId, motivo: 'antiguedad_insuficiente' }])
+
+    await t.run(async (ctx) => {
+      await ctx.db.patch(retirado, { retiradoAt: DIA })
+      await ctx.db.insert('ptInformes', { rondaId, rondaParticipanteId: null, archivoId: retirado, nombreArchivo: 'x', publicado: false, createdAt: 1, createdBy: 's' })
+    })
+    expect((await borrar()).rechazadosRevalidacion).toEqual([{ archivoId: comprobante.archivoId, motivo: 'dependiente_por_archivoId:ptInformes.archivoId' }])
+    expect(await t.run((ctx) => ctx.db.system.get(storageId))).not.toBeNull()
+  })
+
+  test('menor: el ensayo en seco de inactivos cuenta una sola vez un binario compartido entre páginas', async () => {
+    const { t, admin: a } = await preparar()
+    vi.setSystemTime(20 * DIA)
+    const storageId = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(pdf())
+      for (const subidoAt of [1, 2, 3]) {
+        await ctx.db.insert('archivos', {
+          proveedor: 'convex', storageId, nombre: `r${subidoAt}.pdf`, mimeType: 'application/pdf', tamano: 15,
+          visibilidad: 'interna', estado: 'retirado', subidoPor: 's', subidoAt, retiradoAt: DIA,
+        })
+      }
+      return storageId
+    })
+    const originales = []
     let cursor: string | null = null
     do {
-      const r: { borrados: string[]; cursor: string | null } = await a.mutation(idx.inventarioStorage, { servidor: SERVIDOR, dryRun: false, confirmacion, limite: 1, cursor })
-      borrados.push(...r.borrados)
-      cursor = r.cursor
+      const r: { originales: unknown[]; bytesRecuperables: number; cursor: string | null; terminado: boolean } =
+        await a.mutation(idx.depurarStorageInactivo, { servidor: SERVIDOR, estado: 'retirado', limite: 1, cursor })
+      originales.push(...r.originales)
+      cursor = r.terminado ? null : r.cursor
     } while (cursor)
-    expect(borrados).toEqual([suelto])
-    for (const id of [deArchivo, deDominio, reciente]) expect(await t.run((ctx) => ctx.db.system.get(id))).not.toBeNull()
+    expect(originales).toEqual([expect.objectContaining({ storageId, archivoIds: expect.any(Array) })])
+  })
+
+  test('B3: la búsqueda inversa por archivoId cubre todos los campos del esquema que guardan un id de `archivos`', async () => {
+    const enEsquema: string[] = []
+    const recorrer = (tabla: string, campo: string, nodo: unknown) => {
+      if (!nodo || typeof nodo !== 'object') return
+      const n = nodo as Record<string, unknown>
+      if (n.kind === 'id' && n.tableName === 'archivos') enEsquema.push(`${tabla}.${campo}`)
+      if (n.kind === 'object') for (const [clave, hijo] of Object.entries(n.fields as object)) recorrer(tabla, clave, hijo)
+      if (n.kind === 'union') for (const hijo of n.members as unknown[]) recorrer(tabla, campo, hijo)
+      if (n.kind === 'array') recorrer(tabla, campo, n.element)
+      if (n.kind === 'record') recorrer(tabla, campo, n.value)
+    }
+    for (const [tabla, definicion] of Object.entries(schema.tables)) recorrer(tabla, '', (definicion as unknown as { validator: unknown }).validator)
+    const { t } = await preparar()
+    const consultados = await t.run(async (ctx) => {
+      const archivoId = await ctx.db.insert('archivos', {
+        proveedor: 'convex', nombre: 'a', mimeType: 'application/pdf', tamano: 1, visibilidad: 'interna', estado: 'activo', subidoPor: 's', subidoAt: 1,
+      })
+      const consultas = consultasDominioArchivo(ctx, archivoId, 1)
+      for (const { consultar } of consultas) await consultar()
+      return consultas.map((c) => c.campo)
+    })
+    expect([...consultados].sort()).toEqual([...new Set(enEsquema)].sort())
   })
 
   test('3c: la búsqueda de referencias cubre todos los campos del esquema que guardan un id de `_storage`', async () => {

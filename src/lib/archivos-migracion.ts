@@ -5,7 +5,7 @@ export const MAX_BYTES_ARCHIVO_MIGRACION = 64 * 1024 * 1024
 /** Tope absoluto por lote de la fase 2 y por archivo en la reverificación, que no retiene el binario. */
 export const MAX_BYTES_MIGRACION_DRIVE = 200 * 1024 * 1024
 
-/** Confirmación literal exigida para borrar binarios que el inventario marca sin referencia. */
+/** Confirmación literal exigida para borrar binarios sin referencia aprobados uno por uno por su id. */
 export const CONFIRMACION_BORRAR_SIN_REFERENCIA = 'BORRAR_SIN_REFERENCIA'
 
 /**

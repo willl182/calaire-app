@@ -10,8 +10,10 @@ import { MAX_BYTES_ARCHIVO_MIGRACION } from '../../src/lib/archivos-migracion'
 // Salvo la fase 1, se invocan con `POST /api/admin/archivos/migrar-heredados` (solo rol admin).
 //
 // 1. Reconciliación de vínculos (`fase: 'vinculos'`), ANTES de abrir la versión nueva a los
-//    usuarios: los binarios subidos por versiones previas no llevan `calaireArchivoId` en Drive y
-//    la descarga los rechaza hasta fijarlo.
+//    usuarios y SIN tráfico de subidas: los binarios subidos por versiones previas no llevan
+//    `calaireArchivoId` en Drive y la descarga los rechaza hasta fijarlo. Solo se fija solo cuando
+//    nombre, carpeta, tamaño, fecha de creación y resúmenes guardados acreditan la identidad; el
+//    resto queda en `revisionManual` y se fija con `aprobados` (lista explícita de `archivoId`).
 // 2. Fase 1 en seco y 3. fase 1 real (`internal.migrations.migrarStorageAArchivos`, solo Convex):
 //    por cada `...StorageId` sin `...ArchivoId` crea un registro `archivos` con
 //    `proveedor: 'convex'` (mismo binario y permisos de dominio) y lo enlaza. No borra ni mueve
@@ -23,9 +25,19 @@ import { MAX_BYTES_ARCHIVO_MIGRACION } from '../../src/lib/archivos-migracion'
 // 7. Fase 3 en seco y 8. fase 3 real (`fase: 3`): borrado IRREVERSIBLE de originales. Exige que
 //    cada copia del grupo esté verificada en Drive y que su SHA-256 sea el del original. Después
 //    de los activos, el mismo cursor sigue con los originales de archivos retirados o fallidos.
-// 9. Inventario de binarios sin referencia (`fase: 'inventario'`), en seco y en real: binarios de
-//    `_storage` que ningún registro referencia. Va al final porque antes de la fase 1 todavía
-//    pueden quedar reemplazos pendientes de revisar.
+// 9. Inventario de binarios sin referencia (`fase: 'inventario'`), SOLO LECTURA: lista los binarios
+//    de `_storage` a los que no apunta ningún registro `archivos`, ningún campo de dominio indexado
+//    ni ningún enlace persistido (`CAMPOS_ENLACE_STORAGE`). Nunca borra.
+// 10. Borrado de binarios sin referencia (`fase: 'borrar_sin_referencia'`), en seco por defecto:
+//    recibe una lista EXPLÍCITA de `storageId` (máx. 20) aprobados por el operador y revalida cada
+//    uno antes de borrarlo.
+//
+// El inventario NO puede saber por qué un binario quedó sin referencia ni cuándo: Convex solo
+// guarda su fecha de creación. Un PDF firmado, un certificado o un ARL que una versión anterior
+// a este cambio dejó suelto aparece en la lista igual que un descarte. Aprobar un identificador
+// es una decisión humana: revise cada binario (tipo, tamaño, fecha, SHA-256 y, si hace falta, su
+// contenido) antes de aprobarlo. Los PDF firmados y demás historial previos a este cambio pueden
+// aparecer en la lista y NO deben aprobarse sin esa revisión.
 //
 // Fuera de alcance, con contadores propios en seco:
 // - Fase 2: archivos vacíos o mayores que `MAX_BYTES_ARCHIVO_MIGRACION` (`excluidos`). El tope se
@@ -669,6 +681,7 @@ export async function verificarReferenciasStorage(
   ctx: QueryCtx | MutationCtx,
   storageId: Id<'_storage'>,
   maximoArchivos: number,
+  urlDe: UrlDeStorage,
   comprobados?: ReadonlyMap<Id<'archivos'>, string | null>,
 ): Promise<{ motivo: string } | {
   archivos: Array<Doc<'archivos'> & { driveFileId: string }>
@@ -723,5 +736,177 @@ export async function verificarReferenciasStorage(
     archivos.push(archivo)
   }
   const inactivos = compartidos.filter((a) => a.estado === 'retirado' || a.estado === 'fallido')
+  // B3: un registro retirado puede seguir enlazado desde el dominio por su `archivoId` (la fase 1
+  // reemplazó el `...StorageId`). Si se borra el binario, esa fila pierde su único original.
+  for (const inactivo of inactivos) {
+    const dependiente = await referenciaDominioArchivo(ctx, inactivo._id)
+    if (dependiente) return { motivo: dependiente }
+  }
+  // B1: un enlace persistido a la URL de Storage también es una referencia.
+  const enlace = await referenciaEnlaceStorage(ctx, storageId, urlDe)
+  if (enlace) return { motivo: enlace }
   return { archivos, referenciasDominio, inactivos }
+}
+
+// ---------------------------------------------------------------------------
+// B3: referencias inversas por `archivoId`. Variante completa de `buscarReferenciasDominio`
+// (`limpieza.ts`), que no se exporta y omite `ptEvaluaciones.csvArchivoId`.
+// ---------------------------------------------------------------------------
+
+/**
+ * Una consulta indexada por cada campo de dominio que guarda un id de `archivos`. `archivos-pt.test.ts`
+ * la coteja con el esquema: un campo nuevo sin consulta haría fallar la prueba.
+ */
+export function consultasDominioArchivo(
+  ctx: QueryCtx | MutationCtx,
+  archivoId: Id<'archivos'>,
+  limite: number,
+): Array<{ campo: string; consultar: () => Promise<unknown[]> }> {
+  const db = ctx.db
+  return [
+    { campo: 'ptEvaluaciones.informeArchivoId', consultar: () => db.query('ptEvaluaciones').withIndex('by_informeArchivoId', (q) => q.eq('informeArchivoId', archivoId)).take(limite) },
+    { campo: 'ptEvaluaciones.csvArchivoId', consultar: () => db.query('ptEvaluaciones').withIndex('by_csvArchivoId', (q) => q.eq('csvArchivoId', archivoId)).take(limite) },
+    { campo: 'ptInformes.archivoId', consultar: () => db.query('ptInformes').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'ptCertificados.archivoId', consultar: () => db.query('ptCertificados').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'fichasAcompanantes.seguridadSocialArlArchivoId', consultar: () => db.query('fichasAcompanantes').withIndex('by_seguridadSocialArlArchivoId', (q) => q.eq('seguridadSocialArlArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcEvidenciaVersiones.archivoId', consultar: () => db.query('sgcEvidenciaVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'sgcDriveRecursos.archivoId', consultar: () => db.query('sgcDriveRecursos').withIndex('by_definitivoArchivoId', (q) => q.eq('definitivo.archivoId', archivoId)).take(limite) },
+    { campo: 'sgcActasInicio.docxArchivoId', consultar: () => db.query('sgcActasInicio').withIndex('by_docxArchivoId', (q) => q.eq('docxArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcActasInicio.pdfArchivoId', consultar: () => db.query('sgcActasInicio').withIndex('by_pdfArchivoId', (q) => q.eq('pdfArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRonda.pdfArchivoId', consultar: () => db.query('sgcInstrumentosRonda').withIndex('by_pdfArchivoId', (q) => q.eq('pdfArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRonda.xlsxArchivoId', consultar: () => db.query('sgcInstrumentosRonda').withIndex('by_xlsxArchivoId', (q) => q.eq('xlsxArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRondaItems.fotoGeneralArchivoId', consultar: () => db.query('sgcInstrumentosRondaItems').withIndex('by_fotoGeneralArchivoId', (q) => q.eq('fotoGeneralArchivoId', archivoId)).take(limite) },
+    { campo: 'sgcInstrumentosRondaItems.fotoPlacaArchivoId', consultar: () => db.query('sgcInstrumentosRondaItems').withIndex('by_fotoPlacaArchivoId', (q) => q.eq('fotoPlacaArchivoId', archivoId)).take(limite) },
+    { campo: 'casoDocumentoVersiones.archivoId', consultar: () => db.query('casoDocumentoVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'documentoSgcVersiones.archivoId', consultar: () => db.query('documentoSgcVersiones').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'documentoSgcAnexos.archivoId', consultar: () => db.query('documentoSgcAnexos').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+    { campo: 'registrosSgc.archivoId', consultar: () => db.query('registrosSgc').withIndex('by_archivoId', (q) => q.eq('archivoId', archivoId)).take(limite) },
+  ]
+}
+
+/** `dependiente_por_archivoId:<tabla.campo>` si alguna fila de dominio apunta al registro; falla cerrado. */
+export async function referenciaDominioArchivo(ctx: QueryCtx | MutationCtx, archivoId: Id<'archivos'>) {
+  for (const { campo, consultar } of consultasDominioArchivo(ctx, archivoId, 1)) {
+    try {
+      if ((await consultar()).length) return `dependiente_por_archivoId:${campo}`
+    } catch {
+      return `busqueda_incompleta:${campo}`
+    }
+  }
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// B1: enlaces persistidos. Un usuario o una versión anterior pudo guardar como enlace la URL de
+// descarga de Convex Storage (`https://<despliegue>.convex.cloud/api/storage/<id>`) en vez del id.
+// Ningún índice lo ve, así que se recorren los campos de texto con URL o referencia libre.
+// ---------------------------------------------------------------------------
+
+/** Campos de texto que pueden contener una URL de Convex Storage (barrido del esquema). */
+export const CAMPOS_ENLACE_STORAGE = {
+  sgcDriveRecursos: ['webUrl', 'templateUrl', 'definitivo.webUrl'],
+  documentosSgc: ['fuenteEditableUrl', 'externalUrl', 'externalRef', 'ubicacionFuente'],
+  registrosSgc: ['externalUrl', 'externalRef', 'entidadRef'],
+  mapaSgcRelaciones: ['externalUrl'],
+} as const satisfies Partial<Record<TableNames, readonly string[]>>
+
+/**
+ * Filas leídas por tabla en una sola transacción. Si una tabla tiene más, la comprobación queda
+ * incompleta y nada se clasifica como libre ni se borra (falla cerrado).
+ */
+export const LIMITE_FILAS_ENLACES_POR_TABLA = 2000
+
+/** `tokens`: `null` si el texto no parece un enlace de Convex; `[]` si lo parece pero sin identificador legible. */
+/**
+ * URL de descarga de un binario, para compararla con los enlaces. La crea cada handler protegido
+ * con `(id) => ctx.storage.getUrl(id)` tras `exigirServidor`; la URL nunca sale de Convex.
+ */
+export type UrlDeStorage = (storageId: Id<'_storage'>) => Promise<string | null>
+
+type EnlaceStorage = { tabla: string; filaId: string; campo: string; texto: string; tokens: string[] | null }
+export type EscaneoEnlacesStorage = { incompletas: string[]; enlaces: EnlaceStorage[] }
+
+/**
+ * Identificadores candidatos de un enlace a Convex (`/api/storage/<x>`, `?storageId=<x>`, `?id=<x>`),
+ * o `null` si el texto no parece un enlace de Convex. Un enlace de Convex sin identificador legible
+ * devuelve `[]`: no se puede descartar que apunte a cualquier binario.
+ */
+export function tokensEnlaceStorage(texto: string): string[] | null {
+  if (!/convex\.(?:cloud|site)|\/api\/storage\//i.test(texto)) return null
+  const tokens = new Set<string>()
+  for (const m of texto.matchAll(/\/api\/storage\/([A-Za-z0-9_-]+)/g)) tokens.add(m[1]!)
+  for (const m of texto.matchAll(/[?&](?:storageId|storage_id|id)=([A-Za-z0-9_-]+)/g)) tokens.add(m[1]!)
+  return [...tokens]
+}
+
+function valorEnRuta(fila: unknown, ruta: string): unknown {
+  return ruta.split('.').reduce<unknown>((valor, clave) => (valor && typeof valor === 'object' ? (valor as Record<string, unknown>)[clave] : undefined), fila)
+}
+
+// Una lectura por invocación: `ctx` es propio de cada ejecución de Convex.
+const escaneosEnlaces = new WeakMap<object, Promise<EscaneoEnlacesStorage>>()
+
+/**
+ * Lee una vez por transacción los campos de `CAMPOS_ENLACE_STORAGE`. Guarda todo texto no vacío: un
+ * id de `_storage` puede aparecer también en un enlace que no es de Convex (`?storageId=<id>`).
+ */
+export function escanearEnlacesStorage(ctx: QueryCtx | MutationCtx): Promise<EscaneoEnlacesStorage> {
+  let escaneo = escaneosEnlaces.get(ctx)
+  if (!escaneo) {
+    escaneo = (async () => {
+      const incompletas: string[] = []
+      const enlaces: EnlaceStorage[] = []
+      for (const [tabla, campos] of Object.entries(CAMPOS_ENLACE_STORAGE) as Array<[keyof typeof CAMPOS_ENLACE_STORAGE, readonly string[]]>) {
+        const filas = await ctx.db.query(tabla).take(LIMITE_FILAS_ENLACES_POR_TABLA + 1)
+        if (filas.length > LIMITE_FILAS_ENLACES_POR_TABLA) {
+          incompletas.push(tabla)
+          continue
+        }
+        for (const fila of filas) {
+          for (const campo of campos) {
+            const texto = valorEnRuta(fila, campo)
+            if (typeof texto !== 'string' || !texto.trim()) continue
+            enlaces.push({ tabla, filaId: fila._id, campo, texto, tokens: tokensEnlaceStorage(texto) })
+          }
+        }
+      }
+      return { incompletas, enlaces }
+    })()
+    escaneosEnlaces.set(ctx, escaneo)
+  }
+  return escaneo
+}
+
+/**
+ * Motivo por el que un enlace persistido impide tratar el binario como libre, o `null`:
+ * - `busqueda_incompleta:enlaces:<tablas>`: alguna tabla supera el límite de lectura.
+ * - `referenciado_por_enlace:<tabla.campo>`: un enlace contiene su id o el identificador de su URL.
+ * - `enlace_storage_ilegible:<tabla.campo>`: hay un enlace de Convex sin identificador reconocible.
+ * La URL se obtiene con `urlDe` (`ctx.storage.getUrl`); si una versión antigua usó otro formato de URL que no
+ * contenga ninguno de los dos identificadores, esta comprobación no lo detecta (riesgo residual).
+ */
+export async function referenciaEnlaceStorage(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>, urlDe: UrlDeStorage) {
+  const { incompletas, enlaces } = await escanearEnlacesStorage(ctx)
+  if (incompletas.length) return `busqueda_incompleta:enlaces:${incompletas.join(',')}`
+  if (!enlaces.length) return null
+  const url = await urlDe(storageId)
+  const segmento = url ? new URL(url).pathname.split('/').filter(Boolean).pop() ?? null : null
+  const agujas = [storageId, ...(segmento && segmento.length >= 8 ? [segmento] : [])]
+  const coincide = enlaces.find((e) => agujas.some((aguja) => e.texto.includes(aguja)))
+  if (coincide) return `referenciado_por_enlace:${coincide.tabla}.${coincide.campo}`
+  const ilegible = enlaces.find((e) => e.tokens?.length === 0)
+  return ilegible ? `enlace_storage_ilegible:${ilegible.tabla}.${ilegible.campo}` : null
+}
+
+/**
+ * Motivo por el que un binario de `_storage` NO está libre, o `null` si ningún registro `archivos`,
+ * ningún campo de dominio indexado y ningún enlace persistido lo referencia. Lo usan el inventario
+ * y el borrado aprobado por identificador, que vuelve a llamarla dentro de la propia mutación.
+ */
+export async function motivoStorageReferenciado(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>, urlDe: UrlDeStorage) {
+  const registro = await ctx.db.query('archivos').withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first()
+  if (registro) return `referenciado_por_archivo:${registro._id}`
+  const dominio = await referenciaDominioStorage(ctx, storageId)
+  if (dominio) return `referenciado_por_dominio:${dominio}`
+  return referenciaEnlaceStorage(ctx, storageId, urlDe)
 }

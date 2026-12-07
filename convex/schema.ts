@@ -151,6 +151,8 @@ export default defineSchema({
   })
     .index('by_rondaId', ['rondaId'])
     .index('by_informeArchivoId', ['informeArchivoId'])
+    // B3 (migración): referencia inversa del CSV antes de borrar el original de un registro retirado.
+    .index('by_csvArchivoId', ['csvArchivoId'])
     .index('by_csvStorageId', ['csvStorageId'])
     .index('by_informeStorageId', ['informeStorageId']),
 

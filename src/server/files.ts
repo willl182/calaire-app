@@ -697,15 +697,16 @@ export function responderDescarga(
 }
 
 /** Sube bytes ya validados a una sesión resumable propia, ligados a su registro `archivos`. */
-export async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string; archivoId: string }) {
+export async function subirBytesADrive(args: { nombre: string; mimeType: string; bytes: Uint8Array; carpeta: string; archivoId: string; signal?: AbortSignal }) {
   if (args.bytes.byteLength === 0) throw new ArchivoError(400, 'El archivo está vacío.')
   const sesion = await createGoogleDriveResumableSession({
     name: args.nombre, mimeType: args.mimeType, size: args.bytes.byteLength, parentId: args.carpeta, appProperties: { calaireArchivoId: args.archivoId },
+    signal: args.signal,
   })
   let inicio = 0
   for (let vuelta = 0; vuelta < maximoVueltas(args.bytes.byteLength); vuelta += 1) {
     const chunk = args.bytes.subarray(inicio, Math.min(inicio + TAMANO_TROZO, args.bytes.byteLength))
-    const r = await uploadGoogleDriveChunk({ sessionUrl: sesion, chunk, start: inicio, total: args.bytes.byteLength })
+    const r = await uploadGoogleDriveChunk({ sessionUrl: sesion, chunk, start: inicio, total: args.bytes.byteLength, signal: args.signal })
     if (r.complete) return r
     // F4 (#9): exige avance estricto (un 308 sin `Range` no debe reiniciar desde 0 sin fin).
     if (r.received <= inicio) throw new ArchivoError(502, 'Google Drive no confirmó el avance de la subida.')

@@ -755,6 +755,7 @@ describe('copiarHeredadosADrive (fase 2 de la migración)', () => {
       omitidos: 0,
       fallidos: 0,
       reconciliar: 0,
+      descarteIncierto: 0,
       porEntidad: {
         sgcEvidenciaVersiones: { pendientes: 1, bytes: 8, sinBinario: 1 },
         ptCertificados: { pendientes: 0, bytes: 0, sinBinario: 1 },

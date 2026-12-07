@@ -8,7 +8,16 @@ import { esTipoArchivoAdmitido, esUrlSesionDrive, TAMANO_MAXIMO_POR_DEFECTO } fr
 import { MAX_INTENTOS_PAPELERA } from './limpieza'
 import { exigirServidor, servidorArg } from './servidor'
 import { esSubidaCaducadaPorCron, requierePapeleraDrive } from './vinculo'
-import { esCopiaDriveConResumen, LIMITE_REFS_POR_INDICE, referenciaDominioStorage, verificarReferenciasStorage } from './migracion'
+import {
+  esCopiaDriveConResumen,
+  LIMITE_REFS_POR_INDICE,
+  motivoStorageReferenciado,
+  referenciaDominioArchivo,
+  referenciaDominioStorage,
+  referenciaEnlaceStorage,
+  verificarReferenciasStorage,
+  type UrlDeStorage,
+} from './migracion'
 import {
   CONFIRMACION_BORRAR_SIN_REFERENCIA,
   MAX_BYTES_ARCHIVO_MIGRACION,
@@ -723,13 +732,18 @@ async function grupoDepuracion(
   ctx: Ctx,
   storageId: Id<'_storage'>,
   copiadoAntesDe: number,
+  urlDe: UrlDeStorage,
   comprobados?: ReadonlyMap<Id<'archivos'>, string | null>,
 ) {
-  const referencias = await verificarReferenciasStorage(ctx, storageId, MAX_LIMITE_DEPURACION, comprobados)
+  const referencias = await verificarReferenciasStorage(ctx, storageId, MAX_LIMITE_DEPURACION, urlDe, comprobados)
   if ('motivo' in referencias) return referencias
 
   const pendientes = referencias.archivos.filter((a) => a.storageId === storageId && a.storageBorradoAt == null)
   if (pendientes.some((a) => a.copiadoADriveAt == null || a.copiadoADriveAt > copiadoAntesDe)) {
+    return { motivo: 'antiguedad_insuficiente' } as const
+  }
+  // Los retirados del grupo pierden el original con los activos: también cuentan la espera desde su retiro.
+  if (referencias.inactivos.some((a) => a.retiradoAt == null || a.retiradoAt > copiadoAntesDe)) {
     return { motivo: 'antiguedad_insuficiente' } as const
   }
   const meta = await ctx.db.system.get(storageId)
@@ -766,6 +780,8 @@ export const candidatosDepuracionStorage = query({
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
+    // Solo para comparar con enlaces persistidos: la URL no se devuelve.
+    const urlDe: UrlDeStorage = (id) => ctx.storage.getUrl(id)
     const identity = await requireAdminIdentity(ctx)
     if (!identityRoles(identity).includes('admin')) {
       throw new Error('Solo el rol admin puede depurar Convex Storage.')
@@ -858,7 +874,7 @@ export const candidatosDepuracionStorage = query({
       }
       let grupo = grupos.get(storageId)
       if (!grupo) {
-        grupo = await grupoDepuracion(ctx, storageId, now - antiguedadMinimaMs)
+        grupo = await grupoDepuracion(ctx, storageId, now - antiguedadMinimaMs, urlDe)
         grupos.set(storageId, grupo)
       }
       if (grupo.motivo !== null) {
@@ -978,6 +994,8 @@ export const depurarStorageMigrado = mutation({
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
+    // Solo para comparar con enlaces persistidos: la URL no se devuelve.
+    const urlDe: UrlDeStorage = (id) => ctx.storage.getUrl(id)
     const identity = await requireAdminIdentity(ctx)
     if (!identityRoles(identity).includes('admin')) {
       throw new Error('Solo el rol admin puede depurar Convex Storage.')
@@ -1034,7 +1052,7 @@ export const depurarStorageMigrado = mutation({
     }
 
     for (const [storageId, objetivosIds] of objetivos) {
-      const grupo = await grupoDepuracion(ctx, storageId, now - antiguedadMinimaMs, comprobados)
+      const grupo = await grupoDepuracion(ctx, storageId, now - antiguedadMinimaMs, urlDe, comprobados)
       const { motivo } = grupo
       if (motivo !== null) {
         for (const archivoId of new Set(objetivosIds)) {
@@ -1090,8 +1108,11 @@ function antiguedadEnMs(dias = ANTIGUEDAD_MINIMA_DEPURACION_DIAS) {
 
 /**
  * Fase 3, originales de archivos `retirado` o `fallido`. Si nadie más depende del binario se borra
- * sin copia: el archivo ya se retiró. Si algún registro activo, pendiente o de dominio lo usa, no
- * se toca y aplican las reglas del grupo de `depurarStorageMigrado`. En seco por defecto.
+ * sin copia: el archivo ya se retiró. No se toca si algún registro activo o pendiente lo usa, si
+ * una fila de dominio lo referencia por `storageId`, por enlace persistido o (B3) por el `archivoId`
+ * de alguno de sus registros retirados, o si no se pudo completar alguna de esas búsquedas.
+ * En seco por defecto. Cada binario se evalúa una sola vez, en la página de su registro
+ * representante (el de menor `_id` entre los retirados y fallidos que lo conservan).
  */
 export const depurarStorageInactivo = mutation({
   args: {
@@ -1104,6 +1125,8 @@ export const depurarStorageInactivo = mutation({
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
+    // Solo para comparar con enlaces persistidos: la URL no se devuelve.
+    const urlDe: UrlDeStorage = (id) => ctx.storage.getUrl(id)
     await exigirRolAdmin(ctx)
     const dryRun = args.dryRun ?? true
     const now = Date.now()
@@ -1133,12 +1156,24 @@ export const depurarStorageInactivo = mutation({
         .query('archivos')
         .withIndex('by_storageId', (q) => q.eq('storageId', storageId))
         .take(LIMITE_REFS_POR_INDICE + 1)
-      const motivo =
+      // Representante determinista: el ensayo en seco no cuenta dos veces un binario compartido.
+      const representante = registros
+        .filter((a) => (a.estado === 'retirado' || a.estado === 'fallido') && a.storageBorradoAt == null)
+        .map((a) => a._id)
+        .sort()[0]
+      if (registros.length <= LIMITE_REFS_POR_INDICE && representante !== undefined && representante !== archivo._id) continue
+      let motivo: string | null =
         registros.length > LIMITE_REFS_POR_INDICE ? 'busqueda_incompleta:archivos'
         : registros.some((a) => a.estado !== 'retirado' && a.estado !== 'fallido') ? 'compartido_con_archivo_vigente'
         // Sin fecha de retiro no se puede acreditar la espera.
-        : registros.some((a) => a.retiradoAt === undefined || a.retiradoAt > retiradoAntesDe) ? 'antiguedad_insuficiente'
+        : registros.some((a) => a.retiradoAt === undefined || a.retiradoAt === null || a.retiradoAt > retiradoAntesDe) ? 'antiguedad_insuficiente'
         : await referenciaDominioStorage(ctx, storageId).then((r) => r && `referenciado_por_dominio:${r}`)
+      // B3: una fila de dominio puede seguir apuntando al registro retirado por su `archivoId`.
+      for (const registro of registros) {
+        if (motivo) break
+        motivo = await referenciaDominioArchivo(ctx, registro._id)
+      }
+      motivo ??= await referenciaEnlaceStorage(ctx, storageId, urlDe)
       if (motivo) {
         bloqueados.push({ storageId, archivoId: archivo._id, motivo })
         continue
@@ -1156,62 +1191,166 @@ export const depurarStorageInactivo = mutation({
 })
 
 /**
- * Inventario de binarios de `_storage` que ningún registro `archivos` ni fila de dominio
- * referencia (p. ej. un heredado reemplazado antes de la fase 1). En seco por defecto; el borrado
- * exige `confirmacion` literal. La antigüedad cuenta desde que se creó el binario, porque Convex
- * no guarda cuándo quedó suelto.
+ * Inventario de binarios de `_storage` sin referencia. SOLO LECTURA: no ofrece ningún modo que
+ * borre. Clasifica cada binario de la página en:
+ * - `sinReferencia`: ningún registro `archivos`, campo de dominio indexado ni enlace persistido lo
+ *   referencia. Es una lista para revisión humana, no una autorización: el inventario no sabe por
+ *   qué ni cuándo quedó suelto (puede ser un PDF firmado de una versión anterior).
+ * - `referenciadosPorEnlace`: solo lo referencia un enlace persistido (B1).
+ * - `noClasificables`: la comprobación de enlaces no se pudo completar; nunca es candidato.
+ * El borrado va aparte, por identificador aprobado (`borrarStorageSinReferencia`).
  */
-export const inventarioStorage = mutation({
+export const inventarioStorage = query({
   args: {
     ...servidorArg,
-    dryRun: v.optional(v.boolean()),
-    confirmacion: v.optional(v.string()),
     limite: v.optional(v.number()),
     cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    // Solo para comparar con enlaces persistidos: la URL no se devuelve.
+    const urlDe: UrlDeStorage = (id) => ctx.storage.getUrl(id)
+    await exigirRolAdmin(ctx)
+    const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 20), 1), 50)
+    const rango = rangoPaginaMigracion(args.cursor ?? null)
+    const pagina = normalizarPaginaMigracion(await ctx.db.system.query('_storage').paginate({ ...rango, numItems }), rango)
+
+    type Binario = { storageId: Id<'_storage'>; tamano: number; tipo: string | null; creadoAt: number; sha256: string | null }
+    const sinReferencia: Binario[] = []
+    const referenciadosPorEnlace: Array<Binario & { referencia: string }> = []
+    const noClasificables: Array<Binario & { motivo: string }> = []
+    let bytesSinReferencia = 0
+    for (const binario of pagina.page) {
+      const registro = await ctx.db.query('archivos').withIndex('by_storageId', (q) => q.eq('storageId', binario._id)).first()
+      if (registro || (await referenciaDominioStorage(ctx, binario._id))) continue
+      const datos: Binario = {
+        storageId: binario._id,
+        tamano: binario.size,
+        tipo: binario.contentType ?? null,
+        creadoAt: binario._creationTime,
+        sha256: normalizarSha256(binario.sha256),
+      }
+      const enlace = await referenciaEnlaceStorage(ctx, binario._id, urlDe)
+      if (enlace?.startsWith('referenciado_por_enlace:')) referenciadosPorEnlace.push({ ...datos, referencia: enlace })
+      else if (enlace) noClasificables.push({ ...datos, motivo: enlace })
+      else {
+        sinReferencia.push(datos)
+        bytesSinReferencia += binario.size
+      }
+    }
+    return {
+      soloLectura: true as const,
+      revisados: pagina.page.length,
+      sinReferencia,
+      referenciadosPorEnlace,
+      noClasificables,
+      bytesSinReferencia,
+      cursor: pagina.cursor,
+      terminado: pagina.terminado,
+    }
+  },
+})
+
+export const MAX_BORRADO_SIN_REFERENCIA = 20
+
+/**
+ * Borra binarios de `_storage` sin referencia que el operador aprobó UNO POR UNO por su
+ * identificador tras revisar el inventario. Solo rol `admin` estricto con secreto de servidor; en
+ * seco por defecto; el real exige la confirmación literal. Revalida cada id en esta transacción
+ * (existe, antigüedad mínima de creación y ninguna referencia por registro, índice de dominio ni
+ * enlace persistido) antes de `ctx.storage.delete`. Devuelve el resultado por identificador.
+ */
+export const borrarStorageSinReferencia = mutation({
+  args: {
+    ...servidorArg,
+    storageIds: v.array(v.id('_storage')),
+    dryRun: v.optional(v.boolean()),
+    confirmacion: v.optional(v.string()),
     antiguedadMinimaDias: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
+    // Solo para comparar con enlaces persistidos: la URL no se devuelve.
+    const urlDe: UrlDeStorage = (id) => ctx.storage.getUrl(id)
     await exigirRolAdmin(ctx)
     const dryRun = args.dryRun ?? true
     if (!dryRun && args.confirmacion !== CONFIRMACION_BORRAR_SIN_REFERENCIA) {
       throw new Error('Falta la confirmación explícita para borrar binarios sin referencia.')
     }
-    const creadoAntesDe = Date.now() - antiguedadEnMs(args.antiguedadMinimaDias)
-    const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 20), 1), 50)
-    const rango = rangoPaginaMigracion(args.cursor ?? null)
-    const pagina = normalizarPaginaMigracion(await ctx.db.system.query('_storage').paginate({ ...rango, numItems }), rango)
-
-    const sinReferencia: Array<{ storageId: Id<'_storage'>; tamano: number; tipo: string | null; creadoAt: number; borrable: boolean }> = []
-    const borrados: Array<Id<'_storage'>> = []
-    let bytesRecuperables = 0
-    for (const binario of pagina.page) {
-      const registro = await ctx.db.query('archivos').withIndex('by_storageId', (q) => q.eq('storageId', binario._id)).first()
-      if (registro || (await referenciaDominioStorage(ctx, binario._id))) continue
-      const borrable = binario._creationTime <= creadoAntesDe
-      sinReferencia.push({
-        storageId: binario._id,
-        tamano: binario.size,
-        tipo: binario.contentType ?? null,
-        creadoAt: binario._creationTime,
-        borrable,
-      })
-      if (!borrable) continue
-      bytesRecuperables += binario.size
-      if (dryRun) continue
-      await ctx.storage.delete(binario._id)
-      borrados.push(binario._id)
+    const ids = [...new Set(args.storageIds)]
+    if (ids.length === 0 || ids.length > MAX_BORRADO_SIN_REFERENCIA) {
+      throw new Error(`Envíe entre 1 y ${MAX_BORRADO_SIN_REFERENCIA} identificadores aprobados por llamada.`)
     }
-    return { dryRun, revisados: pagina.page.length, sinReferencia, borrados, bytesRecuperables, cursor: pagina.cursor, terminado: pagina.terminado }
+    const creadoAntesDe = Date.now() - antiguedadEnMs(args.antiguedadMinimaDias)
+    const resultados: Array<
+      | { storageId: Id<'_storage'>; resultado: 'borrado' | 'borrable'; tamano: number }
+      | { storageId: Id<'_storage'>; resultado: 'rechazado'; motivo: string }
+    > = []
+    for (const storageId of ids) {
+      const meta = await ctx.db.system.get(storageId)
+      const motivo = !meta ? 'no_existe'
+        : meta._creationTime > creadoAntesDe ? 'antiguedad_insuficiente'
+        : await motivoStorageReferenciado(ctx, storageId, urlDe)
+      if (motivo || !meta) {
+        resultados.push({ storageId, resultado: 'rechazado', motivo: motivo ?? 'no_existe' })
+        continue
+      }
+      if (!dryRun) await ctx.storage.delete(storageId)
+      resultados.push({ storageId, resultado: dryRun ? 'borrable' : 'borrado', tamano: meta.size })
+    }
+    return { dryRun, resultados }
   },
 })
 
-/** Archivos activos de Drive cuyo vínculo `calaireArchivoId` debe comprobar Next contra la API de Drive. */
+/** Datos que Next necesita para acreditar la identidad de un binario de Drive antes de fijar su vínculo. */
+async function datosVinculo(ctx: Ctx, archivo: Doc<'archivos'>) {
+  const { driveFileId = null } = archivo
+  const mismoBinario = driveFileId
+    ? await ctx.db.query('archivos').withIndex('by_driveFileId', (q) => q.eq('driveFileId', driveFileId)).take(LIMITE_REFS_POR_INDICE + 1)
+    : []
+  return {
+    archivoId: archivo._id,
+    nombre: archivo.nombre,
+    tamano: archivo.tamano,
+    driveFileId,
+    driveFolderId: archivo.driveFolderId ?? null,
+    subidoAt: archivo.subidoAt,
+    confirmadoAt: archivo.confirmadoAt ?? null,
+    md5: archivo.md5 ?? null,
+    sha256: archivo.sha256 ?? null,
+    // B4: cualquier otro registro con el mismo binario, en cualquier estado, impide acreditarlo.
+    compartido: mismoBinario.length > LIMITE_REFS_POR_INDICE || mismoBinario.some((a) => a._id !== archivo._id),
+  }
+}
+
+/**
+ * Archivos activos de Drive cuyo vínculo `calaireArchivoId` debe comprobar Next contra la API de
+ * Drive. Con `archivoIds` (aprobación explícita del operador, máx. 20) devuelve solo esos.
+ */
 export const vinculosDrivePorReconciliar = query({
-  args: { ...servidorArg, limite: v.optional(v.number()), cursor: v.optional(v.union(v.string(), v.null())) },
+  args: {
+    ...servidorArg,
+    limite: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    archivoIds: v.optional(v.array(v.id('archivos'))),
+  },
   handler: async (ctx, args) => {
     await exigirServidor(args.servidor)
     await exigirRolAdmin(ctx)
+    if (args.archivoIds) {
+      const ids = [...new Set(args.archivoIds)]
+      if (ids.length === 0 || ids.length > MAX_LIMITE_DEPURACION) {
+        throw new Error(`Envíe entre 1 y ${MAX_LIMITE_DEPURACION} archivos aprobados por llamada.`)
+      }
+      const archivos = []
+      const noElegibles: Array<Id<'archivos'>> = []
+      for (const id of ids) {
+        const archivo = await ctx.db.get(id)
+        if (!archivo || archivo.estado !== 'activo' || archivo.proveedor !== 'drive') noElegibles.push(id)
+        else archivos.push(await datosVinculo(ctx, archivo))
+      }
+      return { archivos, noElegibles, cursor: null, terminado: true }
+    }
     const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 20), 1), 50)
     const rango = rangoPaginaMigracion(args.cursor ?? null)
     const pagina = normalizarPaginaMigracion(await ctx.db
@@ -1219,21 +1358,7 @@ export const vinculosDrivePorReconciliar = query({
       .withIndex('by_proveedor_estado_subidoAt', (q) => q.eq('proveedor', 'drive').eq('estado', 'activo'))
       .paginate({ ...rango, numItems }), rango)
     const archivos = []
-    for (const archivo of pagina.page) {
-      const { driveFileId = null } = archivo
-      const mismosBinario = driveFileId
-        ? await ctx.db.query('archivos').withIndex('by_driveFileId', (q) => q.eq('driveFileId', driveFileId)).take(LIMITE_REFS_POR_INDICE + 1)
-        : []
-      archivos.push({
-        archivoId: archivo._id,
-        nombre: archivo.nombre,
-        tamano: archivo.tamano,
-        driveFileId,
-        driveFolderId: archivo.driveFolderId ?? null,
-        compartido: mismosBinario.length > LIMITE_REFS_POR_INDICE ||
-          mismosBinario.some((a) => a._id !== archivo._id && a.estado === 'activo'),
-      })
-    }
-    return { archivos, cursor: pagina.cursor, terminado: pagina.terminado }
+    for (const archivo of pagina.page) archivos.push(await datosVinculo(ctx, archivo))
+    return { archivos, noElegibles: [] as Array<Id<'archivos'>>, cursor: pagina.cursor, terminado: pagina.terminado }
   },
 })

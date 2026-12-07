@@ -1,7 +1,9 @@
 import { getAuthUser } from '@/server/auth'
 import { withAuth } from '@workos-inc/authkit-nextjs'
 import { CONFIRMACION_BORRAR_SIN_REFERENCIA, MAX_BYTES_MIGRACION_DRIVE } from '@/lib/archivos-migracion'
+import type { Id } from '@/convex/_generated/dataModel'
 import {
+  borrarStorageSinReferencia,
   copiarHeredadosADrive,
   depurarStorageHeredado,
   inventariarStorage,
@@ -21,8 +23,10 @@ const headers = { 'Cache-Control': 'no-store' }
 //   ya copiados a Drive (exige confirmación explícita `dryRun: false` y verificación en Drive;
 //   opcionalmente `reverificarSinResumen: true` para regularizar copias previas sin resumen).
 //   Al terminar los archivos activos, el cursor sigue con los retirados y fallidos.
-// - `fase: 'vinculos'`: fija `calaireArchivoId` en los binarios de Drive subidos por versiones previas.
-// - `fase: 'inventario'`: binarios de `_storage` sin referencia.
+// - `fase: 'vinculos'`: fija `calaireArchivoId` en los binarios de Drive subidos por versiones previas
+//   cuya identidad queda acreditada; el resto va a `revisionManual` y se fija con `aprobados`.
+// - `fase: 'inventario'`: SOLO LECTURA. Lista binarios de `_storage` sin referencia.
+// - `fase: 'borrar_sin_referencia'`: borra binarios aprobados uno por uno por su `storageId`.
 //
 // ORDEN DE DESPLIEGUE: ejecute `fase: 'vinculos'` (en seco y luego en real, hasta `terminado: true`)
 // ANTES de abrir la versión nueva a los usuarios; sin ese vínculo, la descarga de los archivos
@@ -43,8 +47,10 @@ const headers = { 'Cache-Control': 'no-store' }
 //           (opcional "maxBytesArchivo": tope por archivo, 64 MiB por defecto)
 //   Fase 3: { "fase": 3, "dryRun": true, "limite": 10, "cursor": null, "antiguedadMinimaDias": 7 }
 //   Vínculos: { "fase": "vinculos", "dryRun": true, "limite": 20, "cursor": null }
-//   Inventario: { "fase": "inventario", "dryRun": true, "limite": 20, "cursor": null, "antiguedadMinimaDias": 7 }
-//     Para borrar: "dryRun": false y "confirmacion": "BORRAR_SIN_REFERENCIA".
+//     Aprobación explícita de casos en revisión manual: { "fase": "vinculos", "dryRun": false, "aprobados": ["<archivoId>", ...] } (máx. 20)
+//   Inventario (solo lectura): { "fase": "inventario", "limite": 20, "cursor": null }
+//   Borrado aprobado: { "fase": "borrar_sin_referencia", "storageIds": ["<storageId>", ...], "dryRun": true, "antiguedadMinimaDias": 7 }
+//     (máx. 20). Para borrar: "dryRun": false y "confirmacion": "BORRAR_SIN_REFERENCIA".
 function enteroAcotado(valor: unknown, defecto: number, maximo: number) {
   return typeof valor === 'number' && Number.isInteger(valor) ? Math.min(Math.max(valor, 1), maximo) : defecto
 }
@@ -55,6 +61,20 @@ function bytesOpcionales(valor: unknown, nombre: string) {
     throw new ArchivoError(400, `${nombre} debe ser un entero positivo.`)
   }
   return Math.min(valor, MAX_BYTES_MIGRACION_DRIVE)
+}
+
+const MAX_IDS_APROBADOS = 20
+const ID_CONVEX = /^[A-Za-z0-9_-]{10,64}$/
+
+/** Lista explícita de identificadores aprobados por el operador: 1 a 20 cadenas con forma de id. */
+function idsAprobados(valor: unknown, nombre: string): string[] {
+  if (!Array.isArray(valor) || valor.length === 0 || valor.length > MAX_IDS_APROBADOS) {
+    throw new ArchivoError(400, `${nombre} debe ser una lista de 1 a ${MAX_IDS_APROBADOS} identificadores.`)
+  }
+  if (!valor.every((id) => typeof id === 'string' && ID_CONVEX.test(id))) {
+    throw new ArchivoError(400, `${nombre} contiene identificadores no válidos.`)
+  }
+  return [...new Set(valor as string[])]
 }
 
 function diasMinimos(valor: unknown) {
@@ -78,8 +98,15 @@ export async function POST(request: Request) {
       throw new ArchivoError(403, 'Solo administración puede migrar archivos.')
     }
 
-    const cuerpo = (await request.json().catch(() => ({}))) as {
+    // Un cuerpo que no se puede interpretar no es una petición de fase 2 en seco.
+    const bruto: unknown = await request.json().catch(() => undefined)
+    if (!bruto || typeof bruto !== 'object' || Array.isArray(bruto)) {
+      throw new ArchivoError(400, 'El cuerpo debe ser un objeto JSON válido.')
+    }
+    const cuerpo = bruto as {
       fase?: unknown
+      aprobados?: unknown
+      storageIds?: unknown
       ejecutar?: unknown
       dryRun?: unknown
       limite?: unknown
@@ -92,26 +119,38 @@ export async function POST(request: Request) {
     }
 
     const fase = cuerpo.fase === undefined ? 2 : cuerpo.fase
-    if (fase !== 2 && fase !== 3 && fase !== 'vinculos' && fase !== 'inventario') {
-      throw new ArchivoError(400, "Fase de migración no válida. Use 'vinculos', 2 (copia a Drive), 3 (depuración de _storage) o 'inventario'.")
+    if (fase !== 2 && fase !== 3 && fase !== 'vinculos' && fase !== 'inventario' && fase !== 'borrar_sin_referencia') {
+      throw new ArchivoError(400, "Fase de migración no válida. Use 'vinculos', 2 (copia a Drive), 3 (depuración de _storage), 'inventario' o 'borrar_sin_referencia'.")
     }
 
     const cursor = typeof cuerpo.cursor === 'string' && cuerpo.cursor ? cuerpo.cursor : null
 
     if (fase === 'vinculos') {
+      const dryRun = cuerpo.dryRun !== false
+      if (cuerpo.aprobados !== undefined) {
+        const aprobados = idsAprobados(cuerpo.aprobados, 'aprobados') as Array<Id<'archivos'>>
+        return Response.json(await reconciliarVinculosDrive({ dryRun, aprobados }), { headers })
+      }
       const limite = enteroAcotado(cuerpo.limite, 20, 50)
-      return Response.json(await reconciliarVinculosDrive({ dryRun: cuerpo.dryRun !== false, limite, cursor }), { headers })
+      return Response.json(await reconciliarVinculosDrive({ dryRun, limite, cursor }), { headers })
     }
 
     if (fase === 'inventario') {
+      if (cuerpo.dryRun === false || cuerpo.confirmacion !== undefined) {
+        throw new ArchivoError(400, "El inventario es de solo lectura. Para borrar use fase 'borrar_sin_referencia' con los storageIds aprobados.")
+      }
+      return Response.json(await inventariarStorage({ limite: enteroAcotado(cuerpo.limite, 20, 50), cursor }), { headers })
+    }
+
+    if (fase === 'borrar_sin_referencia') {
+      const storageIds = idsAprobados(cuerpo.storageIds, 'storageIds')
       const dryRun = cuerpo.dryRun !== false
       if (!dryRun && cuerpo.confirmacion !== CONFIRMACION_BORRAR_SIN_REFERENCIA) {
         throw new ArchivoError(400, `Para borrar envíe confirmacion: "${CONFIRMACION_BORRAR_SIN_REFERENCIA}".`)
       }
-      const resultado = await inventariarStorage({
+      const resultado = await borrarStorageSinReferencia({
+        storageIds,
         dryRun,
-        limite: enteroAcotado(cuerpo.limite, 20, 50),
-        cursor,
         antiguedadMinimaDias: diasMinimos(cuerpo.antiguedadMinimaDias),
         ...(dryRun ? {} : { confirmacion: CONFIRMACION_BORRAR_SIN_REFERENCIA }),
       })
