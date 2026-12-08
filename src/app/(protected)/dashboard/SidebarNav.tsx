@@ -119,7 +119,6 @@ function UserMenu({ userEmail }: { userEmail: string }) {
         >
           {userEmail.charAt(0) || '?'}
         </span>
-        <span className="hidden max-w-[14rem] truncate 2xl:inline">{userEmail}</span>
         <span className="text-[10px] opacity-60" aria-hidden="true">▾</span>
       </summary>
       <div className="absolute right-0 z-50 mt-2 w-64 rounded-md border border-[var(--border-soft)] bg-[var(--surface-panel)] p-3 shadow-lg">
@@ -177,10 +176,10 @@ function TopNavInner({ canViewSgcMaestro, userEmail }: { canViewSgcMaestro: bool
 
   const header = (
     <header className="sticky top-0 z-40 border-b-4 border-[var(--pt-primary)] bg-[var(--surface-panel)] shadow-sm">
-      <div className="mx-auto flex max-w-7xl items-stretch gap-3 px-4 sm:px-6 xl:gap-5">
+      <div className="mx-auto flex max-w-7xl items-stretch gap-3 px-4 sm:px-6 xl:gap-5 2xl:max-w-[96rem]">
         <Link href="/dashboard" className="flex shrink-0 items-center gap-3 py-3 xl:border-r xl:border-[var(--border-soft)] xl:pr-6">
           <LogoUnal height={32} />
-          <span className="hidden text-xs font-bold uppercase tracking-[0.18em] text-[var(--foreground)] sm:inline">
+          <span className="hidden text-xs font-bold uppercase tracking-[0.18em] text-[var(--foreground)] sm:inline xl:hidden 2xl:inline">
             CALAIRE-APP{' '}
             <span className="inline-block rounded bg-[var(--pt-primary)] px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[var(--foreground)]">
               EA
@@ -194,7 +193,7 @@ function TopNavInner({ canViewSgcMaestro, userEmail }: { canViewSgcMaestro: bool
           ))}
         </nav>
 
-        <nav className="hidden min-w-0 flex-1 items-stretch gap-5 overflow-x-auto xl:flex" aria-label={sectionsLabel}>
+        <nav className="scrollbar-none hidden min-w-0 flex-1 items-stretch gap-5 overflow-x-auto overflow-y-hidden xl:flex" aria-label={sectionsLabel}>
           {navItems.map((item) => (
             <NavLink key={item.label} item={item} isActive={isActive(item)} />
           ))}

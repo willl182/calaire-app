@@ -405,7 +405,9 @@ export default async function RondaEstadoPage({ params, searchParams }: PageProp
           ronda={ronda}
           section="Estado de la ronda"
           description={estadoVisible.descripcion}
-          actions={<EstadoOperativoBadge estado={estadoVisible} />}
+          // El estado operativo solo aporta algo cuando difiere del estado del ciclo de
+          // vida que RondaPageHeader ya muestra (p. ej. "Borrador" saldría dos veces).
+          actions={estadoVisible.clave !== ronda.estado ? <EstadoOperativoBadge estado={estadoVisible} /> : undefined}
         />
 
         {/* Alerts */}

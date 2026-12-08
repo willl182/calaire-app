@@ -142,6 +142,14 @@ body {
   background: var(--pt-primary-deep);
 }
 
+/* Tiras de navegación con desplazamiento horizontal: sin barra visible. */
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 /* ─── Transitions globales ────────────────────────────────────────────── */
 a, button, input, select, textarea {
   transition:
@@ -474,6 +482,13 @@ details.collapsible > .collapsible-body {
   display: flex;
   gap: 0;
   border-bottom: 2px solid var(--border-soft);
+  /* Desplazamiento horizontal sin barra visible: el margin-bottom negativo de
+     las pestañas hacía aparecer además una barra vertical. */
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tab-nav::-webkit-scrollbar {
+  display: none;
 }
 .tab-nav a {
   display: inline-flex;
