@@ -186,6 +186,16 @@ async function accesoConCache(id: string, token: string): Promise<{ acceso: Acce
  * El binario de Drive debe llevar `appProperties.calaireArchivoId` igual al id del
  * registro. Impide que un `driveFileId` arbitrario (confirmado llamando a Convex sin
  * pasar por Next) sirva cualquier archivo al que llegue la cuenta de servicio.
+ *
+ * No admitir una excepción por antigüedad: F1–F3 (34af03f) permitía confirmar un
+ * driveFileId y un tamaño elegidos por el cliente, sin ARCHIVOS_SERVER_SECRET;
+ * también aceptaba la carpeta al crear el registro. `_creationTime` y `subidoAt`
+ * acreditan antigüedad, pero no la procedencia del binario. Tamaño, carpeta,
+ * nombre y fecha coincidentes no prueban identidad de contenido. El secreto de
+ * F4 protege las confirmaciones nuevas, sin validar retroactivamente las viejas.
+ * Sin evidencia de contenido, los vínculos ausentes requieren aprobación manual
+ * en `reconciliarVinculosDrive` (fase `vinculos` de migrar-heredados). No fijarlos
+ * durante una descarga: legitimaría referencias antiguas a binarios ajenos.
  */
 async function verificarVinculo(id: string, driveFileId: string) {
   const { vinculos } = cachesDescarga()
