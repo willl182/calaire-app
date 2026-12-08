@@ -1383,6 +1383,35 @@ describe('seguridad y consistencia de archivos', () => {
   const drivePdf = { proveedor: 'drive', driveFileId: 'drive-file-1', storageUrl: null, nombre: 'acta.pdf', mimeType: 'application/pdf', tamano: 9 }
   const destino = { visibilidad: 'interna' as const }
 
+  test.each([
+    { caso: 'antiguo coherente sin propiedad', creacion: 1, props: {}, size: '9', parents: ['carpeta'] },
+    { caso: 'reciente sin propiedad', creacion: Date.now(), props: {}, size: '9', parents: ['carpeta'] },
+    { caso: 'antiguo con propiedad ajena', creacion: 1, props: { calaireArchivoId: 'otro' }, size: '9', parents: ['carpeta'] },
+    { caso: 'antiguo con propiedad vacía presente', creacion: 1, props: { calaireArchivoId: '' }, size: '9', parents: ['carpeta'] },
+    { caso: 'antiguo con tamaño distinto', creacion: 1, props: {}, size: '10', parents: ['carpeta'] },
+    { caso: 'antiguo con carpeta distinta', creacion: 1, props: {}, size: '9', parents: ['otra'] },
+  ])('$caso: rechaza sin descargar, fijar vínculo ni cachear el rechazo', async ({ creacion, props, size, parents }) => {
+    // Incluso metadatos coherentes con un registro antiguo pueden pertenecer a
+    // un binario ajeno: F1–F3 dejaba elegir id, tamaño y carpeta desde el cliente.
+    acceso = { ...drivePdf, _creationTime: creacion, subidoAt: creacion, driveFolderId: 'carpeta', cacheable: true }
+    driveMetaById.set('drive-file-1', {
+      id: 'drive-file-1', name: 'acta.pdf', createdTime: new Date(creacion).toISOString(),
+      trashed: false, size, parents, appProperties: props,
+    })
+
+    await expect(files.abrirDescarga('arch1')).rejects.toMatchObject({ status: 404 })
+    expect(llamadas.filter((l) => l.url.includes('alt=media'))).toHaveLength(0)
+    expect(llamadas.filter((l) => l.init?.method === 'PATCH')).toHaveLength(0)
+    expect(llamadas.filter((l) => l.url.includes('fields=appProperties'))).toHaveLength(1)
+
+    // Una reconciliación posterior debe poder autorizar la siguiente descarga.
+    driveMetaById.set('drive-file-1', { appProperties: { calaireArchivoId: 'arch1' } })
+    await expect(files.abrirDescarga('arch1')).resolves.toMatchObject({ status: 200 })
+    await expect(files.abrirDescarga('arch1')).resolves.toMatchObject({ status: 200 })
+    expect(llamadas.filter((l) => l.url.includes('fields=appProperties'))).toHaveLength(2)
+    expect(llamadas.filter((l) => l.init?.method === 'PATCH')).toHaveLength(0)
+  })
+
   test('un vínculo verificado para A no autoriza el mismo binario para B', async () => {
     acceso = { ...drivePdf, cacheable: true }
     await expect(files.abrirDescarga('arch1')).resolves.toMatchObject({ status: 200 })
