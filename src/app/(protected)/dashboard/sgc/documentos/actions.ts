@@ -30,8 +30,11 @@ async function requireSgcEditor() {
   if (!canEditSgcMaestro(auth)) redirect('/denied?reason=role')
 }
 
-function parseFamilia(value: string): NonNullable<DocumentoSgc['familia']> {
+function parseFamilia(value: string, codigo = ''): NonNullable<DocumentoSgc['familia']> {
   if (value === 'DG' || value === 'P' || value === 'I' || value === 'F' || value === 'OTRO') return value
+  // Formulario simplificado: sin familia explícita se deduce del prefijo del código (F-PSEA-19 → F).
+  const prefijo = codigo.trim().toUpperCase().split(/[-_\s.]/)[0]
+  if (prefijo === 'DG' || prefijo === 'P' || prefijo === 'I' || prefijo === 'F') return prefijo
   return 'OTRO'
 }
 
@@ -78,7 +81,7 @@ export async function guardarDocumentoMaestroAction(formData: FormData) {
       documentoId,
       codigo: parseText(formData, 'codigo'),
       nombre: parseText(formData, 'nombre'),
-      familia: parseFamilia(parseText(formData, 'familia')),
+      familia: parseFamilia(parseText(formData, 'familia'), parseText(formData, 'codigo')),
       ambito: parseText(formData, 'ambito') || 'PEA / ISO 17043',
       proceso: parseText(formData, 'proceso') || 'SGC',
       subproceso: parseNullable(formData, 'subproceso'),

@@ -9,15 +9,16 @@ const m = vi.hoisted(() => ({
   info: vi.fn<(id: string) => Promise<{ archivoId: string; nombre: string; mimeType: string; tamano: number }>>(async (id) => ({ archivoId: id, nombre: 'P-PSEA-01.md', mimeType: 'text/markdown', tamano: 15 })),
   registrar: vi.fn<(a: unknown) => Promise<string>>(async () => 'v1'),
   retirar: vi.fn<(id: string, opciones?: { soloSinVincular?: boolean }) => Promise<undefined>>(async () => undefined),
+  upsert: vi.fn<(a: { familia: string; estado: string; codigo: string }) => Promise<string>>(async () => 'doc1'),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('next/navigation', async (original) => ({ ...(await original<typeof import('next/navigation')>()), redirect: vi.fn((url: string) => { throw new Error(`REDIRECT ${url}`) }) }))
 vi.mock('@/server/auth', () => ({ requireAuth: vi.fn(async () => ({})), canEditSgcMaestro: () => true }))
 vi.mock('@/server/archivos-rutas', () => ({ rutaTransversal: (...s: string[]) => ['Transversal', ...s] }))
 vi.mock('@/server/files', () => ({ iniciarSubidaSegura: m.iniciar, infoArchivoSubido: m.info, retirar: m.retirar }))
-vi.mock('@/server/sgc', () => ({ registrarVersionOficial: m.registrar }))
+vi.mock('@/server/sgc', () => ({ registrarVersionOficial: m.registrar, upsertDocumentoMaestro: m.upsert }))
 
-const { iniciarSubidaVersionOficialAction, registrarVersionOficialAction } = await import('./actions')
+const { guardarDocumentoMaestroAction, iniciarSubidaVersionOficialAction, registrarVersionOficialAction } = await import('./actions')
 
 beforeEach(() => {
   m.registrar.mockReset()
@@ -54,5 +55,33 @@ describe('versión oficial SGC', () => {
     f.set('archivo_id', 'archivo1234567890')
     await expect(registrarVersionOficialAction(f)).rejects.toThrow(/REDIRECT .*error=Documento/)
     expect(m.retirar).toHaveBeenCalledWith('archivo1234567890', { soloSinVincular: true })
+  })
+})
+
+describe('alta simplificada de documento maestro', () => {
+  test.each([
+    ['F-PSEA-19', 'F'],
+    ['P-PSEA-01', 'P'],
+    ['I-PSEA-02', 'I'],
+    ['DG-01', 'DG'],
+    ['MANUAL-X', 'OTRO'],
+  ])('sin familia en el formulario, %s se clasifica como %s', async (codigo, familia) => {
+    m.upsert.mockClear()
+    const fd = new FormData()
+    fd.set('codigo', codigo)
+    fd.set('nombre', 'Documento')
+    fd.set('estado', 'vigente')
+    await expect(guardarDocumentoMaestroAction(fd)).rejects.toThrow('REDIRECT /dashboard/sgc/documentos/doc1?success=')
+    expect(m.upsert).toHaveBeenCalledWith(expect.objectContaining({ codigo, familia, estado: 'vigente' }))
+  })
+
+  test('una familia explícita se respeta aunque el prefijo diga otra cosa', async () => {
+    m.upsert.mockClear()
+    const fd = new FormData()
+    fd.set('codigo', 'F-PSEA-19')
+    fd.set('nombre', 'Documento')
+    fd.set('familia', 'OTRO')
+    await expect(guardarDocumentoMaestroAction(fd)).rejects.toThrow('REDIRECT')
+    expect(m.upsert).toHaveBeenCalledWith(expect.objectContaining({ familia: 'OTRO' }))
   })
 })
