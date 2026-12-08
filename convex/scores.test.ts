@@ -57,6 +57,44 @@ describe('getMiDesempeno', () => {
   })
 })
 
+describe('importación de puntajes PT', () => {
+  test('guarda solo campos de ptScores al importar el borrador de punta a punta', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await t.run(async (ctx) => {
+      const now = Date.now()
+      const rondaId = await ctx.db.insert('rondas', { codigo: 'IMPORT-PT', nombre: 'Import PT', estado: 'cerrada', createdAt: now })
+      await ctx.db.insert('rondaParticipantes', {
+        rondaId, workosUserId: 'participant-1', email: 'participant@example.com', invitadoAt: now,
+        participantProfile: 'member', participantCode: 'LAB-1', claimedAt: now,
+      })
+      await ctx.db.insert('rondaPtItems', { rondaId, contaminante: 'NO2', runCode: 'R1', levelLabel: '1', sortOrder: 1, createdAt: now })
+      return { rondaId }
+    })
+    const admin = t.withIdentity({ subject: 'admin-1', role: 'admin' })
+    const importToken = 'import-token'
+    const rows = [{
+      participantCode: 'LAB-1', contaminante: 'NO2', runCode: 'R1', levelLabel: '1', unidad: 'ppm', metodo: 'quimioluminiscencia',
+      valorAsignado: 0.5, incertidumbreAsignada: 0.1, sigmaPt: 0.2, valorParticipante: 0.6,
+      uParticipante: 0.3, UParticipante: 0.5, z: 0.5, zPrima: 0.4, zeta: 0.3, en: 0.4, clasificacion: 'satisfactorio' as const,
+    }]
+
+    await admin.mutation(api.pt.scores.startDraftImport, { rondaId: ids.rondaId, importToken, filasEsperadas: rows.length })
+    await admin.mutation(api.pt.scores.importDraftBatch, { rondaId: ids.rondaId, importToken, offset: 0, rows })
+    await admin.mutation(api.pt.scores.finishDraftImport, { rondaId: ids.rondaId, importToken })
+
+    const result = await t.run(async (ctx) => ({
+      score: (await ctx.db.query('ptScores').collect())[0],
+      evaluation: await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', ids.rondaId)).unique(),
+    }))
+    expect(Object.keys(result.score).sort()).toEqual([
+      '_creationTime', '_id', 'UParticipante', 'clasificacion', 'en', 'importToken', 'importadoAt', 'importadoBy',
+      'incertidumbreAsignada', 'metodo', 'ptItemId', 'rondaId', 'rondaParticipanteId', 'sigmaPt', 'uParticipante',
+      'unidad', 'valorAsignado', 'valorParticipante', 'z', 'zPrima', 'zeta',
+    ].sort())
+    expect(result.evaluation?.estado).toBe('borrador_validado')
+  })
+})
+
 describe('getMisResultados', () => {
   test('participante ve solo sus resultados publicados e ignora rondaParticipanteId ajeno', async () => {
     const t = convexTest(schema, modules)

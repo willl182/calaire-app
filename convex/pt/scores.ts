@@ -23,7 +23,7 @@ type ScoreInput = {
   uParticipante: number | null; UParticipante: number | null; z: number | null; zPrima: number | null; zeta: number | null; en: number | null
   clasificacion: 'satisfactorio' | 'no_satisfactorio'
 }
-type ValidatedScore = ScoreInput & { rondaParticipanteId: Id<'rondaParticipantes'>; ptItemId: Id<'rondaPtItems'> }
+type ValidatedScore = Omit<ScoreInput, 'participantCode' | 'contaminante' | 'runCode' | 'levelLabel'> & { rondaParticipanteId: Id<'rondaParticipantes'>; ptItemId: Id<'rondaPtItems'> }
 type ValidationError = { fila: number; campo: string; mensaje: string }
 
 async function validateRows(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>, rows: ScoreInput[], offset = 0) {
@@ -51,7 +51,11 @@ async function validateRows(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>, 
     const key = `${row.participantCode}\u0000${item?._id ?? 'invalid'}\u0000${row.metodo}`
     if (seen.has(key)) errors.push({ fila, campo: 'metodo', mensaje: 'Duplicado participante × ítem × método.' })
     seen.add(key)
-    if (participant && item && !errors.some((error) => error.fila === fila)) valid.push({ ...row, rondaParticipanteId: participant._id, ptItemId: item._id })
+    if (participant && item && !errors.some((error) => error.fila === fila)) {
+      const { participantCode, contaminante, runCode, levelLabel, ...score } = row
+      void participantCode; void contaminante; void runCode; void levelLabel
+      valid.push({ ...score, rondaParticipanteId: participant._id, ptItemId: item._id })
+    }
   })
   return { valid, errors }
 }
