@@ -12,3 +12,4 @@ Solo O3. Construido a partir de las rondas piloto EA-PP2026:
 - Niveles: 0, 180, 120, 80 y 40 nmol/mol (corridas 1–5). Para O3 los niveles nominales de R2 y R3 coinciden.
 - Los participantes van sin incertidumbre, así que pt_app no calcula zeta ni En (z y z' sí).
 - Archivos para «Carga de datos» de pt_app: `ronda_4_resumen.csv` (resumen), `ronda_4_homogeneidad.csv`, `ronda_4_estabilidad.csv`.
+- `ronda_4_equipos.csv`: tabla de instrumentación para «Generación de informes» de pt_app. Es la que descarga calaire-app en Resultados PT → «Equipos para pt_app (CSV)» para EA-CIL2026 (fichas enviadas). Usa los códigos reales de la CIL (REFERENCIA, SW6GXJ, ZTTJ4V), no P1/P2.
