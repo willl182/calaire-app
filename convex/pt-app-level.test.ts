@@ -8,6 +8,8 @@ import schema from './schema'
 const modules = import.meta.glob('./**/*.ts')
 delete modules['./pt-app-level.test.ts']
 
+type ConEtiqueta = { ptAppLevel?: string }
+
 const admin = { subject: 'admin-user', email: 'admin@example.com', role: 'admin' }
 const participanteUser = { subject: 'user_participante', email: 'p1@example.com' }
 
@@ -55,7 +57,7 @@ test('la exportación usa la etiqueta pt_app y el participante sigue viendo el n
   expect(rows.map((r) => r.level)).toEqual(['180-nmol/mol', '180-nmol/mol'])
 
   const adminItems = await staff.query(api.pt.index.listPTItems, { rondaId })
-  expect(adminItems[0].ptAppLevel).toBe('180-nmol/mol')
+  expect((adminItems[0] as ConEtiqueta).ptAppLevel).toBe('180-nmol/mol')
 
   const items = await participante.query(api.pt.index.listPTItems, { rondaId })
   expect(items[0].levelLabel).toBe('2')
@@ -66,7 +68,7 @@ test('omitir ptAppLevel no la borra; enviarla vacía la quita', async () => {
   const { staff, rondaId, itemId } = await setup()
   await staff.mutation(api.pt.index.updatePTItem, { rondaId, itemId, runCode: '2', levelLabel: '2', ptAppLevel: '180-nmol/mol' })
   await staff.mutation(api.pt.index.updatePTItem, { rondaId, itemId, runCode: '2', levelLabel: '2' })
-  expect((await staff.query(api.pt.index.listPTItems, { rondaId }))[0].ptAppLevel).toBe('180-nmol/mol')
+  expect(((await staff.query(api.pt.index.listPTItems, { rondaId }))[0] as ConEtiqueta).ptAppLevel).toBe('180-nmol/mol')
 
   await staff.mutation(api.pt.index.updatePTItem, { rondaId, itemId, runCode: '2', levelLabel: '2', ptAppLevel: '' })
   expect((await staff.query(api.pt.index.listPTItems, { rondaId }))[0]).not.toHaveProperty('ptAppLevel')
