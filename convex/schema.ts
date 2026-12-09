@@ -88,6 +88,9 @@ export default defineSchema({
     contaminante,
     runCode:     v.string(),
     levelLabel:  v.string(),
+    // Etiqueta del nivel en pt_app (p. ej. "180-nmol/mol"). Solo la ve el
+    // administrador y solo se usa en export-pt.csv; el participante ve levelLabel.
+    ptAppLevel:  v.optional(v.string()),
     sortOrder:   v.number(),
     createdAt:   v.number(),
   })

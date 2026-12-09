@@ -269,6 +269,8 @@ export async function updatePTItemAction(formData: FormData) {
   const itemId = parseText(formData, 'item_id')
   const runCode = parseText(formData, 'run_code')
   const levelLabel = parseText(formData, 'level_label')
+  // Etiqueta interna para pt_app (p. ej. "180-nmol/mol"); vacía = se exporta el nivel visible.
+  const ptAppLevel = formData.has('pt_app_level') ? String(formData.get('pt_app_level') ?? '').trim() : undefined
   let targetUrl = errorUrl(rondaId, 'Error al actualizar el nivel PT.')
 
   try {
@@ -296,7 +298,11 @@ export async function updatePTItemAction(formData: FormData) {
       throw new Error(`Ya existe el nivel ${levelLabel} para ${current.contaminante}.`)
     }
 
-    await updatePTItem(rondaId, itemId, runCode, levelLabel)
+    if (ptAppLevel && sameContaminante.some((row) => row.pt_app_level === ptAppLevel)) {
+      throw new Error(`Ya existe la etiqueta pt_app ${ptAppLevel} para ${current.contaminante}.`)
+    }
+
+    await updatePTItem(rondaId, itemId, runCode, levelLabel, ptAppLevel)
 
     revalidatePath(pageUrl(rondaId))
     revalidatePath(`/dashboard/rondas/${rondaId}`)

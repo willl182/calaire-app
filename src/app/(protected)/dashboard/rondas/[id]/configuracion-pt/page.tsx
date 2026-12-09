@@ -62,6 +62,17 @@ function PTItemRow({ item, canEdit }: { item: RondaPTItem; canEdit: boolean }) {
             className="w-32 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--pt-primary)]"
           />
         </td>
+        <td className="py-3 pr-4">
+          <input
+            form={`pt-item-${item.id}`}
+            type="text"
+            name="pt_app_level"
+            defaultValue={item.pt_app_level ?? ''}
+            placeholder="180-nmol/mol"
+            aria-label={`Etiqueta pt_app de ${item.contaminante} nivel ${item.level_label}`}
+            className="w-36 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--foreground)] outline-none transition focus:border-[var(--pt-primary)]"
+          />
+        </td>
         <td className="py-3 text-right">
           <div className="flex justify-end gap-2">
             <SubmitButton
@@ -88,6 +99,7 @@ function PTItemRow({ item, canEdit }: { item: RondaPTItem; canEdit: boolean }) {
       <td className="py-3 pr-4 text-sm text-[var(--foreground)]">{item.contaminante}</td>
       <td className="py-3 pr-4 text-sm text-[var(--foreground)]">{item.run_code}</td>
       <td className="py-3 pr-4 text-sm text-[var(--foreground)]">{item.level_label}</td>
+      <td className="py-3 pr-4 text-sm text-[var(--foreground)]">{item.pt_app_level ?? '—'}</td>
       <td className="py-3 text-right text-xs text-[var(--foreground-muted)]">Solo lectura</td>
     </tr>
   )
@@ -244,6 +256,12 @@ export default async function ConfiguracionPTPage({ params, searchParams }: Page
                       </th>
                       <th className="pb-3 pr-4 text-left text-xs font-semibold uppercase tracking-[0.12em] text-[var(--foreground-muted)]">
                         Level
+                      </th>
+                      <th
+                        title="Solo administrador. Etiqueta del nivel en pt_app (p. ej. 180-nmol/mol); se usa en el CSV para pt_app. El participante solo ve Level."
+                        className="pb-3 pr-4 text-left text-xs font-semibold uppercase tracking-[0.12em] text-[var(--foreground-muted)]"
+                      >
+                        Etiqueta pt_app
                       </th>
                       <th className="pb-3 text-right text-xs font-semibold uppercase tracking-[0.12em] text-[var(--foreground-muted)]">
                         Acción

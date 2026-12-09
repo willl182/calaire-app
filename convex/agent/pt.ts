@@ -62,7 +62,7 @@ export const listEnviosPTRoundDefinition = defineAgentQuery({
         return {
           pollutant: item.contaminante.toLowerCase(),
           run: item.runCode,
-          level: item.levelLabel,
+          level: item.ptAppLevel ?? item.levelLabel,
           participant_id: participante.participantCode ?? '',
           replicate: participante.replicateCode ?? 0,
           sample_group: group.sampleGroup,

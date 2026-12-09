@@ -109,7 +109,7 @@ async function requireActiveRondaPTReferences(
 export const listPTItems = query({
   args: { rondaId: v.id('rondas') },
   handler: async (ctx, { rondaId }) => {
-    await requireParticipantOrAdminForRonda(ctx, rondaId)
+    const { participante } = await requireParticipantOrAdminForRonda(ctx, rondaId)
     const items = await ctx.db
       .query('rondaPtItems')
       .withIndex('by_ronda', (q) => q.eq('rondaId', rondaId))
@@ -118,6 +118,8 @@ export const listPTItems = query({
       if (a.contaminante !== b.contaminante) return a.contaminante.localeCompare(b.contaminante)
       return a.sortOrder - b.sortOrder
     })
+    // El participante solo ve "Nivel 1..n": la etiqueta de pt_app (valor nominal) no se le envía.
+    if (participante) return items.map(({ ptAppLevel: _ptAppLevel, ...item }) => item)
     return items
   },
 })
@@ -333,7 +335,8 @@ export const listEnviosPTRound = query({
         return {
           pollutant: item.contaminante.toLowerCase(),
           run: item.runCode,
-          level: item.levelLabel,
+          // pt_app empareja con homogeneidad/estabilidad por esta etiqueta.
+          level: item.ptAppLevel ?? item.levelLabel,
           participant_id: participante.participantCode ?? '',
           participant_profile: participante.participantProfile ?? 'member',
           replicate: participante.replicateCode ?? 0,
@@ -599,14 +602,17 @@ export const updatePTItem = mutation({
     itemId: v.id('rondaPtItems'),
     runCode: v.string(),
     levelLabel: v.string(),
+    ptAppLevel: v.optional(v.string()),
   },
-  handler: async (ctx, { rondaId, itemId, runCode, levelLabel }) => {
+  handler: async (ctx, { rondaId, itemId, runCode, levelLabel, ptAppLevel }) => {
     await requireManagerIdentity(ctx)
     const item = await ctx.db.get(itemId)
     if (!item) throw new Error('Item PT no encontrado')
     if (item.rondaId !== rondaId) throw new Error('Item PT no pertenece a la ronda')
 
-    await ctx.db.patch(itemId, { runCode, levelLabel })
+    const patch: { runCode: string; levelLabel: string; ptAppLevel?: string } = { runCode, levelLabel }
+    if (ptAppLevel !== undefined) patch.ptAppLevel = ptAppLevel.trim() || undefined
+    await ctx.db.patch(itemId, patch)
     return ctx.db.get(itemId)
   },
 })

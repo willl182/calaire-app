@@ -108,6 +108,7 @@ export function mapPTItemDoc(item: any): RondaPTItem {
     contaminante: item.contaminante as Contaminante,
     run_code: item.runCode as string,
     level_label: item.levelLabel as string,
+    pt_app_level: (item.ptAppLevel as string | undefined) ?? null,
     sort_order: item.sortOrder as number,
     created_at: msToISO(item.createdAt as number),
   }

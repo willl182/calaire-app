@@ -9,6 +9,8 @@ export type RondaPTItem = {
   contaminante: Contaminante
   run_code: string
   level_label: string
+  /** Etiqueta en pt_app (solo administrador); null si no se ha definido. */
+  pt_app_level?: string | null
   sort_order: number
   created_at: string
 }

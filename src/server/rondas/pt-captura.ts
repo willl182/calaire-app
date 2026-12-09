@@ -250,6 +250,7 @@ export async function createPTItem(
     contaminante: doc.contaminante,
     run_code: doc.runCode,
     level_label: doc.levelLabel,
+    pt_app_level: doc.ptAppLevel ?? null,
     sort_order: doc.sortOrder,
     created_at: new Date(doc._creationTime).toISOString(),
   }
@@ -273,6 +274,7 @@ export async function createPTItemsBulk(
       contaminante: doc.contaminante,
       run_code: doc.runCode,
       level_label: doc.levelLabel,
+      pt_app_level: doc.ptAppLevel ?? null,
       sort_order: doc.sortOrder,
       created_at: new Date(doc._creationTime).toISOString(),
     }
@@ -315,13 +317,15 @@ export async function updatePTItem(
   rondaId: string,
   itemId: string,
   runCode: string,
-  levelLabel: string
+  levelLabel: string,
+  ptAppLevel?: string
 ): Promise<RondaPTItem> {
   const doc = await fetchMutation(api.pt.index.updatePTItem, {
     rondaId: rondaId as Id<'rondas'>,
     itemId: itemId as Id<'rondaPtItems'>,
     runCode,
     levelLabel,
+    ptAppLevel,
   })
   if (!doc) throw new Error('No fue posible recuperar el item PT tras actualizarlo')
   return {
@@ -330,6 +334,7 @@ export async function updatePTItem(
     contaminante: doc.contaminante,
     run_code: doc.runCode,
     level_label: doc.levelLabel,
+    pt_app_level: doc.ptAppLevel ?? null,
     sort_order: doc.sortOrder,
     created_at: new Date(doc._creationTime).toISOString(),
   }
