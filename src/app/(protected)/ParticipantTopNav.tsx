@@ -21,9 +21,10 @@ function linkClass(active: boolean) {
   )
 }
 
-export function ParticipantTopNav({ hasRondas }: { hasRondas: boolean }) {
+export function ParticipantTopNav({ hasRondas, cargarHref }: { hasRondas: boolean; cargarHref: string | null }) {
   const pathname = usePathname()
-  const inicioActive = pathname === '/mi-dashboard' || pathname.startsWith('/ronda/') || pathname === '/inicio'
+  const cargarActive = pathname.startsWith('/ronda/')
+  const inicioActive = pathname === '/mi-dashboard' || pathname === '/inicio' || (!cargarHref && cargarActive)
   const calendarioActive = pathname.startsWith('/calendario')
   const documentosActive = pathname.startsWith('/documentos')
 
@@ -44,6 +45,11 @@ export function ParticipantTopNav({ hasRondas }: { hasRondas: boolean }) {
           <Link href="/mi-dashboard" className={linkClass(inicioActive)} aria-current={inicioActive ? 'page' : undefined}>
             Inicio
           </Link>
+          {cargarHref && (
+            <Link href={cargarHref} className={linkClass(cargarActive)} aria-current={cargarActive ? 'page' : undefined}>
+              Cargar resultados
+            </Link>
+          )}
           {hasRondas && (
             <Link href="/calendario" className={linkClass(calendarioActive)} aria-current={calendarioActive ? 'page' : undefined}>
               Calendario
