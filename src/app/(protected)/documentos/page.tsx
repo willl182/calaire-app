@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: 'Documentos' }
 const fila =
   'flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-3 text-sm hover:border-[var(--pt-primary)] hover:no-underline'
 
-/** Lo que el participante ve de cada ronda: calendario, cronograma, acta e informe de resultados. */
+/** Lo que el participante ve de cada ronda: calendario, cronograma, acta, instructivo de embalaje e informe de resultados. */
 export default async function DocumentosParticipantePage() {
   const auth = await requireAuth()
   if (!auth.user) redirect('/login')
@@ -37,7 +37,7 @@ export default async function DocumentosParticipantePage() {
     <main className="mx-auto w-full max-w-4xl space-y-6 px-6 py-8">
       <header className="header-bar px-8 py-6">
         <h1 className="text-2xl font-bold text-[var(--foreground)]">Documentos de la ronda</h1>
-        <p className="mt-1 text-sm text-[var(--foreground-muted)]">Calendario, cronograma, acta de inicio e informe de resultados.</p>
+        <p className="mt-1 text-sm text-[var(--foreground-muted)]">Calendario, cronograma, acta de inicio, instructivo de embalaje e informe de resultados.</p>
       </header>
 
       {offline && <BackendOfflineBanner detail="Los documentos se muestran vacíos temporalmente." />}
