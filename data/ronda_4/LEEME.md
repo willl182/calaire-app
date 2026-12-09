@@ -1,4 +1,4 @@
-# Set de prueba para pt_app — O3 (referencia + P1 + P2)
+# Ronda 4 — set de prueba para pt_app, O3 (referencia + P1 + P2)
 
 Solo O3. Construido a partir de las rondas piloto EA-PP2026:
 
@@ -11,4 +11,4 @@ Solo O3. Construido a partir de las rondas piloto EA-PP2026:
 
 - Niveles: 0, 180, 120, 80 y 40 nmol/mol (corridas 1–5). Para O3 los niveles nominales de R2 y R3 coinciden.
 - Los participantes van sin incertidumbre, así que pt_app no calcula zeta ni En (z y z' sí).
-- Archivos para «Carga de datos» de pt_app: `resumen_ref_P1_P2.csv` (resumen), `homogeneidad.csv`, `estabilidad.csv`.
+- Archivos para «Carga de datos» de pt_app: `ronda_4_resumen.csv` (resumen), `ronda_4_homogeneidad.csv`, `ronda_4_estabilidad.csv`.
