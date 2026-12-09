@@ -14,6 +14,7 @@ export {
   reemplazarDriveRecursoAction,
   guardarDriveDefinitivoAction,
   subirDriveDefinitivoAction,
+  iniciarSubidaDefinitivoAction,
   cambiarEstadoDriveAction,
   cambiarVisibilidadDriveAction,
   retirarDriveRecursoAction,
@@ -35,6 +36,7 @@ export {
 } from './_acciones/hitos'
 export {
   subirEvidenciaAction,
+  iniciarSubidaEvidenciaAction,
   retirarEvidenciaAction,
   guardarJustificacionAction,
   retirarJustificacionAction,

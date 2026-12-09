@@ -1,10 +1,12 @@
 import { v, type ObjectType, type PropertyValidators } from 'convex/values'
 import { type MutationCtx, type QueryCtx } from '../_generated/server'
-import type { Id } from '../_generated/dataModel'
+import type { Doc, Id } from '../_generated/dataModel'
 import { getSgcRondaDocumento, SGC_RONDA_ETAPAS } from '../_lib/sgc/catalog'
 import { cumplimientoCuposReclamados } from '../_lib/sgc/checklist'
 import { destinoDocumento, enriquecerRecursoConCatalogo, tieneEvaluacionNativa, type PendienteCierre } from '../_lib/sgc/expediente'
 import { evaluateDriveCierreCalidad, normalizeCodigoDocumento } from '../../src/server/sgc/cierre'
+import { esActaInicioVisibleParaParticipante, esRecursoVisibleParaParticipante } from '../../src/server/sgc/drive-visibility'
+import { TIPOS_DOCUMENTO_SGC } from '../../src/lib/archivos'
 
 export { evaluateDriveCierreCalidad, normalizeCodigoDocumento }
 export type { DriveCierreRecursoInput, DriveCierreEtapaInput, DriveCierreCalidad } from '../../src/server/sgc/cierre'
@@ -29,16 +31,8 @@ export const HOMOGENEIDAD_CHECKS = [
   'conclusion_lote_aprobada',
 ] as const
 
-export const DOCUMENTO_SGC_CONTENT_TYPES = [
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'text/csv',
-  'text/markdown',
-  'text/plain',
-  'image/png',
-  'image/jpeg',
-] as const
+// F4: la lista vive en `src/lib/archivos.ts` para que Next valide la subida igual que Convex.
+export const DOCUMENTO_SGC_CONTENT_TYPES = TIPOS_DOCUMENTO_SGC
 
 export const formatoValidator = v.union(
   v.literal('F-PSEA-03'),
@@ -174,6 +168,56 @@ export function canReadDocumentoSgc(
 ) {
   if (access.canReadInternal) return true
   return documento.visibilidad === 'publica'
+}
+
+const CODIGOS_PARTICIPANTE_DRIVE = new Set(['I-PSEA-02', 'F-PSEA-01', 'F-PSEA-02', 'F-PSEA-19'])
+
+export function rondaVisibleParaRecursosParticipante(ronda: Doc<'rondas'> | null): ronda is Doc<'rondas'> {
+  return ronda !== null && ['activa', 'documentacion_pendiente', 'cerrada'].includes(ronda.estado)
+}
+
+/**
+ * La migración de lo heredado crea un `archivo` por cada campo de dominio: el PDF del
+ * acta y el definitivo del recurso F-PSEA-19 pueden tener ids distintos siendo el mismo
+ * original. Se consideran el mismo binario si comparten `storageId` de origen o, ya
+ * copiados a Drive, tamaño y resumen.
+ */
+async function mismoBinarioActaRecurso(ctx: SgcAuthCtx, acta: Doc<'sgcActasInicio'>, recurso: Doc<'sgcDriveRecursos'> | null) {
+  const definitivo = recurso?.definitivo
+  if (!definitivo || 'webUrl' in definitivo && definitivo.webUrl) return false
+  const idActa = acta.pdfArchivoId ?? null
+  const idRecurso = 'archivoId' in definitivo ? definitivo.archivoId ?? null : null
+  if (idActa && idRecurso && idActa === idRecurso) return true
+  const archivoActa = idActa ? await ctx.db.get(idActa) : null
+  const archivoRecurso = idRecurso ? await ctx.db.get(idRecurso) : null
+  if (archivoActa && archivoActa.estado !== 'activo') return false
+  if (archivoRecurso && archivoRecurso.estado !== 'activo') return false
+  const storageActa = archivoActa?.storageId ?? acta.pdfStorageId ?? null
+  const storageRecurso = archivoRecurso?.storageId ?? ('storageId' in definitivo ? definitivo.storageId ?? null : null)
+  if (storageActa && storageRecurso && storageActa === storageRecurso) return true
+  if (archivoActa && archivoRecurso && archivoActa.tamano === archivoRecurso.tamano) {
+    if (archivoActa.sha256 && archivoActa.sha256 === archivoRecurso.sha256) return true
+    if (archivoActa.md5 && archivoActa.md5 === archivoRecurso.md5) return true
+  }
+  return false
+}
+
+export async function definitivoSgcVisibleParaParticipante(
+  ctx: SgcAuthCtx,
+  ronda: Doc<'rondas'> | null,
+  recurso: Doc<'sgcDriveRecursos'> | null,
+  actaConocida?: Doc<'sgcActasInicio'>,
+) {
+  if (!rondaVisibleParaRecursosParticipante(ronda)) return false
+  const codigo = recurso?.codigo ?? (actaConocida && 'F-PSEA-19')
+  if (!codigo || !CODIGOS_PARTICIPANTE_DRIVE.has(codigo)) return false
+  if (codigo === 'F-PSEA-19') {
+    const acta = actaConocida ?? await ctx.db.query('sgcActasInicio')
+      .withIndex('by_rondaId', (q) => q.eq('rondaId', ronda._id))
+      .first()
+    if (acta) return esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso, mismoBinario: await mismoBinarioActaRecurso(ctx, acta, recurso) })
+  }
+  return recurso ? esRecursoVisibleParaParticipante(recurso) : false
 }
 
 export async function requireParticipanteOAdmin(ctx: SgcAuthCtx, rondaId: Id<'rondas'>) {

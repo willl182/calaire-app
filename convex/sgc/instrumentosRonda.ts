@@ -1,4 +1,5 @@
-import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlArchivoApp, urlDeRef, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
+import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { exigirArchivoNuevo, exigirMetadatos, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, vincularArchivo, type RefArchivo } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
@@ -29,17 +30,14 @@ async function getRecurso(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>) {
     .first()
 }
 
-async function getFoto(ctx: QueryCtx, storageId?: Id<'_storage'> | null, archivoId?: Id<'archivos'> | null) {
+async function getFoto(ctx: QueryCtx, ruta: string, storageId?: Id<'_storage'> | null, archivoId?: Id<'archivos'> | null) {
   if (archivoId) {
     const archivo = await ctx.db.get(archivoId)
     return { url: urlArchivoApp(archivoId), contentType: archivo?.mimeType ?? null }
   }
   if (!storageId) return { url: null, contentType: null }
-  const [url, metadata] = await Promise.all([
-    ctx.storage.getUrl(storageId),
-    ctx.db.system.get(storageId),
-  ])
-  return { url, contentType: metadata?.contentType ?? null }
+  const metadata = await ctx.db.system.get(storageId)
+  return { url: metadata ? ruta : null, contentType: metadata?.contentType ?? null }
 }
 
 function evaluar(items: Array<{
@@ -92,8 +90,15 @@ async function invalidar(ctx: MutationCtx, relacionId: Id<'sgcInstrumentosRonda'
     updatedAt: now,
     updatedBy: actor,
   })
+  const duenoRelacion = { entidadTipo: 'sgcInstrumentosRonda', entidadId: relacion._id }
+  await retirarArchivoVinculado(ctx, relacion.pdfArchivoId, duenoRelacion)
+  await retirarArchivoVinculado(ctx, relacion.xlsxArchivoId, duenoRelacion)
   const recurso = await getRecurso(ctx, relacion.rondaId)
   if (recurso) {
+    const defAnterior = recurso.definitivo && 'archivoId' in recurso.definitivo ? recurso.definitivo.archivoId : null
+    if (defAnterior && defAnterior !== relacion.pdfArchivoId && defAnterior !== relacion.xlsxArchivoId) {
+      await retirarArchivoVinculado(ctx, defAnterior, { entidadTipo: 'sgcDriveRecursos', entidadId: recurso._id })
+    }
     await ctx.db.patch(recurso._id, {
       definitivo: null,
       estado: recurso.webUrl ? 'creado' : 'pendiente',
@@ -116,8 +121,8 @@ export const getRelacionInstrumentosRondaConfig = {
     const items = (await getItems(ctx, relacion._id)).sort((a, b) => a.sortOrder - b.sortOrder)
     const itemsConFotos = await Promise.all(items.map(async (item) => {
       const [fotoGeneral, fotoPlaca] = await Promise.all([
-        getFoto(ctx, item.fotoGeneralStorageId, item.fotoGeneralArchivoId),
-        getFoto(ctx, item.fotoPlacaStorageId, item.fotoPlacaArchivoId),
+        getFoto(ctx, `/api/sgc/archivos/foto/${item._id}/general`, item.fotoGeneralStorageId, item.fotoGeneralArchivoId),
+        getFoto(ctx, `/api/sgc/archivos/foto/${item._id}/placa_serial`, item.fotoPlacaStorageId, item.fotoPlacaArchivoId),
       ])
       return {
         ...item,
@@ -203,12 +208,19 @@ export const registrarFotoInstrumentoRondaConfig = {
     if (!item) throw new Error('Instrumento no encontrado.')
     if (!['image/jpeg', 'image/png'].includes(args.contentType)) throw new Error('Foto debe ser JPEG o PNG.')
     if (args.size <= 0 || args.size > 10 * 1024 * 1024) throw new Error('Foto vacía o superior a 10 MB.')
-    exigirUnaRef(args)
-    const stored = await metadatosArchivo(ctx, args)
-    if (!stored || stored.size !== args.size) throw new Error('Foto no disponible o metadata inconsistente.')
+    exigirArchivoNuevo(args)
+    // H3 (punto 4b): contrasta también `stored.contentType` contra el registro `archivos` (evita registrar un PDF como foto).
+    const stored = await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size })
+    if (!stored.contentType || !['image/jpeg', 'image/png'].includes(stored.contentType)) {
+      throw new Error('El objeto almacenado debe ser JPEG o PNG.')
+    }
     const relacion = await invalidar(ctx, item.relacionId, actor)
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id, rondaId: relacion.rondaId })
-    const storageId = args.storageId ?? null
+    const anteriorFoto = args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
+    if (anteriorFoto && anteriorFoto !== args.archivoId) {
+      await retirarArchivoVinculado(ctx, anteriorFoto, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id })
+    }
+    const storageId = null
     const archivoId = args.archivoId ?? null
     await ctx.db.patch(item._id, args.tipoFoto === 'general'
       ? { fotoGeneralStorageId: storageId, fotoGeneralArchivoId: archivoId, fotoGeneralFileName: args.fileName, updatedAt: Date.now(), updatedBy: actor }
@@ -281,6 +293,9 @@ export const eliminarInstrumentoRondaConfig = {
     const item = await ctx.db.get(itemId)
     if (!item) throw new Error('Instrumento no encontrado.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
+    const duenoItem = { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id }
+    await retirarArchivoVinculado(ctx, item.fotoGeneralArchivoId, duenoItem)
+    await retirarArchivoVinculado(ctx, item.fotoPlacaArchivoId, duenoItem)
     await ctx.db.delete(item._id)
     await writeAudit(ctx, { rondaId: relacion.rondaId, actor, evento: 'sgc.f21.instrumento_eliminado', targetTipo: 'sgcInstrumentosRondaItems', targetId: item._id })
     return null
@@ -293,7 +308,7 @@ const retirarFotoArgs = {
 }
 export const retirarFotoInstrumentoRondaConfig = {
   args: retirarFotoArgs,
-  // F2: devuelve el archivo de Drive retirado para mandarlo a la papelera desde Next.
+  // H2: retira el archivo en la misma transacción (papelera pendiente) y devuelve el id para intento inmediato desde Next.
   returns: v.union(v.id('archivos'), v.null()),
   handler: async (ctx, args) => {
     const actor = await requireSgcManage(ctx)
@@ -301,6 +316,7 @@ export const retirarFotoInstrumentoRondaConfig = {
     if (!item) throw new Error('Instrumento no encontrado.')
     const relacion = await invalidar(ctx, item.relacionId, actor)
     const retirado = (args.tipoFoto === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId) ?? null
+    await retirarArchivoVinculado(ctx, retirado, { entidadTipo: 'sgcInstrumentosRondaItems', entidadId: item._id })
     await ctx.db.patch(item._id, args.tipoFoto === 'general'
       ? { fotoGeneralStorageId: null, fotoGeneralArchivoId: null, fotoGeneralFileName: null, updatedAt: Date.now(), updatedBy: actor }
       : { fotoPlacaStorageId: null, fotoPlacaArchivoId: null, fotoPlacaFileName: null, updatedAt: Date.now(), updatedBy: actor })
@@ -337,8 +353,8 @@ export const registrarExportacionesInstrumentosConfig = {
     if (relacion.estado !== 'validado') throw new Error('Valide la relación antes de exportar.')
     if (relacion.revision !== args.revision) throw new Error('La revisión exportada no coincide con la revisión vigente.')
     if (!args.pdf.fileName.trim() || !args.xlsx.fileName.trim()) throw new Error('Nombre de exportación obligatorio.')
-    exigirUnaRef(args.pdf)
-    exigirUnaRef(args.xlsx)
+    exigirArchivoNuevo(args.pdf)
+    exigirArchivoNuevo(args.xlsx)
     if ((args.pdf.archivoId ?? args.pdf.storageId) === (args.xlsx.archivoId ?? args.xlsx.storageId)) throw new Error('PDF y XLSX deben ser archivos diferentes.')
     if (args.pdf.contentType !== 'application/pdf') throw new Error('Tipo de archivo PDF inválido.')
     if (args.xlsx.contentType !== 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
@@ -350,12 +366,14 @@ export const registrarExportacionesInstrumentosConfig = {
       metadatosArchivo(ctx, args.xlsx),
       getRecurso(ctx, relacion.rondaId),
     ])
+    if (!storedPdf) await exigirNoCaducadoPorCron(ctx, args.pdf.archivoId)
     if (!storedPdf || storedPdf.size !== args.pdf.size) {
       throw new Error('Exportación PDF no disponible o metadata inconsistente.')
     }
     if (storedPdf.contentType && storedPdf.contentType !== args.pdf.contentType) {
       throw new Error('El objeto almacenado no es un PDF.')
     }
+    if (!storedXlsx) await exigirNoCaducadoPorCron(ctx, args.xlsx.archivoId)
     if (!storedXlsx || storedXlsx.size !== args.xlsx.size) {
       throw new Error('Exportación XLSX no disponible o metadata inconsistente.')
     }
@@ -364,15 +382,26 @@ export const registrarExportacionesInstrumentosConfig = {
     }
     if (!recurso) throw new Error('Recurso Drive F-PSEA-21 no encontrado.')
 
+    const duenoRelacion = { entidadTipo: 'sgcInstrumentosRonda', entidadId: relacion._id }
     for (const ref of [args.pdf, args.xlsx]) {
-      if (ref.archivoId) await vincularArchivo(ctx, ref.archivoId, { entidadTipo: 'sgcInstrumentosRonda', entidadId: relacion._id, rondaId: relacion.rondaId })
+      if (ref.archivoId) await vincularArchivo(ctx, ref.archivoId, { ...duenoRelacion, rondaId: relacion.rondaId })
+    }
+    if (relacion.pdfArchivoId && relacion.pdfArchivoId !== args.pdf.archivoId) {
+      await retirarArchivoVinculado(ctx, relacion.pdfArchivoId, duenoRelacion)
+    }
+    if (relacion.xlsxArchivoId && relacion.xlsxArchivoId !== args.xlsx.archivoId) {
+      await retirarArchivoVinculado(ctx, relacion.xlsxArchivoId, duenoRelacion)
+    }
+    const defAnterior = recurso.definitivo && 'archivoId' in recurso.definitivo ? recurso.definitivo.archivoId : null
+    if (defAnterior && defAnterior !== args.pdf.archivoId && defAnterior !== relacion.pdfArchivoId) {
+      await retirarArchivoVinculado(ctx, defAnterior, { entidadTipo: 'sgcDriveRecursos', entidadId: recurso._id })
     }
     const now = Date.now()
     await ctx.db.patch(relacion._id, {
-      pdfStorageId: args.pdf.storageId ?? null,
+      pdfStorageId: null,
       pdfArchivoId: args.pdf.archivoId ?? null,
       pdfRevision: args.revision,
-      xlsxStorageId: args.xlsx.storageId ?? null,
+      xlsxStorageId: null,
       xlsxArchivoId: args.xlsx.archivoId ?? null,
       xlsxRevision: args.revision,
       updatedAt: now,
@@ -408,8 +437,67 @@ export const getExportacionInstrumentosUrlConfig = {
     await requireSgcManage(ctx)
     const relacion = await getRelacion(ctx, args.rondaId)
     if (!relacion) return null
-    return args.tipo === 'pdf'
-      ? urlDeRef(ctx, { storageId: relacion.pdfStorageId, archivoId: relacion.pdfArchivoId })
-      : urlDeRef(ctx, { storageId: relacion.xlsxStorageId, archivoId: relacion.xlsxArchivoId })
+    const archivoId = args.tipo === 'pdf' ? relacion.pdfArchivoId : relacion.xlsxArchivoId
+    const storageId = args.tipo === 'pdf' ? relacion.pdfStorageId : relacion.xlsxStorageId
+    if (archivoId) return urlArchivoApp(archivoId)
+    return storageId ? `/api/sgc/archivos/instrumentos/${args.rondaId}/${args.tipo}` : null
   },
 } satisfies SgcQueryConfig<typeof downloadArgs>
+
+/** H3 (punto 6): resuelve la exportación F-PSEA-21 solo para la ruta proxy de Next. */
+export const getExportacionInstrumentosDescargaConfig = {
+  args: { ...servidorArg, ...downloadArgs },
+  returns: v.union(
+    v.object({
+      archivoId: v.union(v.id('archivos'), v.null()),
+      storageUrl: v.union(v.string(), v.null()),
+      nombre: v.string(),
+      mimeType: v.string(),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await requireSgcManage(ctx)
+    const relacion = await getRelacion(ctx, args.rondaId)
+    if (!relacion) return null
+    const archivoId = args.tipo === 'pdf' ? relacion.pdfArchivoId : relacion.xlsxArchivoId
+    const storageId = args.tipo === 'pdf' ? relacion.pdfStorageId : relacion.xlsxStorageId
+    if (!archivoId && !storageId) return null
+    const storageUrl = !archivoId && storageId ? await ctx.storage.getUrl(storageId) : null
+    if (!archivoId && !storageUrl) return null
+    return {
+      archivoId: archivoId ?? null,
+      storageUrl,
+      nombre: args.tipo === 'pdf' ? 'F-PSEA-21-instrumentos.pdf' : 'F-PSEA-21-instrumentos.xlsx',
+      mimeType: args.tipo === 'pdf'
+        ? 'application/pdf'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }
+  },
+} satisfies SgcQueryConfig<typeof servidorArg & typeof downloadArgs>
+
+const fotoDescargaArgs = {
+  ...servidorArg,
+  itemId: v.id('sgcInstrumentosRondaItems'),
+  tipo: v.union(v.literal('general'), v.literal('placa_serial')),
+}
+
+export const getFotoInstrumentoDescargaConfig = {
+  args: fotoDescargaArgs,
+  handler: async (ctx, { servidor, itemId, tipo }) => {
+    await exigirServidor(servidor)
+    await requireSgcManage(ctx)
+    const item = await ctx.db.get(itemId)
+    if (!item) return null
+    const archivoId = tipo === 'general' ? item.fotoGeneralArchivoId : item.fotoPlacaArchivoId
+    const storageId = tipo === 'general' ? item.fotoGeneralStorageId : item.fotoPlacaStorageId
+    const archivo = archivoId ? await ctx.db.get(archivoId) : null
+    const storageUrl = !archivoId && storageId ? await ctx.storage.getUrl(storageId) : null
+    if (archivo?.estado !== 'activo' && !storageUrl) return null
+    const metadata = storageUrl && storageId ? await ctx.db.system.get(storageId) : null
+    const mimeType = archivo?.mimeType ?? metadata?.contentType ?? 'application/octet-stream'
+    const nombre = archivo?.nombre ?? (mimeType === 'image/png' ? 'instrumento.png' : 'instrumento.jpg')
+    return { archivoId: archivoId ?? null, storageUrl, nombre, mimeType }
+  },
+} satisfies SgcQueryConfig<typeof fotoDescargaArgs>

@@ -1,0 +1,133 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+
+vi.mock('server-only', () => ({}))
+const m = vi.hoisted(() => ({
+  usuario: { id: 'u1' } as { id: string } | null,
+  role: 'admin',
+  copiar: vi.fn<
+    (o: { dryRun?: boolean; limite?: number; cursor?: string | null; maxBytes?: number }) => Promise<unknown>
+  >(async () => ({ fase: 2, dryRun: true, resumen: {} })),
+  depurar: vi.fn<
+    (o: {
+      dryRun?: boolean
+      limite?: number
+      cursor?: string | null
+      antiguedadMinimaDias?: number
+      reverificarSinResumen?: boolean
+    }) => Promise<unknown>
+  >(async () => ({ fase: 3, dryRun: true, resumen: {} })),
+}))
+vi.mock('@/server/auth', () => ({ getAuthUser: vi.fn(async () => m.usuario) }))
+vi.mock('@workos-inc/authkit-nextjs', () => ({ withAuth: vi.fn(async () => ({ role: m.role })) }))
+vi.mock('@/server/files', async () => {
+  class ArchivoError extends Error {
+    constructor(public status: number, message: string, public extra: Record<string, unknown> = {}) { super(message) }
+  }
+  return {
+    ArchivoError,
+    MAX_BYTES_LOTE_MIGRACION: 200 * 1024 * 1024,
+    copiarHeredadosADrive: m.copiar,
+    depurarStorageHeredado: m.depurar,
+  }
+})
+vi.mock('@/server/files-http', async () => ({
+  respuestaError: (e: { status?: number; message: string }) => Response.json({ error: e.message }, { status: e.status ?? 500 }),
+}))
+
+const { POST } = await import('./route')
+const peticion = (cuerpo: unknown, tipo = 'application/json') =>
+  new Request('https://x.test/api/admin/archivos/migrar-heredados', {
+    method: 'POST',
+    body: JSON.stringify(cuerpo),
+    headers: { 'content-type': tipo },
+  })
+
+beforeEach(() => {
+  m.usuario = { id: 'u1' }
+  m.role = 'admin'
+  m.copiar.mockClear()
+  m.depurar.mockClear()
+})
+
+// F4 (punto 4) / Hito 4: punto de entrada de fase 2 (copiarHeredadosADrive) y fase 3 (depurarStorageHeredado).
+describe('POST /api/admin/archivos/migrar-heredados', () => {
+  test('fase 2 en seco por defecto, por lotes con cursor y tope opcional de maxBytes', async () => {
+    expect((await POST(peticion({ limite: 5, cursor: 'c1' }))).status).toBe(200)
+    expect(m.copiar).toHaveBeenCalledWith({ dryRun: true, limite: 5, cursor: 'c1' })
+    await POST(peticion({ ejecutar: true, limite: 999, maxBytes: 1024 }))
+    expect(m.copiar).toHaveBeenLastCalledWith({ dryRun: false, limite: 50, cursor: null, maxBytes: 1024 })
+    await POST(peticion({ dryRun: false, maxBytes: 999_999_999 }))
+    expect(m.copiar).toHaveBeenLastCalledWith({ dryRun: false, limite: 20, cursor: null, maxBytes: 200 * 1024 * 1024 })
+  })
+
+  test('fase 3: en seco por defecto (lote 10, máx 20), exige antiguedadMinimaDias >= 1 y soporta reverificarSinResumen', async () => {
+    expect((await POST(peticion({ fase: 3 }))).status).toBe(200)
+    expect(m.depurar).toHaveBeenCalledWith({ dryRun: true, limite: 10, cursor: null, antiguedadMinimaDias: 7 })
+    expect(m.copiar).not.toHaveBeenCalled()
+
+    // `ejecutar: true` NO debe activar borrado real en fase 3; exige `dryRun: false` explícito.
+    await POST(peticion({ fase: 3, ejecutar: true, limite: 99 }))
+    expect(m.depurar).toHaveBeenLastCalledWith({ dryRun: true, limite: 20, cursor: null, antiguedadMinimaDias: 7 })
+
+    await POST(peticion({ fase: 3, dryRun: false, limite: 10, cursor: 'p2', antiguedadMinimaDias: 14 }))
+    expect(m.depurar).toHaveBeenLastCalledWith({ dryRun: false, limite: 10, cursor: 'p2', antiguedadMinimaDias: 14 })
+
+    // M3: reverificación explícita en seco por defecto y real solo con dryRun: false.
+    await POST(peticion({ fase: 3, reverificarSinResumen: true }))
+    expect(m.depurar).toHaveBeenLastCalledWith({
+      dryRun: true,
+      limite: 10,
+      cursor: null,
+      antiguedadMinimaDias: 7,
+      reverificarSinResumen: true,
+    })
+
+    // M5: antiguedadMinimaDias debe ser >= 1 (0 y negativos se rechazan con 400).
+    expect((await POST(peticion({ fase: 3, antiguedadMinimaDias: 0 }))).status).toBe(400)
+    expect((await POST(peticion({ fase: 3, antiguedadMinimaDias: -1 }))).status).toBe(400)
+    expect((await POST(peticion({ fase: 99 }))).status).toBe(400)
+  })
+
+  test('N7: los identificadores de reconciliación se devuelven con Cache-Control no-store', async () => {
+    const detalle = { archivoId: 'arch-1', storageId: 'storage-1', driveFileId: 'drive-1', motivo: 'en_papelera' }
+    m.depurar.mockResolvedValueOnce({ fase: 3, rechazadosDrive: [detalle] })
+    const depuracion = await POST(peticion({ fase: 3 }))
+    expect(depuracion.headers.get('cache-control')).toBe('no-store')
+    expect(await depuracion.json()).toMatchObject({ rechazadosDrive: [detalle] })
+    expect((await POST(peticion({ fase: 2 }))).headers.get('cache-control')).toBe('no-store')
+    m.role = 'admin_sgc'
+    const denegada = await POST(peticion({ fase: 3 }))
+    expect(denegada.status).toBe(403)
+    expect(denegada.headers.get('cache-control')).toBe('no-store')
+  })
+
+  test('sin JSON (CSRF), sin sesión (401 JSON) o sin rol admin estricto (403 JSON): rechazado sin migrar', async () => {
+    expect((await POST(peticion({}, 'application/x-www-form-urlencoded'))).status).toBe(415)
+
+    m.usuario = null
+    const sinSesion = await POST(peticion({}))
+    expect(sinSesion.status).toBe(401)
+    expect(sinSesion.headers.get('content-type')).toContain('application/json')
+    expect(await sinSesion.json()).toEqual({ error: 'Inicie sesión para continuar.' })
+
+    m.usuario = { id: 'u1' }
+    for (const rol of ['participante', 'admin_sgc', 'coordinador_proceso', 'staff']) {
+      m.role = rol
+      const denegado = await POST(peticion({ ejecutar: true }))
+      expect(denegado.status).toBe(403)
+      expect(denegado.headers.get('content-type')).toContain('application/json')
+    }
+    expect(m.copiar).not.toHaveBeenCalled()
+    expect(m.depurar).not.toHaveBeenCalled()
+  })
+
+  test.each(['/api/admin/archivos/:path*', '/api/sgc/:path*', '/api/fichas/:path*'])(
+    'el proxy deja que el handler de %s responda 401 JSON',
+    (ruta) => {
+      const proxy = readFileSync(join(process.cwd(), 'src', 'proxy.ts'), 'utf8')
+      expect(proxy.match(/unauthenticatedPaths:\s*\[([\s\S]*?)\]/)?.[1]).toContain(`'${ruta}'`)
+    },
+  )
+})

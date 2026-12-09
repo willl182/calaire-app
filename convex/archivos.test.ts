@@ -5,6 +5,8 @@ import { describe, expect, test } from 'vitest'
 import { api } from './_generated/api'
 import schema from './schema'
 
+const SERVIDOR = process.env.ARCHIVOS_SERVER_SECRET!
+
 const modules = import.meta.glob('./**/*.ts')
 
 async function preparar() {
@@ -32,68 +34,105 @@ const datos = { nombre: 'arl.pdf', mimeType: 'application/pdf', tamano: 10, driv
 describe('archivos: ciclo de subida', () => {
   test('pendiente → sesión → avance → activo, sin exponer la sesión a otros', async () => {
     const { userA, userB, admin, propio } = await preparar()
-    const id = await userA.mutation(api.archivos.index.crearArchivoPendiente, { ...datos, visibilidad: 'participante', rondaParticipanteId: propio })
-    await userA.mutation(api.archivos.index.registrarSesionSubida, { archivoId: id, driveSesionUrl: 'https://drive/sesion' })
-    expect(await userB.query(api.archivos.index.sesionSubida, { archivoId: id })).toBeNull()
-    expect(await admin.query(api.archivos.index.sesionSubida, { archivoId: id })).toBeNull()
-    expect(await userA.query(api.archivos.index.sesionSubida, { archivoId: id })).toMatchObject({ driveSesionUrl: 'https://drive/sesion', bytesRecibidos: 0 })
+    const id = await userA.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, ...datos, visibilidad: 'participante', rondaParticipanteId: propio })
+    await userA.mutation(api.archivos.index.registrarSesionSubida, { servidor: SERVIDOR, archivoId: id, driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=sesion' })
+    expect(await userB.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    expect(await admin.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    expect(await userA.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toMatchObject({ driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=sesion', bytesRecibidos: 0 })
     // Pendiente: nadie puede descargarlo todavía.
-    expect(await admin.query(api.archivos.index.accesoArchivo, { archivoId: id })).toBeNull()
-    await userA.mutation(api.archivos.index.avanzarSubida, { archivoId: id, bytesRecibidos: 5 })
-    await expect(userA.mutation(api.archivos.index.avanzarSubida, { archivoId: id, bytesRecibidos: 11 })).rejects.toThrow(/inválido/)
-    await userA.mutation(api.archivos.index.confirmarArchivo, { archivoId: id, driveFileId: 'drive-1', tamano: 10 })
-    expect(await userA.query(api.archivos.index.sesionSubida, { archivoId: id })).toBeNull()
-    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId: id })).toMatchObject({ proveedor: 'drive', driveFileId: 'drive-1', nombre: 'arl.pdf' })
-    await expect(userA.mutation(api.archivos.index.confirmarArchivo, { archivoId: id, driveFileId: 'x', tamano: 1 })).rejects.toThrow(/pendiente/)
+    expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    await userA.mutation(api.archivos.index.avanzarSubida, { servidor: SERVIDOR, archivoId: id, bytesRecibidos: 5 })
+    await expect(userA.mutation(api.archivos.index.avanzarSubida, { servidor: SERVIDOR, archivoId: id, bytesRecibidos: 11 })).rejects.toThrow(/inválido/)
+    await userA.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: id, driveFileId: 'drive-archivo-1', tamano: 10 })
+    // F4 (#10): tras confirmar, el subidor solo sabe que terminó (sin URL de sesión).
+    expect(await userA.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toEqual({ completo: true, tamano: 10 })
+    expect(await userB.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toMatchObject({ proveedor: 'drive', driveFileId: 'drive-archivo-1', nombre: 'arl.pdf' })
+    await expect(userA.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: id, driveFileId: 'drive-archivo-x', tamano: 1 })).rejects.toThrow(/pendiente/)
+  })
+
+  test('avanza con enteros monótonos y permite repetir la misma confirmación', async () => {
+    const { admin } = await preparar()
+    const archivoId = await admin.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, ...datos, visibilidad: 'interna' })
+    const avanzar = (bytesRecibidos: number) => admin.mutation(api.archivos.index.avanzarSubida, { servidor: SERVIDOR, archivoId, bytesRecibidos })
+    await avanzar(5)
+    for (const invalido of [3, 5.5, 11, -1]) await expect(avanzar(invalido)).rejects.toThrow(/inválido/)
+    await avanzar(5)
+    const confirmar = () => admin.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId, driveFileId: 'drive-archivo-1', tamano: 10 })
+    await confirmar()
+    await confirmar()
+    await expect(admin.mutation(api.archivos.index.descartarSubidaPendiente, { servidor: SERVIDOR, archivoId })).rejects.toThrow(/pendiente/)
+  })
+
+  test('puede descartar la subida pendiente propia aunque se declarara un destino de dominio', async () => {
+    const { t, admin } = await preparar()
+    const archivoId = await admin.mutation(api.archivos.index.crearArchivoPendiente, {
+      servidor: SERVIDOR, ...datos, visibilidad: 'interna', entidadTipo: 'sgcActasInicio', entidadId: 'destino',
+    })
+    await admin.mutation(api.archivos.index.registrarSesionSubida, {
+      servidor: SERVIDOR, archivoId, driveSesionUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=sesion',
+    })
+    await admin.mutation(api.archivos.index.descartarSubidaPendiente, { servidor: SERVIDOR, archivoId })
+    expect(await t.run((ctx) => ctx.db.get(archivoId))).toMatchObject({ estado: 'retirado', driveSesionUrl: null, papeleraPendiente: true })
   })
 
   test('participante no puede crear archivos internos ni de otro participante', async () => {
     const { userA, ajeno, rondaId, otraRondaId, propio } = await preparar()
-    await expect(userA.mutation(api.archivos.index.crearArchivoPendiente, { ...datos, visibilidad: 'interna', rondaId })).rejects.toThrow(/Permisos/)
-    await expect(userA.mutation(api.archivos.index.crearArchivoPendiente, { ...datos, visibilidad: 'participante', rondaParticipanteId: ajeno })).rejects.toThrow(/Permisos/)
-    await expect(userA.mutation(api.archivos.index.crearArchivoPendiente, { ...datos, visibilidad: 'participante', rondaParticipanteId: propio, rondaId: otraRondaId })).rejects.toThrow(/Permisos/)
+    await expect(userA.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, ...datos, visibilidad: 'interna', rondaId })).rejects.toThrow(/Permisos/)
+    await expect(userA.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, ...datos, visibilidad: 'participante', rondaParticipanteId: ajeno })).rejects.toThrow(/Permisos/)
+    await expect(userA.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR, ...datos, visibilidad: 'participante', rondaParticipanteId: propio, rondaId: otraRondaId })).rejects.toThrow(/Permisos/)
   })
 })
 
 describe('archivos: permisos de descarga', () => {
   async function activo(visibilidad: 'interna' | 'participante' | 'publica') {
     const ctx = await preparar()
-    const id = await ctx.admin.mutation(api.archivos.index.crearArchivoPendiente, {
+    const id = await ctx.admin.mutation(api.archivos.index.crearArchivoPendiente, { servidor: SERVIDOR,
       ...datos,
       visibilidad,
       rondaId: ctx.rondaId,
       rondaParticipanteId: visibilidad === 'participante' ? ctx.propio : null,
     })
-    await ctx.admin.mutation(api.archivos.index.confirmarArchivo, { archivoId: id, driveFileId: 'drive-1', tamano: 10 })
+    await ctx.admin.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: id, driveFileId: 'drive-archivo-1', tamano: 10 })
     return { ...ctx, id }
   }
 
   test('participante: coordinador y dueño sí; ajeno no', async () => {
     const { admin, userA, userB, id } = await activo('participante')
-    expect(await admin.query(api.archivos.index.accesoArchivo, { archivoId: id })).not.toBeNull()
-    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId: id })).not.toBeNull()
-    expect(await userB.query(api.archivos.index.accesoArchivo, { archivoId: id })).toBeNull()
+    expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).not.toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).not.toBeNull()
+    expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
   })
 
   test('interna: solo coordinador', async () => {
     const { admin, userA, id } = await activo('interna')
-    expect(await admin.query(api.archivos.index.accesoArchivo, { archivoId: id })).not.toBeNull()
-    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId: id })).toBeNull()
+    expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).not.toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
   })
 
   test('pública: participantes de la ronda sí; externos no', async () => {
     const { userB, externo, id } = await activo('publica')
-    expect(await userB.query(api.archivos.index.accesoArchivo, { archivoId: id })).not.toBeNull()
-    expect(await externo.query(api.archivos.index.accesoArchivo, { archivoId: id })).toBeNull()
+    expect(await userB.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).not.toBeNull()
+    expect(await externo.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+  })
+
+  test('un archivo público sin ronda solo puede leerlo el equipo', async () => {
+    const { t, admin, userA, id } = await activo('publica')
+    await t.run((ctx) => ctx.db.patch(id, { rondaId: null }))
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toMatchObject({ cacheable: true })
+    await expect(admin.mutation(api.archivos.index.crearArchivoPendiente, {
+      servidor: SERVIDOR, ...datos, visibilidad: 'publica',
+    })).rejects.toThrow(/requiere rondaId/)
   })
 
   test('retirado: nadie descarga; solo gestor o subidor retiran', async () => {
     const { admin, userA, id } = await activo('participante')
-    await expect(userA.mutation(api.archivos.index.retirarArchivo, { archivoId: id })).rejects.toThrow(/Permisos/)
-    expect(await admin.mutation(api.archivos.index.retirarArchivo, { archivoId: id })).toEqual({ proveedor: 'drive', driveFileId: 'drive-1', yaRetirado: false })
-    expect(await admin.mutation(api.archivos.index.retirarArchivo, { archivoId: id })).toMatchObject({ yaRetirado: true })
-    expect(await admin.query(api.archivos.index.accesoArchivo, { archivoId: id })).toBeNull()
-    expect(await userA.query(api.archivos.index.accesoArchivo, { archivoId: id })).toBeNull()
+    await expect(userA.mutation(api.archivos.index.retirarArchivo, { servidor: SERVIDOR, archivoId: id })).rejects.toThrow(/Permisos/)
+    expect(await admin.mutation(api.archivos.index.retirarArchivo, { servidor: SERVIDOR, archivoId: id })).toEqual({ proveedor: 'drive', driveFileId: 'drive-archivo-1', yaRetirado: false })
+    expect(await admin.mutation(api.archivos.index.retirarArchivo, { servidor: SERVIDOR, archivoId: id })).toMatchObject({ yaRetirado: true })
+    expect(await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
+    expect(await userA.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })).toBeNull()
   })
 
   test('heredado en Convex Storage devuelve URL de storage', async () => {
@@ -105,7 +144,7 @@ describe('archivos: permisos de descarga', () => {
         rondaId, visibilidad: 'interna', estado: 'activo', subidoPor: 'admin-1', subidoAt: Date.now(),
       })
     })
-    const acceso = await admin.query(api.archivos.index.accesoArchivo, { archivoId: id })
+    const acceso = await admin.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: id })
     expect(acceso?.proveedor).toBe('convex')
     expect(acceso?.storageUrl).toBeTruthy()
   })

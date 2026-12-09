@@ -1,7 +1,10 @@
 import Link from 'next/link'
-import { notFound, redirect } from 'next/navigation'
+import { notFound, redirect, unstable_rethrow } from 'next/navigation'
 
+import { api } from '@/convex/_generated/api'
+import type { Id } from '@/convex/_generated/dataModel'
 import { isAdmin, requireAuth } from '@/server/auth'
+import { authedQuery } from '@/server/convex'
 import {
   getRonda,
   getPtEvaluationAdmin,
@@ -10,13 +13,15 @@ import {
   listResultadosPTRonda,
   type ResultadoParticipantePT,
 } from '@/server/rondas'
-import { importPtScoresAction, publishPtResultsAction, uploadPtReportAction } from './actions'
+import { importPtScoresAction, iniciarSubidaInformePtAction, publishPtResultsAction, retryPtCertificatesAction, uploadPtReportAction } from './actions'
+import { CampoArchivo } from '@/components/ui/CampoArchivo'
 import { RondaContextNav } from '../RondaContextNav'
 import { RondaPageHeader } from '../RondaPageHeader'
 import { getNombresUsuarios, nombreUsuarioVisible } from '../sgc/textos'
 import { FileInput } from '@/components/ui/FileInput'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import { Alert } from '@/components/ui/Alert'
+import { TAMANO_MAXIMO_CSV_PUNTAJES } from '@/lib/archivos'
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = { title: 'Resultados de la ronda' }
@@ -222,12 +227,16 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
   const ronda = await getRonda(rondaId)
   if (!ronda) notFound()
 
-  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios] = await Promise.all([
+  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados] = await Promise.all([
     listPTItems(rondaId),
     listPTSampleGroups(rondaId),
     listResultadosPTRonda(rondaId),
     getPtEvaluationAdmin(rondaId),
     getNombresUsuarios(),
+    authedQuery(api.pt.certificates.getRoundCertificatesSummary, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
+      unstable_rethrow(error)
+      return null
+    }),
   ])
 
   const columnas: ColumnaPT[] = ptItems.flatMap((item) =>
@@ -279,17 +288,27 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
             <div><h2 className="text-lg font-semibold">Evaluación importada</h2><p className="text-sm text-[var(--foreground-muted)]">Se valida el CSV completo antes de importarlo; el borrador se puede reemplazar y la publicación es definitiva.</p></div>
             <span className="rounded-full bg-surface-muted px-3 py-1 text-xs font-semibold">{ETIQUETA_EVALUACION[evaluacion?.estado ?? 'sin_cargar']}</span>
           </div>
+          {resumenCertificados === null && (
+            <p className="mb-3 text-sm text-warning-strong" role="status">
+              No fue posible consultar el estado de los certificados.
+            </p>
+          )}
           {evaluacion?.estado !== 'publicada' ? <div className="grid gap-5 lg:grid-cols-3">
             <form action={importPtScoresAction} className="rounded-xl border border-[var(--border-soft)] p-4">
               <input type="hidden" name="ronda_id" value={rondaId} />
-              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-scores-csv">1. Puntajes CSV</label>
-              <FileInput id="pt-scores-csv" required name="csv" accept=".csv,text/csv" />
+              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-scores-csv">1. Puntajes CSV (máximo 3 MB)</label>
+              <FileInput id="pt-scores-csv" required name="csv" accept=".csv,text/csv" maxSizeBytes={TAMANO_MAXIMO_CSV_PUNTAJES} />
               <SubmitButton className="btn-outline mt-4" pendingLabel="Validando…">Validar e importar borrador</SubmitButton>
             </form>
             <form action={uploadPtReportAction} className="rounded-xl border border-[var(--border-soft)] p-4">
               <input type="hidden" name="ronda_id" value={rondaId} />
-              <label className="mb-2 block text-sm font-semibold" htmlFor="pt-informe-pdf">2. Informe general PDF</label>
-              <FileInput id="pt-informe-pdf" required name="informe" accept="application/pdf" />
+              <CampoArchivo
+                descripcion="2. Informe general PDF (máximo 20 MB)"
+                etiqueta="Elegir PDF"
+                accept="application/pdf,.pdf"
+                tamanoMaximo={20 * 1024 * 1024}
+                iniciar={iniciarSubidaInformePtAction.bind(null, rondaId)}
+              />
               <SubmitButton className="btn-outline mt-4" pendingLabel="Subiendo…">Subir informe</SubmitButton>
               {evaluacion?.informeNombreArchivo && <p className="mt-2 text-xs text-success-strong">Actual: {evaluacion.informeNombreArchivo}</p>}
             </form>
@@ -300,7 +319,37 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
               <input id="pt-publicar-confirmacion" required name="confirmacion" placeholder="Escriba PUBLICAR" className="w-full rounded-lg border border-warning-border bg-white px-3 py-2 text-sm" />
               <SubmitButton disabled={evaluacion?.estado !== 'borrador_validado' || (!evaluacion.informeStorageId && !evaluacion.informeArchivoId)} className="btn-primary mt-4" pendingLabel="Publicando…">Publicar resultados</SubmitButton>
             </form>
-          </div> : <p className="text-sm text-success-strong">Publicada el {evaluacion.publicadaAt ? formatDate(new Date(evaluacion.publicadaAt).toISOString()) : '—'} por {nombreUsuarioVisible(nombresUsuarios, evaluacion.publicadaBy)}.</p>}
+          </div> : (
+            <div className="space-y-4">
+              <p className="text-sm text-success-strong">Publicada el {evaluacion.publicadaAt ? formatDate(new Date(evaluacion.publicadaAt).toISOString()) : '—'} por {nombreUsuarioVisible(nombresUsuarios, evaluacion.publicadaBy)}.</p>
+              {resumenCertificados && resumenCertificados.total > 0 && (
+                <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${resumenCertificados.reintentables > 0 ? 'border-warning-border bg-warning-soft' : 'border-[var(--border-soft)] bg-surface-muted/40'}`}>
+                  <div className="text-sm">
+                    <p className="font-semibold">
+                      Certificados de participación: {resumenCertificados.generados} de {resumenCertificados.total} generados
+                    </p>
+                    <p className="mt-1 text-xs">{resumenCertificados.generando} en generación</p>
+                    {resumenCertificados.reintentables > 0 && (
+                      <p className="mt-1 text-xs text-warning-strong">
+                        {resumenCertificados.fallidos} fallido{resumenCertificados.fallidos === 1 ? '' : 's'}
+                        {resumenCertificados.atascados > 0 ? ` · ${resumenCertificados.atascados} atascado${resumenCertificados.atascados === 1 ? '' : 's'}` : ''}
+                        {resumenCertificados.pendientes > 0 ? ` · ${resumenCertificados.pendientes} pendiente${resumenCertificados.pendientes === 1 ? '' : 's'}` : ''}
+                        . Puede reprogramarlos para completar la emisión en Drive.
+                      </p>
+                    )}
+                  </div>
+                  {resumenCertificados.reintentables > 0 && (
+                    <form action={retryPtCertificatesAction}>
+                      <input type="hidden" name="ronda_id" value={rondaId} />
+                      <SubmitButton className="btn-outline" pendingLabel="Reintentando…">
+                        Reintentar certificados ({resumenCertificados.reintentables})
+                      </SubmitButton>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         <section className="sgc-kpis">

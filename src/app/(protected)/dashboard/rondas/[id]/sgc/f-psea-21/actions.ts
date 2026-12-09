@@ -1,5 +1,6 @@
 'use server'
 
+import { resolverDescargaSgc } from '@/server/sgc/descargas'
 import { revalidatePath } from 'next/cache'
 import { canEditSgcMaestro, isAdmin, requireAuth } from '@/server/auth'
 import {
@@ -17,6 +18,7 @@ import {
 } from '@/server/sgc'
 import { crearInstrumentosPdf, crearInstrumentosXlsx } from '@/server/sgc/exports'
 import { rutaDeRonda } from '@/server/archivos-rutas'
+import { retirarArchivoHuerfano, retirarArchivosHuerfanos } from '@/server/archivos-compensacion'
 import { iniciarSubidaSegura, leerContenidoDeUrl, retirar, subirArchivoServidor } from '@/server/files'
 
 const path = (rondaId: string) => `/dashboard/rondas/${rondaId}/sgc/f-psea-21`
@@ -72,14 +74,20 @@ export async function iniciarSubidaF21Action(rondaId: string, meta: { nombre: st
 
 export async function registrarFotoF21Action(rondaId: string, args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; archivoId: string; fileName: string; contentType: string; size: number }) {
   await requireEditor()
-  await registrarFotoInstrumentoRonda(args)
+  try {
+    await registrarFotoInstrumentoRonda(args)
+  } catch (error) {
+    await retirarArchivoHuerfano(args.archivoId, 'f-psea-21/foto')
+    throw error
+  }
   revalidatePath(path(rondaId))
 }
 
 export async function retirarFotoF21Action(rondaId: string, itemId: string, tipoFoto: 'general' | 'placa_serial') {
   await requireEditor()
   const archivoRetirado = await retirarFotoInstrumentoRonda(itemId, tipoFoto)
-  // La foto en Drive va a la papelera (recuperable); las heredadas quedan en Convex Storage.
+  // El retiro lógico + `papeleraPendiente` ya ocurrió en la mutación; aquí intentamos
+  // mandar a la papelera de Drive de inmediato (si falla, el cron reintenta).
   if (archivoRetirado) await retirar(archivoRetirado).catch((error) => console.error('[F-PSEA-21] no se retiró la foto', error))
   revalidatePath(path(rondaId))
 }
@@ -106,7 +114,14 @@ async function descargarFoto(url: string | null | undefined, contentType: string
   if (!url || !['image/jpeg', 'image/png'].includes(contentType ?? '')) {
     throw new Error('Cada instrumento debe tener fotos JPEG o PNG disponibles para exportar.')
   }
-  const bytes = await leerContenidoDeUrl(url).catch(() => {
+  const bytes = await (async () => {
+    const fotoHeredada = url.match(/^\/api\/sgc\/archivos\/foto\/([^/]+)\/(general|placa_serial)$/)
+    if (!fotoHeredada) return leerContenidoDeUrl(url)
+    const foto = await resolverDescargaSgc('foto', fotoHeredada[1], fotoHeredada[2])
+    const origen = foto?.archivoId ? `/api/archivos/${foto.archivoId}` : foto?.storageUrl
+    if (!origen || foto?.mimeType !== contentType) throw new Error('La foto cambió durante la exportación.')
+    return leerContenidoDeUrl(origen)
+  })().catch(() => {
     throw new Error('No fue posible descargar una foto de instrumento.')
   })
   return {
@@ -138,22 +153,29 @@ export async function generarExportacionesF21Action(rondaId: string) {
     xlsx: { bytes: await crearInstrumentosXlsx(data.items), contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', fileName: `F-PSEA-21_${panel.ronda.codigo}_rev${relacion.revision}.xlsx` },
   }
   const almacenados = {} as Record<keyof typeof outputs, { archivoId: string; fileName: string; contentType: string; size: number }>
+  const subidos: string[] = []
   const ruta = await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-21')
-  for (const tipo of ['pdf', 'xlsx'] as const) {
-    const output = outputs[tipo]
-    const { archivoId } = await subirArchivoServidor({
-      nombre: output.fileName,
-      mimeType: output.contentType,
-      contenido: output.bytes,
-      destino: { visibilidad: 'interna', rondaId, ruta },
+  try {
+    for (const tipo of ['pdf', 'xlsx'] as const) {
+      const output = outputs[tipo]
+      const { archivoId } = await subirArchivoServidor({
+        nombre: output.fileName,
+        mimeType: output.contentType,
+        contenido: output.bytes,
+        destino: { visibilidad: 'interna', rondaId, ruta },
+      })
+      subidos.push(archivoId)
+      almacenados[tipo] = { archivoId, fileName: output.fileName, contentType: output.contentType, size: output.bytes.byteLength }
+    }
+    await registrarExportacionesInstrumentos({
+      relacionId: relacion._id,
+      revision: relacion.revision,
+      pdf: almacenados.pdf,
+      xlsx: almacenados.xlsx,
     })
-    almacenados[tipo] = { archivoId, fileName: output.fileName, contentType: output.contentType, size: output.bytes.byteLength }
+  } catch (error) {
+    await retirarArchivosHuerfanos(subidos, 'f-psea-21/exportaciones')
+    throw error
   }
-  await registrarExportacionesInstrumentos({
-    relacionId: relacion._id,
-    revision: relacion.revision,
-    pdf: almacenados.pdf,
-    xlsx: almacenados.xlsx,
-  })
   revalidatePath(path(rondaId))
 }

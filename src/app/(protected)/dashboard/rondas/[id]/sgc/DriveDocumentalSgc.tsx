@@ -23,9 +23,10 @@ import {
   inicializarDriveRondaAction,
   reemplazarDriveRecursoAction,
   retirarDriveRecursoAction,
+  iniciarSubidaDefinitivoAction,
   subirDriveDefinitivoAction,
 } from './actions'
-import { FileInput } from '@/components/ui/FileInput'
+import { CampoArchivo } from '@/components/ui/CampoArchivo'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import { etiquetaVisible } from '@/lib/sgc/etiquetas'
 
@@ -127,8 +128,8 @@ function LinkActions({ recurso }: { recurso: SgcDriveRecurso }) {
           Archivo cargado{recurso.definitivo.fileName ? `: ${recurso.definitivo.fileName}` : ''}
         </span>
       )}
-      {recurso.definitivo && 'archivoId' in recurso.definitivo && (
-        <a className="btn-outline px-3 py-1 text-xs" href={`/api/archivos/${encodeURIComponent(recurso.definitivo.archivoId)}`}>
+      {recurso.definitivo && ('archivoId' in recurso.definitivo || 'storageId' in recurso.definitivo) && (
+        <a className="btn-outline px-3 py-1 text-xs" href={`/api/sgc/archivos/recurso/${encodeURIComponent(recurso._id)}/definitivo`}>
           Descargar archivo
         </a>
       )}
@@ -202,17 +203,18 @@ function RecursoForms({ recurso, rondaId }: { recurso: SgcDriveRecurso; rondaId:
               <HiddenRecursoFields recurso={recurso} rondaId={rondaId} />
               <input type="hidden" name="web_url" value={recurso.webUrl ?? ''} />
               <input type="hidden" name="notas" value={recurso.notas ?? ''} />
-              <label className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--foreground-muted)]" htmlFor={`def-file-${recurso._id}`}>
-                Cargar archivo
-              </label>
               <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_96px_120px]">
-                <FileInput id={`def-file-${recurso._id}`} name="archivo" required />
-                <select className="input" name="definitivo_tipo" defaultValue="pdf">
+                <CampoArchivo
+                  descripcion={`Archivo definitivo de ${recurso.codigo}`}
+                  etiqueta="Elegir archivo"
+                  iniciar={iniciarSubidaDefinitivoAction.bind(null, rondaId, recurso.codigo)}
+                />
+                <select className="input min-h-[44px] self-end" name="definitivo_tipo" defaultValue="pdf" aria-label="Tipo de definitivo">
                   <option value="pdf">PDF</option>
                   <option value="documento">Doc</option>
                   <option value="archivo">Archivo</option>
                 </select>
-                <SubmitButton className="btn-outline px-3 text-xs" pendingLabel="Cargando…">Cargar</SubmitButton>
+                <SubmitButton className="btn-outline min-h-[44px] self-end px-3 text-xs" pendingLabel="Registrando…">Registrar</SubmitButton>
               </div>
               <p className="text-xs text-[var(--foreground-muted)]">
                 El participante lo descarga desde la app (solo lectura); no requiere permisos ni cuenta de Google Drive.

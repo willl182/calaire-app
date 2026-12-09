@@ -184,5 +184,9 @@ describe('EVID-ENVIO con el informe en Drive (regresión de la Ola F)', () => {
     // Publicada pero sin ningún archivo: sigue pendiente.
     await t.run((ctx) => ctx.db.patch(evaluacionId, { informeArchivoId: null }))
     expect(await estadoEnvio()).toBe('pendiente')
+
+    // El informe heredado de Convex Storage sigue contando.
+    await t.run(async (ctx) => ctx.db.patch(evaluacionId, { informeStorageId: await ctx.storage.store(new Blob(['%PDF'])) }))
+    expect(await estadoEnvio()).toBe('completo')
   })
 })

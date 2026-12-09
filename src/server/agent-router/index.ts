@@ -4,7 +4,7 @@ import { env, requireEnv } from '@/env'
 
 let _convex: ConvexHttpClient | null = null
 
-function getConvex(): ConvexHttpClient {
+export function getConvex(): ConvexHttpClient {
   if (!_convex) {
     _convex = new ConvexHttpClient(requireEnv('NEXT_PUBLIC_CONVEX_URL', env.NEXT_PUBLIC_CONVEX_URL), {
       skipConvexDeploymentUrlCheck: true,
@@ -15,7 +15,9 @@ function getConvex(): ConvexHttpClient {
 
 type AgentFunctionReference = FunctionReference<'query'> | FunctionReference<'mutation'>
 
-const agentApi = anyApi.agent as unknown as Record<string, AgentFunctionReference>
+// Las funciones viven en `convex/agent/index.ts`: su nombre canónico es `agent/index:<fn>`
+// (`anyApi.agent.<fn>` resolvería `agent:<fn>`, un módulo que ya no existe).
+const agentApi = anyApi.agent.index as unknown as Record<string, AgentFunctionReference>
 
 export type RouteDef = {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE'
@@ -100,6 +102,8 @@ export const ROUTES: RouteDef[] = [
   { method: 'POST', pattern: 'rondas/:id/sgc/hitos', convexFn: 'createHitoRonda', kind: 'mutation', extractArgs: (s) => ({ rondaId: s[1] }), bodyFields: ['codigo', 'nombre', 'fase', 'fechaObjetivo', 'fechaReal', 'estado', 'responsable', 'visibleParticipante', 'bloqueaCierre', 'formatoRelacionado', 'notas'] },
   { method: 'PATCH', pattern: 'rondas/:id/sgc/hitos/:hitoId', convexFn: 'updateHitoRonda', kind: 'mutation', extractArgs: (s) => ({ hitoId: s[3] }), bodyFields: ['codigo', 'nombre', 'fase', 'fechaObjetivo', 'fechaReal', 'estado', 'responsable', 'visibleParticipante', 'bloqueaCierre', 'formatoRelacionado', 'notas'] },
   { method: 'POST', pattern: 'rondas/:id/sgc/evidencias', convexFn: 'createEvidenciaSeries', kind: 'mutation', extractArgs: (s) => ({ rondaId: s[1] }), bodyFields: ['formato', 'seccion', 'nombre', 'requerida', 'publicaParticipante'] },
+  // F4: ya no registra `storageId` (responde con error claro); las evidencias nuevas se suben con
+  // `POST sgc/evidencias/:serieId/archivo` (ver `./archivos.ts`).
   { method: 'POST', pattern: 'rondas/:id/sgc/evidencias/version', convexFn: 'registrarEvidenciaVersion', kind: 'mutation', extractArgs: (s) => ({ rondaId: s[1] }), bodyFields: ['serieId', 'storageId', 'fileName', 'contentType', 'size', 'hash'] },
   { method: 'POST', pattern: 'rondas/:id/sgc/evidencias/retirar', convexFn: 'retirarEvidenciaVersion', kind: 'mutation', extractArgs: (s) => ({ rondaId: s[1] }), bodyFields: ['evidenciaVersionId', 'motivo'] },
   { method: 'POST', pattern: 'rondas/:id/sgc/justificaciones', convexFn: 'upsertJustificacion', kind: 'mutation', extractArgs: (s) => ({ rondaId: s[1] }), bodyFields: ['formato', 'alcance', 'razon'] },

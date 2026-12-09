@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { canEditSgcMaestro, requireAuth } from '@/server/auth'
 import { rutaDeRonda } from '@/server/archivos-rutas'
+import { retirarArchivoHuerfano } from '@/server/archivos-compensacion'
 import { iniciarSubidaSegura, subirArchivoServidor } from '@/server/files'
 import { getActaInicio, getPanelSgc, registrarArchivoActaInicio } from '@/server/sgc'
 import { crearActaInicioDocx } from '@/server/sgc/exports'
@@ -29,13 +30,18 @@ export async function iniciarSubidaF19Action(rondaId: string, meta: { nombre: st
 
 export async function registrarPdfFirmadoF19Action(rondaId: string, args: { actaId: string; archivoId: string; fileName: string; contentType: string; size: number }) {
   await requireEditor()
-  if (args.contentType !== 'application/pdf') throw new Error('El acta firmada debe ser PDF.')
-  const fileName = args.fileName.trim()
-  if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
-  if (!Number.isFinite(args.size) || args.size <= 0 || args.size > MAX_PDF_F19) throw new Error('PDF vacío o superior a 25 MB.')
-  if (!args.archivoId.trim() || !args.actaId.trim()) throw new Error('Referencia de acta o archivo inválida.')
-  // La validacion definitiva (contentType y tamano del objeto almacenado) ocurre en Convex.
-  await registrarArchivoActaInicio({ ...args, fileName, contentType: 'application/pdf', tipo: 'pdf' })
+  try {
+    if (args.contentType !== 'application/pdf') throw new Error('El acta firmada debe ser PDF.')
+    const fileName = args.fileName.trim()
+    if (!fileName || !fileName.toLowerCase().endsWith('.pdf')) throw new Error('El acta firmada debe tener nombre de archivo .pdf.')
+    if (!Number.isFinite(args.size) || args.size <= 0 || args.size > MAX_PDF_F19) throw new Error('PDF vacío o superior a 25 MB.')
+    if (!args.archivoId.trim() || !args.actaId.trim()) throw new Error('Referencia de acta o archivo inválida.')
+    // La validacion definitiva (contentType y tamano del objeto almacenado) ocurre en Convex.
+    await registrarArchivoActaInicio({ ...args, fileName, contentType: 'application/pdf', tipo: 'pdf' })
+  } catch (error) {
+    await retirarArchivoHuerfano(args.archivoId, 'f-psea-19/pdf')
+    throw error
+  }
   revalidatePath(path(rondaId))
 }
 
@@ -60,6 +66,11 @@ export async function generarDocxF19Action(rondaId: string) {
     contenido: bytes,
     destino: { visibilidad: 'interna', rondaId, ruta: await rutaDeRonda(rondaId, 'SGC', 'F-PSEA-19') },
   })
-  await registrarArchivoActaInicio({ actaId: acta._id, archivoId, fileName, contentType, size: bytes.byteLength, tipo: 'docx' })
+  try {
+    await registrarArchivoActaInicio({ actaId: acta._id, archivoId, fileName, contentType, size: bytes.byteLength, tipo: 'docx' })
+  } catch (error) {
+    await retirarArchivoHuerfano(archivoId, 'f-psea-19/docx')
+    throw error
+  }
   revalidatePath(path(rondaId))
 }

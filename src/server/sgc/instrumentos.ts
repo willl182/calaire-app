@@ -32,13 +32,12 @@ export async function eliminarInstrumentoRonda(itemId: string) {
   return fetchMutation(api.sgc.index.eliminarInstrumentoRonda, { itemId: itemId as Id<'sgcInstrumentosRondaItems'> }, { token })
 }
 
-export async function registrarFotoInstrumentoRonda(args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; storageId?: string; archivoId?: string; fileName: string; contentType: string; size: number }) {
+export async function registrarFotoInstrumentoRonda(args: { itemId: string; tipoFoto: 'general' | 'placa_serial'; archivoId: string; fileName: string; contentType: string; size: number }) {
   const token = await getConvexToken('operar SGC')
   return fetchMutation(api.sgc.index.registrarFotoInstrumentoRonda, {
     ...args,
     itemId: args.itemId as Id<'sgcInstrumentosRondaItems'>,
-    storageId: args.storageId ? (args.storageId as Id<'_storage'>) : undefined,
-    archivoId: args.archivoId ? (args.archivoId as Id<'archivos'>) : undefined,
+    archivoId: args.archivoId as Id<'archivos'>,
   }, { token })
 }
 
@@ -63,8 +62,7 @@ export async function devolverRelacionInstrumentos(relacionId: string, observaci
 }
 
 type ExportacionInstrumentosArchivo = {
-  storageId?: string
-  archivoId?: string
+  archivoId: string
   fileName: string
   contentType: string
   size: number
@@ -73,8 +71,7 @@ type ExportacionInstrumentosArchivo = {
 function refExportacion(archivo: ExportacionInstrumentosArchivo) {
   return {
     ...archivo,
-    storageId: archivo.storageId ? (archivo.storageId as Id<'_storage'>) : undefined,
-    archivoId: archivo.archivoId ? (archivo.archivoId as Id<'archivos'>) : undefined,
+    archivoId: archivo.archivoId as Id<'archivos'>,
   }
 }
 

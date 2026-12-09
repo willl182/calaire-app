@@ -12,6 +12,11 @@ export default authkitProxy({
       '/denied',
       '/guia.html',
       '/docs/screenshots/:path*',
+      // Estos handlers validan la sesión y responden errores JSON.
+      '/api/archivos/:path*',
+      '/api/admin/archivos/:path*',
+      '/api/sgc/:path*',
+      '/api/fichas/:path*',
     ],
   },
 })

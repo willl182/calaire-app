@@ -1,7 +1,7 @@
 /**
  * Estado de ronda visible: una sola fuente para el panel, la lista de rondas
  * y el detalle de ronda. La prioridad de estados es la de `derivarEstadoOperativo`
- * (src/server/rondas/estados.ts); aquí se agregan la etiqueta, el tono y el
+ * (src/lib/rondas/estados.ts); aquí se agregan la etiqueta, el tono y el
  * enlace a la acción recomendada.
  */
 import { derivarEstadoOperativo } from './estados'

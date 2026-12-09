@@ -423,10 +423,6 @@ export async function adminReplaceAcompanantes(
   })
 }
 
-export async function generateFichaUploadUrl(): Promise<string> {
-  return fetchMutation(api.fichas.index.generateFichaUploadUrl, {})
-}
-
 export async function replaceAnalizadores(
   fichaId: string,
   items: AnalizadorInput[]

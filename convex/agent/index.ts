@@ -1,4 +1,5 @@
 import { query, mutation } from '../_generated/server'
+import { accesoEvidenciaDefinition, confirmarPapeleraEvidenciaDefinition, crearArchivoEvidenciaDefinition, descartarArchivoEvidenciaDefinition, registrarEvidenciaArchivoDefinition } from './archivos'
 import { listRondasDefinition, getRondaDefinition, getRondaByCodigoDefinition } from './rondas'
 import { listParticipantesDefinition, listParticipantesRondaResumenDefinition, listDirectorioParticipantesDefinition } from './participantes'
 import { listResultadosDefinition, listResultadosRondaDefinition } from './resultados'
@@ -67,3 +68,10 @@ export const inicializarPanelSgc = mutation({ ...inicializarPanelSgcDefinition }
 export const transitionRondaToDocumentacionPendiente = mutation({ ...transitionRondaToDocumentacionPendienteDefinition })
 export const transitionRondaToCerrada = mutation({ ...transitionRondaToCerradaDefinition })
 export const reabrirRondaSgc = mutation({ ...reabrirRondaSgcDefinition })
+
+// F4: evidencias en Google Drive (solo las invoca el servidor de Next con el secreto de archivos).
+export const crearArchivoEvidencia = mutation({ ...crearArchivoEvidenciaDefinition })
+export const registrarEvidenciaArchivo = mutation({ ...registrarEvidenciaArchivoDefinition })
+export const descartarArchivoEvidencia = mutation({ ...descartarArchivoEvidenciaDefinition })
+export const confirmarPapeleraEvidencia = mutation({ ...confirmarPapeleraEvidenciaDefinition })
+export const accesoEvidencia = query({ ...accesoEvidenciaDefinition })

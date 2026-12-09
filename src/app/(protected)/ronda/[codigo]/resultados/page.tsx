@@ -76,7 +76,7 @@ export default async function ParticipantResultsPage({ params }: { params: Promi
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <a className="btn-primary" href={`/ronda/${codigo}/resultados/informe`}>Informe general PDF</a>
             <a className="btn-outline" href={`/ronda/${codigo}/resultados/propios.csv`}>Mi evaluación CSV</a>
-            {certificate?.estado === 'generado' && <a className="btn-outline" href={`/ronda/${codigo}/resultados/certificado`}>Certificado de participación</a>}
+            {certificate?.url && <a className="btn-outline" href={certificate.url}>Certificado de participación</a>}
             {certificate && certificate.estado !== 'generado' && (
               <span className="rounded-lg bg-surface-muted px-3 py-2 text-sm text-foreground">Certificado: {certificate.estado}</span>
             )}

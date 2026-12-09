@@ -62,6 +62,7 @@ export default async function ActaInicioPage({ params, searchParams }: {
         getActaInicioDownloadUrl(id, 'pdf_firmado_interno'),
       ])
     : [null, null]
+  // PDF firmado nuevo (Drive) o heredado (Storage): mismo criterio que `cambiarPublicacion`.
 
   const subpagina = 'f-psea-19'
   const path = `/dashboard/rondas/${id}/sgc/${subpagina}`

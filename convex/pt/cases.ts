@@ -1,4 +1,5 @@
-import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { exigirArchivoNuevo, exigirMetadatos, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import type { Doc, Id } from '../_generated/dataModel'
@@ -257,23 +258,14 @@ export const getCaso = query({
 })
 
 export const getDocumentDownload = query({
-  args: { casoId: v.id('sgcCasos'), versionId: v.id('casoDocumentoVersiones') },
+  args: { ...servidorArg, casoId: v.id('sgcCasos'), versionId: v.id('casoDocumentoVersiones') },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     await caseAccess(ctx, args.casoId)
     const version = await ctx.db.get(args.versionId); if (!version) throw new ConvexError('Versión no encontrada.')
     const document = await ctx.db.get(version.documentoId)
     if (!document || document.casoId !== args.casoId) throw new ConvexError('La versión no pertenece al caso.')
     return { url: await urlDeRef(ctx, version), nombreArchivo: version.nombreArchivo, contentType: version.contentType }
-  },
-})
-
-export const generateUploadUrl = mutation({
-  args: { casoId: v.id('sgcCasos') },
-  handler: async (ctx, { casoId }) => {
-    const { caso, admin } = await caseAccess(ctx, casoId)
-    if (admin) throw new ConvexError('Solo el responsable puede cargar documentos.')
-    if (!EDITABLE_CASE_STATES.has(caso.estado)) throw new ConvexError('El caso no admite documentos en este estado.')
-    return ctx.storage.generateUploadUrl()
   },
 })
 
@@ -284,9 +276,9 @@ export const addDocumentVersion = mutation({
     if (admin) throw new ConvexError('Solo el responsable puede cargar documentos.')
     if (!EDITABLE_CASE_STATES.has(caso.estado)) throw new ConvexError('El caso no admite documentos en este estado.')
     if (!ALLOWED_CONTENT_TYPES.has(args.contentType) || !args.nombreArchivo.trim()) throw new ConvexError('Solo se admiten PDF, imágenes y hojas de cálculo.')
-    exigirUnaRef(args)
-    const metadata = await metadatosArchivo(ctx, args)
-    if (!metadata || metadata.size > 15 * 1024 * 1024) throw new ConvexError('El archivo no existe o supera 15 MB.')
+    exigirArchivoNuevo(args)
+    const metadata = await exigirMetadatos(ctx, args, { contentType: args.contentType }).catch((e: Error) => { throw new ConvexError(e.message) })
+    if (metadata.size > 15 * 1024 * 1024) throw new ConvexError('El archivo no existe o supera 15 MB.')
     if (args.archivoId) {
       // F3: el archivo en Drive debe ser del participante del caso.
       const archivo = await ctx.db.get(args.archivoId)
@@ -298,7 +290,7 @@ export const addDocumentVersion = mutation({
     if (!document) { const id = await ctx.db.insert('casoDocumentos', { casoId: args.casoId, categoria: args.categoria, createdAt: now, createdBy: by }); document = await ctx.db.get(id) }
     if (!document) throw new ConvexError('No fue posible crear el documento.')
     const versions = await ctx.db.query('casoDocumentoVersiones').withIndex('by_documentoId', q => q.eq('documentoId', document._id)).take(100)
-    const id = await ctx.db.insert('casoDocumentoVersiones', { documentoId: document._id, version: versions.length + 1, storageId: args.storageId ?? null, archivoId: args.archivoId ?? null, nombreArchivo: args.nombreArchivo.trim(), contentType: args.contentType, estado: 'borrador', createdAt: now, createdBy: by, enviadaAt: null })
+    const id = await ctx.db.insert('casoDocumentoVersiones', { documentoId: document._id, version: versions.length + 1, storageId: null, archivoId: args.archivoId ?? null, nombreArchivo: args.nombreArchivo.trim(), contentType: args.contentType, estado: 'borrador', createdAt: now, createdBy: by, enviadaAt: null })
     await writeAudit(ctx, { rondaId: caso.rondaId, actor: by, evento: 'pt.caso.documento_version.creada', detalle: `${args.categoria} v${versions.length + 1}`, targetTipo: 'casoDocumentoVersiones', targetId: id })
     return id
   },
@@ -386,6 +378,26 @@ export const createVoluntaryCase = mutation({
 })
 
 export const getArchiveData = query({
-  args: { casoId: v.id('sgcCasos') },
-  handler: async (ctx, { casoId }) => { const { caso } = await caseAccess(ctx, casoId); if (caso.estado !== 'cerrado') throw new ConvexError('El expediente ZIP solo está disponible al cerrar el caso.'); const detail = await Promise.all((await ctx.db.query('casoDocumentos').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(100)).map(async document => ({ categoria: document.categoria, versions: await Promise.all((await ctx.db.query('casoDocumentoVersiones').withIndex('by_documentoId', q => q.eq('documentoId', document._id)).take(100)).map(async version => ({ nombreArchivo: version.nombreArchivo, version: version.version, url: await urlDeRef(ctx, version) }))) }))); const messages = await ctx.db.query('sgcCasoMensajes').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(500); const checks = await ctx.db.query('casoVerificaciones').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(200); return { caso, documents: detail, messages, verifications: checks } },
+  args: { ...servidorArg, casoId: v.id('sgcCasos') },
+  handler: async (ctx, { casoId, servidor }) => {
+    await exigirServidor(servidor)
+    const { caso } = await caseAccess(ctx, casoId)
+    if (caso.estado !== 'cerrado') throw new ConvexError('El expediente ZIP solo está disponible al cerrar el caso.')
+    const documentos = await ctx.db.query('casoDocumentos').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(100)
+    const detail = await Promise.all(documentos.map(async (document) => {
+      const versiones = await ctx.db.query('casoDocumentoVersiones').withIndex('by_documentoId', q => q.eq('documentoId', document._id)).take(100)
+      return {
+        categoria: document.categoria,
+        versions: await Promise.all(versiones.map(async (version) => ({
+          nombreArchivo: version.nombreArchivo,
+          version: version.version,
+          url: await urlDeRef(ctx, version),
+          size: (await metadatosArchivo(ctx, version))?.size ?? null,
+        }))),
+      }
+    }))
+    const messages = await ctx.db.query('sgcCasoMensajes').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(500)
+    const checks = await ctx.db.query('casoVerificaciones').withIndex('by_casoId', q => q.eq('casoId', casoId)).take(200)
+    return { caso, documents: detail, messages, verifications: checks }
+  },
 })

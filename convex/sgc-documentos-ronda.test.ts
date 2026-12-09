@@ -78,17 +78,24 @@ async function seedRecurso(
   )
 }
 
+/** F4: los archivos nuevos van a Drive; se simula el `archivo` ya confirmado que sube el equipo. */
 async function store(t: ReturnType<typeof convexTest>, content: string, type: string) {
-  const bytes = new TextEncoder().encode(content)
-  const storageId = await t.run((ctx) => ctx.storage.store(new Blob([bytes], { type })))
-  return { storageId, size: bytes.byteLength }
+  const size = new TextEncoder().encode(content).byteLength
+  const archivoId = await t.run((ctx) =>
+    ctx.db.insert('archivos', {
+      proveedor: 'drive', driveFileId: `drive-${content}`, driveFolderId: 'carpeta', storageId: null, nombre: content, mimeType: type, tamano: size,
+      rondaId: null, entidadTipo: null, entidadId: null, visibilidad: 'interna', rondaParticipanteId: null,
+      estado: 'activo', subidoPor: staffIdentity.subject, subidoAt: Date.now(),
+    })
+  )
+  return { archivoId, size }
 }
 
 function recursoArgs(
   rondaId: Awaited<ReturnType<typeof seedRonda>>,
   recursoId: Awaited<ReturnType<typeof seedRecurso>>,
   definitivo?: {
-    storageId: Awaited<ReturnType<typeof store>>['storageId']
+    archivoId: Awaited<ReturnType<typeof store>>['archivoId']
     fileName: string
     contentType: string
     size: number
@@ -180,7 +187,7 @@ describe('F-PSEA-19', () => {
       actaId: primera.actaId,
       publicaParticipante: true,
     })
-    expect(await participante.query(api.sgc.index.getActaInicioDownloadUrl, { rondaId, tipo: 'pdf_firmado' })).toMatch(/^https?:\/\//)
+    expect(await participante.query(api.sgc.index.getActaInicioDownloadUrl, { rondaId, tipo: 'pdf_firmado' })).toMatch(/^\/api\/archivos\//)
 
     const persisted = await t.run(async (ctx) => ({
       acta: await ctx.db.get(primera.actaId),
@@ -398,15 +405,15 @@ describe('F-PSEA-21', () => {
       ...exportaciones,
     })
     expect(await t.run((ctx) => ctx.db.get(relacionId))).toMatchObject({
-      pdfStorageId: pdf.storageId,
+      pdfArchivoId: pdf.archivoId,
       pdfRevision: 4,
-      xlsxStorageId: xlsx.storageId,
+      xlsxArchivoId: xlsx.archivoId,
       xlsxRevision: 4,
     })
     expect(await t.run((ctx) => ctx.db.get(recursoId))).toMatchObject({
       estado: 'diligenciado',
       publicaParticipante: false,
-      definitivo: { storageId: pdf.storageId, tipo: 'pdf' },
+      definitivo: { archivoId: pdf.archivoId, tipo: 'pdf' },
     })
     await expect(
       participante.query(api.sgc.index.getExportacionInstrumentosUrl, { rondaId, tipo: 'pdf' })

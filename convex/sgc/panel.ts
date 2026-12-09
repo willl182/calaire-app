@@ -63,16 +63,6 @@ export const getPanelSgcConfig = {
   },
 } satisfies SgcQueryConfig<typeof getPanelSgcArgs>
 
-const generateUploadUrlArgs = {}
-
-export const generateUploadUrlConfig = {
-  args: generateUploadUrlArgs,
-  handler: async (ctx) => {
-    await requireSgcManage(ctx)
-    return ctx.storage.generateUploadUrl()
-  },
-} satisfies SgcMutationConfig<typeof generateUploadUrlArgs>
-
 const transitionRondaToDocumentacionPendienteArgs = { rondaId: v.id('rondas') }
 
 export const transitionRondaToDocumentacionPendienteConfig = {

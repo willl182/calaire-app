@@ -1,8 +1,21 @@
-import { urlDeRef } from '../archivos/vinculo'
+import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { esSubidaCaducadaPorCron, MENSAJE_STORAGE_RECHAZADO, MENSAJE_SUBIDA_CADUCADA, retirarArchivoVinculado, urlArchivoApp } from '../archivos/vinculo'
 import { v } from 'convex/values'
 import { query, mutation, QueryCtx, MutationCtx } from '../_generated/server'
 import { Doc, Id } from '../_generated/dataModel'
-import { requireIdentity, requireManagerIdentity, requireParticipantOrAdminForFicha, requireParticipantOrAdminForRondaParticipante } from '../access'
+import { requireManagerIdentity, requireParticipantOrAdminForFicha, requireParticipantOrAdminForRondaParticipante } from '../access'
+
+/** H3 (punto 6): los soportes ARL nunca exponen URL firmada al cliente; heredados pasan por el proxy de Next. */
+function urlArlAcompanante(
+  fichaId: Id<'fichasRegistro'>,
+  acompanante: Pick<Doc<'fichasAcompanantes'>, '_id' | 'seguridadSocialArlArchivoId' | 'seguridadSocialArlStorageId'>,
+): string | null {
+  if (acompanante.seguridadSocialArlArchivoId) return urlArchivoApp(acompanante.seguridadSocialArlArchivoId)
+  if (acompanante.seguridadSocialArlStorageId) {
+    return `/api/fichas/${encodeURIComponent(String(fichaId))}/acompanantes/${encodeURIComponent(String(acompanante._id))}/arl`
+  }
+  return null
+}
 
 async function getLatestFichaByRondaParticipante(
   ctx: QueryCtx | MutationCtx,
@@ -92,17 +105,46 @@ export const getFichaByRondaParticipante = query({
     analizadores.sort((a, b) => a.sortOrder - b.sortOrder)
     instrumentos.sort((a, b) => a.sortOrder - b.sortOrder)
 
-    const acompanantesConUrl = await Promise.all(
-      acompanantes.map(async (acompanante) => ({
-        ...acompanante,
-        seguridadSocialArlUrl: await urlDeRef(ctx, {
-          storageId: acompanante.seguridadSocialArlStorageId,
-          archivoId: acompanante.seguridadSocialArlArchivoId,
-        }),
-      }))
-    )
+    const acompanantesConUrl = acompanantes.map((acompanante) => ({
+      ...acompanante,
+      seguridadSocialArlUrl: urlArlAcompanante(ficha._id, acompanante),
+    }))
 
     return { ...ficha, acompanantes: acompanantesConUrl, analizadores, instrumentos }
+  },
+})
+
+/** H3 (punto 6): resuelve en el servidor el soporte ARL (Drive o heredado) para la ruta proxy de Next. */
+export const getAcompananteArlDescarga = query({
+  args: {
+    ...servidorArg,
+    fichaId: v.id('fichasRegistro'),
+    acompananteId: v.id('fichasAcompanantes'),
+  },
+  handler: async (ctx, { servidor, fichaId, acompananteId }) => {
+    await exigirServidor(servidor)
+    await requireParticipantOrAdminForFicha(ctx, fichaId)
+    const acompanante = await ctx.db.get(acompananteId)
+    if (!acompanante || acompanante.fichaId !== fichaId) return null
+    if (acompanante.seguridadSocialArlArchivoId) {
+      const archivo = await ctx.db.get(acompanante.seguridadSocialArlArchivoId)
+      if (!archivo || archivo.estado !== 'activo') return null
+      return {
+        archivoId: archivo._id,
+        storageUrl: null,
+        nombre: archivo.nombre,
+        mimeType: archivo.mimeType,
+      }
+    }
+    if (!acompanante.seguridadSocialArlStorageId) return null
+    const storageUrl = await ctx.storage.getUrl(acompanante.seguridadSocialArlStorageId)
+    if (!storageUrl) return null
+    return {
+      archivoId: null,
+      storageUrl,
+      nombre: acompanante.seguridadSocialArlFileName ?? 'seguridad-social-arl.pdf',
+      mimeType: acompanante.seguridadSocialArlContentType ?? 'application/pdf',
+    }
   },
 })
 
@@ -169,25 +211,12 @@ export const findFichaTemplateByLookup = query({
     analizadores.sort((a, b) => a.sortOrder - b.sortOrder)
     instrumentos.sort((a, b) => a.sortOrder - b.sortOrder)
 
-    const acompanantesConUrl = await Promise.all(
-      acompanantes.map(async (acompanante) => ({
-        ...acompanante,
-        seguridadSocialArlUrl: await urlDeRef(ctx, {
-          storageId: acompanante.seguridadSocialArlStorageId,
-          archivoId: acompanante.seguridadSocialArlArchivoId,
-        }),
-      }))
-    )
+    const acompanantesConUrl = acompanantes.map((acompanante) => ({
+      ...acompanante,
+      seguridadSocialArlUrl: urlArlAcompanante(ficha._id, acompanante),
+    }))
 
     return { ...ficha, acompanantes: acompanantesConUrl, analizadores, instrumentos }
-  },
-})
-
-export const generateFichaUploadUrl = mutation({
-  args: {},
-  handler: async (ctx) => {
-    await requireIdentity(ctx)
-    return ctx.storage.generateUploadUrl()
   },
 })
 
@@ -394,23 +423,98 @@ export const adminUpsertFichaScalar = mutation({
   },
 })
 
+type AcompananteInput = {
+  sortOrder: number
+  nombreCompleto: string
+  documentoIdentidad: string
+  correo?: string | null
+  telefono?: string | null
+  rol: string
+  seguridadSocialArlStorageId?: Id<'_storage'> | null
+  seguridadSocialArlArchivoId?: Id<'archivos'> | null
+  seguridadSocialArlFileName?: string | null
+  seguridadSocialArlContentType?: string | null
+  seguridadSocialArlSize?: number | null
+}
+
 /**
- * F2: el PDF de seguridad social/ARL en Drive debe ser un archivo activo del mismo
- * participante de la ronda (evita adjuntar archivos ajenos por id). Lo asocia a la ficha.
+ * F2 + H3 (punto 4c): valida cada soporte ARL, deriva nombre/tipo/tamaño del registro `archivos`
+ * cuando hay `seguridadSocialArlArchivoId` y prohíbe combinar un `archivoId` con un `storageId`
+ * heredado distinto del que ya tenía esa fila.
  */
-async function validarArchivosArl(
+async function validarYNormalizarArchivosArl(
   ctx: MutationCtx,
   ficha: Doc<'fichasRegistro'>,
-  items: Array<{ seguridadSocialArlArchivoId?: Id<'archivos'> | null }>,
-) {
+  items: AcompananteInput[],
+  existentes: Array<Doc<'fichasAcompanantes'>>,
+): Promise<AcompananteInput[]> {
+  // F4: un PDF heredado de Convex Storage solo se conserva; nunca se registra uno nuevo.
+  const heredados = new Map(existentes.filter((fila) => fila.seguridadSocialArlStorageId).map((fila) => [fila.seguridadSocialArlStorageId, fila]))
   for (const item of items) {
-    if (!item.seguridadSocialArlArchivoId) continue
+    const storageId = item.seguridadSocialArlStorageId
+    if (storageId && !heredados.has(storageId)) throw new Error(MENSAJE_STORAGE_RECHAZADO)
+    if (item.seguridadSocialArlArchivoId && storageId && !existentes.some((fila) =>
+      fila.documentoIdentidad.trim() === item.documentoIdentidad.trim() && fila.seguridadSocialArlStorageId === storageId
+    )) {
+      throw new Error('No se puede combinar un archivo de Drive con un soporte ARL heredado de otro acompañante.')
+    }
+  }
+  const normalizados: AcompananteInput[] = []
+  for (const item of items) {
+    if (!item.seguridadSocialArlArchivoId) {
+      const storageId = item.seguridadSocialArlStorageId
+      const anterior = storageId && (existentes.find((fila) =>
+        fila.seguridadSocialArlStorageId === storageId && fila.documentoIdentidad.trim() === item.documentoIdentidad.trim()
+      ) ?? heredados.get(storageId))
+      normalizados.push(anterior ? {
+        ...item,
+        seguridadSocialArlFileName: anterior.seguridadSocialArlFileName,
+        seguridadSocialArlContentType: anterior.seguridadSocialArlContentType,
+        seguridadSocialArlSize: anterior.seguridadSocialArlSize,
+      } : item)
+      continue
+    }
     const archivo = await ctx.db.get(item.seguridadSocialArlArchivoId)
+    if (archivo && archivo.rondaParticipanteId === ficha.rondaParticipanteId && esSubidaCaducadaPorCron(archivo)) {
+      throw new Error(MENSAJE_SUBIDA_CADUCADA)
+    }
     if (!archivo || archivo.estado !== 'activo' || archivo.rondaParticipanteId !== ficha.rondaParticipanteId) {
       throw new Error('El PDF de seguridad social y ARL no está disponible.')
     }
+    // F4 (#16): el registro de Drive debe ser un PDF de hasta 10 MB.
+    if (archivo.mimeType !== 'application/pdf' || archivo.tamano > 10 * 1024 * 1024) {
+      throw new Error('El soporte de seguridad social y ARL debe ser un PDF de hasta 10 MB.')
+    }
     if (archivo.entidadId && archivo.entidadId !== ficha._id) throw new Error('El PDF de seguridad social y ARL pertenece a otra ficha.')
     if (!archivo.entidadId) await ctx.db.patch(archivo._id, { entidadTipo: 'fichasRegistro', entidadId: ficha._id })
+    // H3 (punto 4c): metadatos derivados del registro confiable `archivos`, no del cliente.
+    normalizados.push({
+      ...item,
+      seguridadSocialArlFileName: archivo.nombre,
+      seguridadSocialArlContentType: archivo.mimeType,
+      seguridadSocialArlSize: archivo.tamano,
+    })
+  }
+  return normalizados
+}
+
+/** H2 (punto 3): retira los PDF de ARL reemplazados o eliminados junto al acompañante. */
+async function retirarArlDesvinculados(
+  ctx: MutationCtx,
+  fichaId: Id<'fichasRegistro'>,
+  existentes: Array<Doc<'fichasAcompanantes'>>,
+  items: Array<{ seguridadSocialArlArchivoId?: Id<'archivos'> | null }>,
+) {
+  const vigentes = new Set(
+    items.map((item) => item.seguridadSocialArlArchivoId).filter((id): id is Id<'archivos'> => Boolean(id)),
+  )
+  const retirados = new Set<Id<'archivos'>>()
+  for (const fila of existentes) {
+    const id = fila.seguridadSocialArlArchivoId
+    if (id && !vigentes.has(id) && !retirados.has(id)) {
+      retirados.add(id)
+      await retirarArchivoVinculado(ctx, id, { entidadTipo: 'fichasRegistro', entidadId: fichaId })
+    }
   }
 }
 
@@ -443,9 +547,10 @@ export const replaceAcompanantes = mutation({
       .query('fichasAcompanantes')
       .withIndex('by_ficha', (q) => q.eq('fichaId', fichaId))
       .collect()
-    await validarArchivosArl(ctx, ficha, items)
+    const normalizados = await validarYNormalizarArchivosArl(ctx, ficha, items, existing)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
-    await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
+    await Promise.all(normalizados.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
+    await retirarArlDesvinculados(ctx, fichaId, existing, normalizados)
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })
   },
 })
@@ -479,9 +584,10 @@ export const adminReplaceAcompanantes = mutation({
       .query('fichasAcompanantes')
       .withIndex('by_ficha', (q) => q.eq('fichaId', fichaId))
       .collect()
-    await validarArchivosArl(ctx, ficha, items)
+    const normalizados = await validarYNormalizarArchivosArl(ctx, ficha, items, existing)
     await Promise.all(existing.map((r) => ctx.db.delete(r._id)))
-    await Promise.all(items.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
+    await Promise.all(normalizados.map((item) => ctx.db.insert('fichasAcompanantes', { fichaId, ...item })))
+    await retirarArlDesvinculados(ctx, fichaId, existing, normalizados)
     await ctx.db.patch(fichaId, { updatedAt: Date.now() })
   },
 })

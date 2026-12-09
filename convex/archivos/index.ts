@@ -1,14 +1,21 @@
 import { v } from 'convex/values'
+import type { PaginationResult } from 'convex/server'
 import type { Doc, Id } from '../_generated/dataModel'
 import { mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import { isViewerIdentity, requireAdminIdentity, requireIdentity } from '../access'
+import { definitivoSgcVisibleParaParticipante, identityRoles } from '../sgc/shared'
+import { esTipoArchivoAdmitido, esUrlSesionDrive, TAMANO_MAXIMO_POR_DEFECTO } from '../../src/lib/archivos'
+import { MAX_INTENTOS_PAPELERA } from './limpieza'
+import { exigirServidor, servidorArg } from './servidor'
+import { esSubidaCaducadaPorCron, requierePapeleraDrive } from './vinculo'
+import { esCopiaDriveConResumen, MAX_BYTES_MIGRACION_DRIVE, verificarReferenciasStorage } from './migracion'
 
-// F1 (DIAG 4.6): metadatos del objeto `archivo` común. El binario vive en Drive
-// (o en Convex Storage para lo heredado). Estas funciones las llama el servidor
-// de Next (`src/server/files.ts`) con el token del usuario.
+// Los archivos nuevos viven en Drive y los binarios heredados pueden seguir en Convex Storage.
+// Las operaciones de archivos de Next usan el token de usuario y el secreto de servidor.
 
 type Ctx = QueryCtx | MutationCtx
 type Identity = NonNullable<Awaited<ReturnType<QueryCtx['auth']['getUserIdentity']>>>
+type OrigenPermisoArchivo = 'estable' | 'publicacion'
 
 const visibilidadValidator = v.union(v.literal('interna'), v.literal('participante'), v.literal('publica'))
 
@@ -20,6 +27,13 @@ async function esParticipanteDeRonda(ctx: Ctx, rondaId: Id<'rondas'>, userId: st
   return Boolean(fila)
 }
 
+async function recursoF19DeRonda(ctx: Ctx, rondaId: Id<'rondas'>) {
+  return ctx.db
+    .query('sgcDriveRecursos')
+    .withIndex('by_rondaId_and_codigo', (q) => q.eq('rondaId', rondaId).eq('codigo', 'F-PSEA-19'))
+    .first()
+}
+
 /**
  * Permiso delegado al dominio: algunos archivos internos se vuelven visibles para
  * los participantes de la ronda cuando su registro se publica (F2).
@@ -28,7 +42,8 @@ const publicadoPorEntidad: Record<string, (ctx: Ctx, archivo: Doc<'archivos'>) =
   sgcDriveRecursos: async (ctx, archivo) => {
     const recurso = await ctx.db.get(archivo.entidadId as Id<'sgcDriveRecursos'>)
     const definitivo = recurso?.definitivo
-    return Boolean(recurso?.publicaParticipante && definitivo && 'archivoId' in definitivo && definitivo.archivoId === archivo._id)
+    if (!recurso || recurso.rondaId !== archivo.rondaId || !definitivo || !('archivoId' in definitivo) || definitivo.archivoId !== archivo._id) return false
+    return definitivoSgcVisibleParaParticipante(ctx, await ctx.db.get(recurso.rondaId), recurso)
   },
   // F3: informe general PT, visible al publicar los resultados.
   ptEvaluaciones: async (ctx, archivo) => {
@@ -37,7 +52,9 @@ const publicadoPorEntidad: Record<string, (ctx: Ctx, archivo: Doc<'archivos'>) =
   },
   sgcActasInicio: async (ctx, archivo) => {
     const acta = await ctx.db.get(archivo.entidadId as Id<'sgcActasInicio'>)
-    return Boolean(acta?.publicaParticipante && acta.pdfArchivoId === archivo._id)
+    if (!acta || acta.rondaId !== archivo.rondaId || acta.pdfArchivoId !== archivo._id) return false
+    const [ronda, recursoF19] = await Promise.all([ctx.db.get(acta.rondaId), recursoF19DeRonda(ctx, acta.rondaId)])
+    return definitivoSgcVisibleParaParticipante(ctx, ronda, recursoF19, acta)
   },
 }
 
@@ -52,17 +69,57 @@ async function publicadoParaParticipantes(ctx: Ctx, identity: Identity, archivo:
   return esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject)
 }
 
+/**
+ * F4 (#7): versión oficial de un documento SGC transversal. El rol `consulta` la ve
+ * cuando el documento es público (misma regla que `getDocumentoSgcVersionDescarga`).
+ */
+async function documentoSgcPublicoParaConsulta(ctx: Ctx, identity: Identity, archivo: Doc<'archivos'>) {
+  if (archivo.entidadTipo !== 'documentoSgcVersiones' || !archivo.entidadId) return false
+  if (!identityRoles(identity).includes('consulta')) return false
+  try {
+    const version = await ctx.db.get(archivo.entidadId as Id<'documentoSgcVersiones'>)
+    if (!version || version.archivoId !== archivo._id) return false
+    const documento = await ctx.db.get(version.documentoId)
+    return documento?.visibilidad === 'publica'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * H3 (puntos 2 y 5): evalúa el acceso y clasifica si es estable (gestor/equipo o dueño
+ * directo del archivo, apto para caché corta de ráfagas Range en Next) o dependiente de
+ * publicación/membresía mutable (NO cacheable entre peticiones).
+ */
+async function evaluarAccesoArchivo(
+  ctx: Ctx,
+  identity: Identity,
+  archivo: Doc<'archivos'>,
+): Promise<OrigenPermisoArchivo | null> {
+  if (archivo.estado !== 'activo') return null
+  if (isViewerIdentity(identity)) return 'estable'
+  // Los definitivos SGC heredan la publicación del dominio, incluso si el
+  // registro de archivo conserva otra visibilidad.
+  if (archivo.entidadTipo === 'sgcActasInicio' || archivo.entidadTipo === 'sgcDriveRecursos') {
+    return (await publicadoParaParticipantes(ctx, identity, archivo)) ? 'publicacion' : null
+  }
+  if (archivo.visibilidad === 'participante') {
+    if (!archivo.rondaParticipanteId) return null
+    const participante = await ctx.db.get(archivo.rondaParticipanteId)
+    return participante?.workosUserId === identity.subject ? 'estable' : null
+  }
+  if (archivo.visibilidad === 'publica') {
+    // H3 (punto 5): `publica` exige `rondaId` y pertenencia a esa ronda; sin ronda, solo gestores.
+    if (!archivo.rondaId) return null
+    return (await esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject)) ? 'publicacion' : null
+  }
+  if (await documentoSgcPublicoParaConsulta(ctx, identity, archivo)) return 'publicacion'
+  return (await publicadoParaParticipantes(ctx, identity, archivo)) ? 'publicacion' : null
+}
+
 /** Regla de lectura: gestor (admin/staff) todo; participante solo lo suyo, lo público de su ronda o lo que su dominio publicó. */
 export async function puedeVerArchivo(ctx: Ctx, identity: Identity, archivo: Doc<'archivos'>) {
-  if (archivo.estado !== 'activo') return false
-  if (isViewerIdentity(identity)) return true
-  if (archivo.visibilidad === 'interna') return publicadoParaParticipantes(ctx, identity, archivo)
-  if (archivo.visibilidad === 'publica') {
-    return archivo.rondaId ? esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject) : true
-  }
-  if (!archivo.rondaParticipanteId) return false
-  const participante = await ctx.db.get(archivo.rondaParticipanteId)
-  return participante?.workosUserId === identity.subject
+  return (await evaluarAccesoArchivo(ctx, identity, archivo)) !== null
 }
 
 async function archivoDelSubidor(ctx: Ctx, archivoId: Id<'archivos'>) {
@@ -73,8 +130,20 @@ async function archivoDelSubidor(ctx: Ctx, archivoId: Id<'archivos'>) {
   return { identity, archivo }
 }
 
+function exigirPermisoRetiro(identity: Identity, archivo: Doc<'archivos'>, soloSinVincular?: boolean) {
+  // F4 (#4): quien no es gestor solo retira lo suyo que no esté vinculado a ningún
+  // registro (subida pendiente o recién confirmada y aún sin usar).
+  if (!isViewerIdentity(identity) && (archivo.subidoPor !== identity.subject || archivo.entidadId)) {
+    throw new Error('Permisos insuficientes para retirar este archivo.')
+  }
+  // F4 (#17): descarte desde la UI tras un registro fallido: nunca algo ya vinculado.
+  if (soloSinVincular && (archivo.entidadId || archivo.subidoPor !== identity.subject)) {
+    throw new Error('Permisos insuficientes para retirar este archivo.')
+  }
+}
+
 export const crearArchivoPendiente = mutation({
-  args: {
+  args: { ...servidorArg,
     nombre: v.string(),
     mimeType: v.string(),
     tamano: v.number(),
@@ -86,10 +155,21 @@ export const crearArchivoPendiente = mutation({
     entidadId: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     const identity = await requireIdentity(ctx)
+    // F4 (#1): defensa en profundidad, aunque solo llame el servidor.
+    if (!esTipoArchivoAdmitido(args.mimeType)) throw new Error('Este tipo de archivo no está permitido.')
+    if (!Number.isInteger(args.tamano) || args.tamano <= 0 || args.tamano > TAMANO_MAXIMO_POR_DEFECTO) {
+      throw new Error('El tamaño del archivo no es válido.')
+    }
+    const nombre = args.nombre.trim()
+    if (!nombre || nombre.length > 200) throw new Error('El nombre del archivo no es válido.')
     let rondaId = args.rondaId ?? null
     if (args.visibilidad === 'participante' && !args.rondaParticipanteId) {
       throw new Error('Un archivo de participante requiere rondaParticipanteId.')
+    }
+    if (args.visibilidad === 'publica' && !rondaId) {
+      throw new Error('Un archivo público de ronda requiere rondaId.')
     }
     if (!isViewerIdentity(identity)) {
       // Un participante solo sube archivos propios (visibles para él y el equipo).
@@ -108,7 +188,7 @@ export const crearArchivoPendiente = mutation({
       driveFileId: null,
       driveFolderId: args.driveFolderId,
       storageId: null,
-      nombre: args.nombre,
+      nombre,
       mimeType: args.mimeType,
       tamano: args.tamano,
       rondaId,
@@ -126,22 +206,39 @@ export const crearArchivoPendiente = mutation({
 })
 
 export const registrarSesionSubida = mutation({
-  args: { archivoId: v.id('archivos'), driveSesionUrl: v.string() },
+  args: {
+    ...servidorArg,
+    archivoId: v.id('archivos'),
+    driveSesionUrl: v.string(),
+    driveFolderId: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
-    await ctx.db.patch(archivo._id, { driveSesionUrl: args.driveSesionUrl, bytesRecibidos: 0 })
+    // F4 (#2): solo URL de sesión de la API de subida de Google Drive (evita SSRF).
+    if (!esUrlSesionDrive(args.driveSesionUrl)) throw new Error('La URL de sesión de subida no es válida.')
+    await ctx.db.patch(archivo._id, {
+      driveSesionUrl: args.driveSesionUrl,
+      bytesRecibidos: 0,
+      ...(args.driveFolderId ? { driveFolderId: args.driveFolderId } : {}),
+    })
   },
 })
 
 /** Datos de la sesión resumable: solo para quien inició la subida y mientras esté pendiente. */
 export const sesionSubida = query({
-  args: { archivoId: v.id('archivos') },
+  args: { ...servidorArg, archivoId: v.id('archivos') },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     const identity = await ctx.auth.getUserIdentity()
     if (!identity) return null
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || archivo.subidoPor !== identity.subject || archivo.estado !== 'pendiente' || !archivo.driveSesionUrl) return null
+    if (!archivo || archivo.subidoPor !== identity.subject) return null
+    // F4 (#10): reintento del último trozo tras confirmar: la subida ya terminó.
+    if (archivo.estado === 'activo') return { completo: true as const, tamano: archivo.tamano }
+    if (archivo.estado !== 'pendiente' || !archivo.driveSesionUrl) return null
     return {
+      completo: false as const,
       driveSesionUrl: archivo.driveSesionUrl,
       tamano: archivo.tamano,
       mimeType: archivo.mimeType,
@@ -151,18 +248,51 @@ export const sesionSubida = query({
 })
 
 export const avanzarSubida = mutation({
-  args: { archivoId: v.id('archivos'), bytesRecibidos: v.number() },
+  args: { ...servidorArg, archivoId: v.id('archivos'), bytesRecibidos: v.number() },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
-    if (args.bytesRecibidos < 0 || args.bytesRecibidos > archivo.tamano) throw new Error('Progreso de subida inválido.')
+    // H3 (punto 10): entero no negativo, monótono respecto al avance guardado y <= tamaño.
+    const actual = archivo.bytesRecibidos ?? 0
+    if (
+      !Number.isInteger(args.bytesRecibidos) ||
+      args.bytesRecibidos < 0 ||
+      args.bytesRecibidos < actual ||
+      args.bytesRecibidos > archivo.tamano
+    ) {
+      throw new Error('Progreso de subida inválido.')
+    }
     await ctx.db.patch(archivo._id, { bytesRecibidos: args.bytesRecibidos })
   },
 })
 
-export const confirmarArchivo = mutation({
-  args: { archivoId: v.id('archivos'), driveFileId: v.string(), tamano: v.number() },
+/** Descarta una subida propia todavía pendiente, aunque tenga un destino de dominio. */
+export const descartarSubidaPendiente = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos') },
   handler: async (ctx, args) => {
-    const { archivo } = await archivoDelSubidor(ctx, args.archivoId)
+    await exigirServidor(args.servidor)
+    const { identity, archivo } = await archivoDelSubidor(ctx, args.archivoId)
+    await ctx.db.patch(archivo._id, {
+      estado: 'retirado',
+      driveSesionUrl: null,
+      retiradoAt: Date.now(),
+      retiradoPor: identity.subject,
+      ...(requierePapeleraDrive(archivo) ? { papeleraPendiente: true, papeleraIntentos: 0, papeleraError: null } : {}),
+    })
+  },
+})
+
+export const confirmarArchivo = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), driveFileId: v.string(), tamano: v.number() },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.subidoPor !== identity.subject) throw new Error('Subida no encontrada.')
+    if (archivo.estado === 'activo' && archivo.driveFileId === args.driveFileId && archivo.tamano === args.tamano) return
+    if (archivo.estado !== 'pendiente') throw new Error('La subida ya no está pendiente.')
+    if (!/^[A-Za-z0-9_-]{10,200}$/.test(args.driveFileId)) throw new Error('Identificador de Drive no válido.')
+    if (args.tamano !== archivo.tamano) throw new Error('El tamaño subido no coincide con el declarado.')
     await ctx.db.patch(archivo._id, {
       driveFileId: args.driveFileId,
       tamano: args.tamano,
@@ -174,35 +304,117 @@ export const confirmarArchivo = mutation({
   },
 })
 
-/** Marca retirado y devuelve lo necesario para mandar el binario a la papelera. */
+/**
+ * Marca retirado y devuelve lo necesario para mandar el binario a la papelera.
+ * Si el archivo ya estaba retirado pero sigue con `papeleraPendiente`, devuelve su
+ * `driveFileId` para permitir reintentar el envío a la papelera de Drive.
+ */
 export const retirarArchivo = mutation({
-  args: { archivoId: v.id('archivos') },
+  args: { ...servidorArg, archivoId: v.id('archivos'), soloSinVincular: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     const identity = await requireIdentity(ctx)
     const archivo = await ctx.db.get(args.archivoId)
     if (!archivo) throw new Error('Archivo no encontrado.')
-    if (!isViewerIdentity(identity) && archivo.subidoPor !== identity.subject) {
-      throw new Error('Permisos insuficientes para retirar este archivo.')
+    exigirPermisoRetiro(identity, archivo, args.soloSinVincular)
+    if (archivo.estado === 'retirado') {
+      const pendiente = Boolean(archivo.papeleraPendiente && archivo.proveedor === 'drive' && archivo.driveFileId)
+      return {
+        proveedor: archivo.proveedor,
+        driveFileId: pendiente ? (archivo.driveFileId ?? null) : null,
+        yaRetirado: true,
+      }
     }
-    if (archivo.estado === 'retirado') return { proveedor: archivo.proveedor, driveFileId: null, yaRetirado: true }
+    const pendiente = requierePapeleraDrive(archivo)
     await ctx.db.patch(archivo._id, {
       estado: 'retirado',
       driveSesionUrl: null,
       retiradoAt: Date.now(),
       retiradoPor: identity.subject,
+      ...(pendiente ? { papeleraPendiente: true, papeleraIntentos: 0, papeleraError: null } : {}),
     })
-    return { proveedor: archivo.proveedor, driveFileId: archivo.driveFileId ?? null, yaRetirado: false }
+    return {
+      proveedor: archivo.proveedor,
+      driveFileId: archivo.driveFileId ?? null,
+      yaRetirado: false,
+    }
+  },
+})
+
+/** Marca completado el envío a la papelera de Drive tras respuesta 200 o 404 desde Next. */
+export const confirmarPapeleraArchivo = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), soloSinVincular: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo) return null
+    exigirPermisoRetiro(identity, archivo, args.soloSinVincular)
+    if (archivo.estado !== 'retirado' && archivo.estado !== 'fallido') return null
+    await ctx.db.patch(archivo._id, { papeleraPendiente: false, papeleraAt: Date.now(), papeleraError: null })
+    return null
+  },
+})
+
+/** Registra un fallo transitorio al enviar a la papelera desde Next; queda pendiente para el cron. */
+export const registrarErrorPapeleraArchivo = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), error: v.string(), soloSinVincular: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || !archivo.papeleraPendiente) return null
+    exigirPermisoRetiro(identity, archivo, args.soloSinVincular)
+    if (archivo.estado !== 'retirado' && archivo.estado !== 'fallido') return null
+    const nuevosIntentos = (archivo.papeleraIntentos ?? 0) + 1
+    const error = args.error.slice(0, 500)
+    await ctx.db.patch(archivo._id, {
+      papeleraIntentos: nuevosIntentos,
+      papeleraError: error,
+    })
+    if (nuevosIntentos >= MAX_INTENTOS_PAPELERA) {
+      console.error('[archivos:papelera] archivo agotó los intentos de envío a la papelera de Drive', {
+        archivoId: archivo._id,
+        driveFileId: archivo.driveFileId ?? null,
+        estado: archivo.estado,
+        intentos: nuevosIntentos,
+        error,
+      })
+    }
+    return null
+  },
+})
+
+/**
+ * M4: informa al subidor original si su archivo fue retirado o fallido por el cron de
+ * limpieza (> 24 h sin vincular) para mostrar un mensaje claro en `infoArchivoSubido`.
+ */
+export const estadoArchivoSubido = query({
+  args: { ...servidorArg, archivoId: v.id('archivos') },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await ctx.auth.getUserIdentity()
+    if (!identity) return null
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.subidoPor !== identity.subject) return null
+    return {
+      estado: archivo.estado,
+      caducado: esSubidaCaducadaPorCron(archivo),
+    }
   },
 })
 
 /** Permiso de descarga: `null` si no existe, no está activo o el usuario no puede verlo. */
 export const accesoArchivo = query({
-  args: { archivoId: v.id('archivos') },
+  args: { ...servidorArg, archivoId: v.id('archivos') },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     const identity = await ctx.auth.getUserIdentity()
     if (!identity) return null
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || !(await puedeVerArchivo(ctx, identity, archivo))) return null
+    if (!archivo) return null
+    const origen = await evaluarAccesoArchivo(ctx, identity, archivo)
+    if (!origen) return null
     return {
       proveedor: archivo.proveedor,
       driveFileId: archivo.driveFileId ?? null,
@@ -210,45 +422,620 @@ export const accesoArchivo = query({
       nombre: archivo.nombre,
       mimeType: archivo.mimeType,
       tamano: archivo.tamano,
+      // H3 (punto 2): solo permisos estables (gestor o dueño directo) son cacheables en Next.
+      cacheable: origen === 'estable',
     }
   },
 })
 
 // ---------------------------------------------------------------------------
-// F3: fase 2 de la migración (copia de Convex Storage a Drive desde Next).
+// Fase 2 (copia a Drive) y fase 3 (borrado verificado de `_storage`).
 // ---------------------------------------------------------------------------
 
-/** Archivos heredados (`proveedor: 'convex'`) aún sin copia en Drive. Solo administración. */
+const DRIVE_FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,200}$/
+export const RECLAMO_COPIA_TTL_MS = 10 * 60 * 1000
+export const ANTIGUEDAD_MINIMA_DEPURACION_DIAS = 7
+export const MAX_LIMITE_DEPURACION = 20
+const MAX_FILAS_ESCANEO_DEPURACION = 200
+
+function coincidenResumes(
+  regMd5: string | null | undefined,
+  regSha256: string | null | undefined,
+  verMd5: string | null | undefined,
+  verSha256: string | null | undefined,
+): boolean {
+  const mReg = regMd5?.toLowerCase() ?? null
+  const sReg = regSha256?.toLowerCase() ?? null
+  const mVer = verMd5?.toLowerCase() ?? null
+  const sVer = verSha256?.toLowerCase() ?? null
+  const cmpMd5 = mReg !== null && mVer !== null ? mReg === mVer : null
+  const cmpSha256 = sReg !== null && sVer !== null ? sReg === sVer : null
+  if (cmpMd5 === false || cmpSha256 === false) return false
+  return cmpMd5 === true || cmpSha256 === true
+}
+
+const PREFIJO_DIVISION = 'split:'
+
+function rangoPaginaMigracion(cursor: string | null) {
+  if (!cursor?.startsWith(PREFIJO_DIVISION)) return { cursor, endCursor: null }
+  const [inicio, fin] = JSON.parse(cursor.slice(PREFIJO_DIVISION.length)) as [string | null, string]
+  return { cursor: inicio, endCursor: fin }
+}
+
+function normalizarPaginaMigracion<T>(
+  pagina: PaginationResult<T>,
+  { cursor, endCursor }: ReturnType<typeof rangoPaginaMigracion>,
+) {
+  // SplitRecommended conserva una página completa. SplitRequired obliga a releer
+  // desde el mismo inicio hasta splitCursor antes de avanzar. Una consulta Convex
+  // permite un solo paginate(), así que el cursor opaco solicita esa lectura.
+  if (pagina.pageStatus === 'SplitRequired') {
+    const corte = pagina.splitCursor
+    if (!corte || corte === cursor || corte === endCursor) {
+      throw new Error('No se pudo dividir la página de migración sin saltar archivos.')
+    }
+    return { page: [], cursor: PREFIJO_DIVISION + JSON.stringify([cursor, corte]), terminado: false }
+  }
+  const siguiente = endCursor ?? (pagina.isDone ? null : pagina.continueCursor)
+  return { page: pagina.page, cursor: siguiente, terminado: siguiente === null }
+}
+
+/**
+ * Archivos heredados (`proveedor: 'convex'`) aún sin copia en Drive. Solo administración.
+ * Paginado con `.paginate()` de Convex sobre `by_proveedor_estado_subidoAt` (exacto
+ * incluso con cientos de empates en `subidoAt`, I1). El corte por bytes acumulados
+ * lo aplica Next consumiendo páginas de este query sin perder ningún elemento.
+ */
 export const heredadosPendientesDeCopia = query({
-  args: { limite: v.optional(v.number()) },
-  handler: async (ctx, { limite = 20 }) => {
+  args: {
+    ...servidorArg,
+    limite: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, { limite = 20, cursor = null, servidor }) => {
+    await exigirServidor(servidor)
     await requireAdminIdentity(ctx)
-    const resultado = []
-    for await (const archivo of ctx.db.query('archivos').withIndex('by_estado_and_subidoAt', (q) => q.eq('estado', 'activo'))) {
-      if (archivo.proveedor !== 'convex' || !archivo.storageId) continue
-      resultado.push({
+    const numItems = Math.min(Math.max(Math.trunc(limite), 1), 100)
+
+    const rango = rangoPaginaMigracion(cursor)
+    // El corte por bytes de la fase 2 vuelve a pedir un archivo por vez. Al
+    // consultar sin filtros, numItems: 1 mantiene ese límite desde el mismo inicio.
+    if (numItems === 1) rango.endCursor = null
+    const pagina = normalizarPaginaMigracion(await ctx.db
+      .query('archivos')
+      .withIndex('by_proveedor_estado_subidoAt', (q) => q.eq('proveedor', 'convex').eq('estado', 'activo'))
+      .paginate({ ...rango, numItems }), rango)
+
+    const pendientes: Array<{
+      archivoId: Id<'archivos'>
+      nombre: string
+      mimeType: string
+      tamano: number
+      rondaId: Id<'rondas'> | null
+      rondaCodigo: string | null
+      entidadTipo: string | null
+      storageUrl: string | null
+      superaLimiteTamano: boolean
+    }> = []
+    const sinBinario: Array<{ archivoId: Id<'archivos'>; nombre: string; entidadTipo: string | null }> = []
+    const porEntidad: Record<string, { pendientes: number; bytes: number; sinBinario: number }> = {}
+    const rondasCache = new Map<Id<'rondas'>, string | null>()
+
+    let bytesAcumulados = 0
+    let superaLimiteTamano = 0
+
+    for (const archivo of pagina.page) {
+      if (!archivo.storageId) continue
+      const meta = await ctx.db.system.get(archivo.storageId)
+      const claveEntidad = archivo.entidadTipo ?? 'sin_entidad'
+
+      if (!meta) {
+        sinBinario.push({ archivoId: archivo._id, nombre: archivo.nombre, entidadTipo: archivo.entidadTipo ?? null })
+        const bucket = porEntidad[claveEntidad] ?? { pendientes: 0, bytes: 0, sinBinario: 0 }
+        bucket.sinBinario += 1
+        porEntidad[claveEntidad] = bucket
+        continue
+      }
+
+      let rondaCodigo: string | null = null
+      if (archivo.rondaId) {
+        if (rondasCache.has(archivo.rondaId)) {
+          rondaCodigo = rondasCache.get(archivo.rondaId) ?? null
+        } else {
+          const ronda = await ctx.db.get(archivo.rondaId)
+          rondaCodigo = ronda?.codigo ?? null
+          rondasCache.set(archivo.rondaId, rondaCodigo)
+        }
+      }
+
+      const excede200MiB = archivo.tamano > MAX_BYTES_MIGRACION_DRIVE
+      if (excede200MiB) superaLimiteTamano += 1
+      bytesAcumulados += archivo.tamano
+      pendientes.push({
         archivoId: archivo._id,
         nombre: archivo.nombre,
         mimeType: archivo.mimeType,
         tamano: archivo.tamano,
         rondaId: archivo.rondaId ?? null,
+        rondaCodigo,
         entidadTipo: archivo.entidadTipo ?? null,
         storageUrl: await ctx.storage.getUrl(archivo.storageId),
+        superaLimiteTamano: excede200MiB,
       })
-      if (resultado.length >= Math.min(Math.max(limite, 1), 100)) break
+      const bucket = porEntidad[claveEntidad] ?? { pendientes: 0, bytes: 0, sinBinario: 0 }
+      bucket.pendientes += 1
+      bucket.bytes += archivo.tamano
+      porEntidad[claveEntidad] = bucket
     }
-    return resultado
+
+    return {
+      pendientes,
+      sinBinario,
+      porEntidad,
+      bytesAcumulados,
+      superaLimiteTamano,
+      revisados: pagina.page.length,
+      cursor: pagina.cursor,
+      terminado: pagina.terminado,
+    }
   },
 })
 
-/** Cambia el proveedor a Drive tras copiar el binario. Conserva `storageId` para verificar o revertir. */
-export const marcarCopiadoADrive = mutation({
-  args: { archivoId: v.id('archivos'), driveFileId: v.string(), driveFolderId: v.string(), tamano: v.number() },
+/**
+ * Relectura autoritativa del estado de un `archivo` en Convex (B2).
+ * Permite a fase 2 distinguir entre una confirmación ya aplicada con respuesta perdida
+ * y un fallo real antes de decidir si manda la copia de Drive a la papelera.
+ */
+export const estadoArchivoMigracion = query({
+  args: { ...servidorArg, archivoId: v.id('archivos') },
+  handler: async (ctx, { servidor, archivoId }) => {
+    await exigirServidor(servidor)
+    await requireAdminIdentity(ctx)
+    const archivo = await ctx.db.get(archivoId)
+    if (!archivo) return null
+    return {
+      estado: archivo.estado,
+      proveedor: archivo.proveedor,
+      driveFileId: archivo.driveFileId ?? null,
+      copiaReclamadaPor: archivo.copiaReclamadaPor ?? null,
+    }
+  },
+})
+
+/**
+ * Reclama de forma atómica un archivo heredado antes de descargarlo y subirlo a Drive.
+ * Evita que dos ejecuciones concurrentes de fase 2 dupliquen el binario en Drive.
+ */
+export const reclamarCopiaADrive = mutation({
+  args: {
+    ...servidorArg,
+    archivoId: v.id('archivos'),
+    ejecucionId: v.string(),
+    ahora: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
     await requireAdminIdentity(ctx)
     const archivo = await ctx.db.get(args.archivoId)
-    if (!archivo || archivo.proveedor !== 'convex') throw new Error('El archivo no está pendiente de copia.')
+    if (!archivo || archivo.estado !== 'activo' || archivo.proveedor !== 'convex' || !archivo.storageId) {
+      return { reclamado: false as const, motivo: 'no_pendiente' as const }
+    }
+    const now = args.ahora ?? Date.now()
+    if (
+      archivo.copiaReclamadaAt != null &&
+      now - archivo.copiaReclamadaAt < RECLAMO_COPIA_TTL_MS &&
+      archivo.copiaReclamadaPor &&
+      archivo.copiaReclamadaPor !== args.ejecucionId
+    ) {
+      return { reclamado: false as const, motivo: 'en_curso' as const }
+    }
+    await ctx.db.patch(args.archivoId, {
+      copiaReclamadaAt: now,
+      copiaReclamadaPor: args.ejecucionId,
+    })
+    return { reclamado: true as const, motivo: null }
+  },
+})
+
+/** Libera el reclamo si la copia falló antes de confirmar (permite reintento sin esperar TTL). */
+export const liberarReclamoCopia = mutation({
+  args: { ...servidorArg, archivoId: v.id('archivos'), ejecucionId: v.string() },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await requireAdminIdentity(ctx)
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.proveedor !== 'convex' || archivo.copiaReclamadaPor !== args.ejecucionId) return false
+    await ctx.db.patch(args.archivoId, { copiaReclamadaAt: null, copiaReclamadaPor: null })
+    return true
+  },
+})
+
+/**
+ * Cambia el proveedor a Drive tras copiar y verificar el binario. Conserva `storageId` hasta fase 3.
+ * Exige siempre `ejecucionId` coincidente con el reclamo activo (M1).
+ */
+export const marcarCopiadoADrive = mutation({
+  args: {
+    ...servidorArg,
+    archivoId: v.id('archivos'),
+    driveFileId: v.string(),
+    driveFolderId: v.string(),
+    tamano: v.number(),
+    ejecucionId: v.string(),
+    md5: v.optional(v.string()),
+    sha256: v.optional(v.string()),
+    ahora: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    await requireAdminIdentity(ctx)
+    if (!DRIVE_FILE_ID_REGEX.test(args.driveFileId)) {
+      throw new Error('Identificador de Drive no válido.')
+    }
+    const archivo = await ctx.db.get(args.archivoId)
+    if (!archivo || archivo.estado !== 'activo' || archivo.proveedor !== 'convex' || !archivo.storageId) {
+      throw new Error('El archivo no está pendiente de copia.')
+    }
+    if (!args.ejecucionId.trim() || archivo.copiaReclamadaPor !== args.ejecucionId) {
+      throw new Error('La copia del archivo ya no pertenece a esta ejecución.')
+    }
     if (archivo.tamano !== args.tamano) throw new Error('El tamaño copiado no coincide con el original.')
-    await ctx.db.patch(args.archivoId, { proveedor: 'drive', driveFileId: args.driveFileId, driveFolderId: args.driveFolderId })
+    const now = args.ahora ?? Date.now()
+    await ctx.db.patch(args.archivoId, {
+      proveedor: 'drive',
+      driveFileId: args.driveFileId,
+      driveFolderId: args.driveFolderId,
+      copiaReclamadaAt: null,
+      copiaReclamadaPor: null,
+      copiadoADriveAt: now,
+      ...(args.md5 ? { md5: args.md5 } : {}),
+      ...(args.sha256 ? { sha256: args.sha256 } : {}),
+    })
+  },
+})
+
+function datosVerificacionDrive(archivo: Doc<'archivos'> & { driveFileId: string }) {
+  return {
+    archivoId: archivo._id,
+    driveFileId: archivo.driveFileId,
+    nombre: archivo.nombre,
+    entidadTipo: archivo.entidadTipo ?? null,
+    tamano: archivo.tamano,
+    md5: archivo.md5 ?? null,
+    sha256: archivo.sha256 ?? null,
+    copiadoADriveAt: archivo.copiadoADriveAt ?? null,
+  }
+}
+
+async function grupoDepuracion(
+  ctx: Ctx,
+  storageId: Id<'_storage'>,
+  copiadoAntesDe: number,
+  comprobados?: ReadonlySet<Id<'archivos'>>,
+) {
+  const referencias = await verificarReferenciasStorage(ctx, storageId, MAX_LIMITE_DEPURACION, comprobados)
+  if ('motivo' in referencias) return referencias
+
+  const pendientes = referencias.archivos.filter((a) => a.storageId === storageId && a.storageBorradoAt == null)
+  if (pendientes.some((a) => a.copiadoADriveAt == null || a.copiadoADriveAt > copiadoAntesDe)) {
+    return { motivo: 'antiguedad_insuficiente' } as const
+  }
+  const meta = await ctx.db.system.get(storageId)
+  if (meta && pendientes.some((a) => a.tamano !== meta.size)) {
+    return { motivo: 'tamano_distinto' } as const
+  }
+  return { motivo: null, ...referencias, pendientes, meta }
+}
+
+/**
+ * Fase 3 — Paso 1 (B1, B3, M3, M5): consulta en seco los candidatos elegibles en Convex
+ * para depurar `_storage`. Nunca borra nada; Next debe verificar CADA candidato contra
+ * la API de Google Drive antes de invocar `depurarStorageMigrado`.
+ */
+export const candidatosDepuracionStorage = query({
+  args: {
+    ...servidorArg,
+    limite: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    antiguedadMinimaDias: v.optional(v.number()),
+    ahora: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireAdminIdentity(ctx)
+    if (!identityRoles(identity).includes('admin')) {
+      throw new Error('Solo el rol admin puede depurar Convex Storage.')
+    }
+    const antiguedadMinimaDias = args.antiguedadMinimaDias ?? ANTIGUEDAD_MINIMA_DEPURACION_DIAS
+    if (!Number.isFinite(antiguedadMinimaDias) || antiguedadMinimaDias < 1) {
+      throw new Error('antiguedadMinimaDias debe ser un número mayor o igual a 1.')
+    }
+    const antiguedadMinimaMs = antiguedadMinimaDias * 24 * 60 * 60 * 1000
+    const now = args.ahora ?? Date.now()
+    const numItems = Math.min(Math.max(Math.trunc(args.limite ?? 10), 1), MAX_LIMITE_DEPURACION)
+
+    const rango = rangoPaginaMigracion(args.cursor ?? null)
+    const pagina = normalizarPaginaMigracion(await ctx.db
+      .query('archivos')
+      .withIndex('by_proveedor_estado_subidoAt', (q) => q.eq('proveedor', 'drive').eq('estado', 'activo'))
+      // Las filas nativas o ya depuradas consumen escaneo, pero no cupo de revalidación.
+      .filter((q) => q.and(
+        q.neq(q.field('storageId'), null),
+        q.neq(q.field('storageId'), undefined),
+        q.or(q.eq(q.field('storageBorradoAt'), null), q.eq(q.field('storageBorradoAt'), undefined)),
+      ))
+      .paginate({ ...rango, numItems, maximumRowsRead: MAX_FILAS_ESCANEO_DEPURACION }), rango)
+
+    const candidatos: Array<ReturnType<typeof datosVerificacionDrive> & {
+      storageId: Id<'_storage'>
+      tamanoStorage: number | null
+      archivosRequeridos: Array<ReturnType<typeof datosVerificacionDrive>>
+      archivosPendientes: Array<Id<'archivos'>>
+    }> = []
+    const grupos = new Map<Id<'_storage'>, Awaited<ReturnType<typeof grupoDepuracion>>>()
+    const candidatosReverificacion: Array<{
+      archivoId: Id<'archivos'>
+      storageId: Id<'_storage'>
+      driveFileId: string
+      nombre: string
+      entidadTipo: string | null
+      tamano: number
+      tamanoStorage: number
+      storageUrl: string | null
+    }> = []
+    const sinBinarioIds: Array<Id<'archivos'>> = []
+    const bloqueadosDominio: Array<{ archivoId: Id<'archivos'>; storageId: Id<'_storage'>; motivo: string }> = []
+    const omitidos = {
+      sinVerificacion: 0,
+      antiguedadInsuficiente: 0,
+      referenciadoComoUnicoOrigen: 0,
+      tamanoDistinto: 0,
+      sinBinarioStorage: 0,
+    }
+    let sinVerificacionPreHito4 = 0
+    let superaLimiteTamano = 0
+
+    for (const archivo of pagina.page) {
+      const storageId = archivo.storageId!
+      if (!esCopiaDriveConResumen(archivo) || typeof archivo.copiadoADriveAt !== 'number') {
+        omitidos.sinVerificacion += 1
+        if (archivo.driveFileId) {
+          sinVerificacionPreHito4 += 1
+          if (archivo.tamano > MAX_BYTES_MIGRACION_DRIVE) {
+            superaLimiteTamano += 1
+          } else {
+            const metaRev = await ctx.db.system.get(storageId)
+            if (metaRev && metaRev.size <= MAX_BYTES_MIGRACION_DRIVE) {
+              candidatosReverificacion.push({
+                archivoId: archivo._id,
+                storageId,
+                driveFileId: archivo.driveFileId,
+                nombre: archivo.nombre,
+                entidadTipo: archivo.entidadTipo ?? null,
+                tamano: archivo.tamano,
+                tamanoStorage: metaRev.size,
+                storageUrl: await ctx.storage.getUrl(storageId),
+              })
+            }
+          }
+        }
+        continue
+      }
+      if (now - archivo.copiadoADriveAt < antiguedadMinimaMs) {
+        omitidos.antiguedadInsuficiente += 1
+        continue
+      }
+      let grupo = grupos.get(storageId)
+      if (!grupo) {
+        grupo = await grupoDepuracion(ctx, storageId, now - antiguedadMinimaMs)
+        grupos.set(storageId, grupo)
+      }
+      if (grupo.motivo !== null) {
+        if (grupo.motivo === 'antiguedad_insuficiente') omitidos.antiguedadInsuficiente += 1
+        else if (grupo.motivo === 'tamano_distinto') omitidos.tamanoDistinto += 1
+        else omitidos.referenciadoComoUnicoOrigen += 1
+        bloqueadosDominio.push({ archivoId: archivo._id, storageId, motivo: grupo.motivo })
+        continue
+      }
+      if (!grupo.meta) {
+        omitidos.sinBinarioStorage += 1
+        sinBinarioIds.push(archivo._id)
+      }
+      candidatos.push({
+        ...datosVerificacionDrive(archivo),
+        storageId,
+        tamanoStorage: grupo.meta?.size ?? null,
+        archivosRequeridos: grupo.archivos.map(datosVerificacionDrive),
+        archivosPendientes: grupo.pendientes.map((a) => a._id),
+      })
+    }
+
+    return {
+      revisados: pagina.page.length,
+      antiguedadMinimaDias,
+      candidatos,
+      candidatosReverificacion,
+      sinBinarioIds,
+      bloqueadosDominio,
+      omitidos,
+      fueraDeAlcance: {
+        sinVerificacionPreHito4,
+        superaLimiteTamano,
+      },
+      cursor: pagina.cursor,
+      terminado: pagina.terminado,
+    }
+  },
+})
+
+/**
+ * M3 (reverificación explícita): guarda `md5`, `sha256` y `copiadoADriveAt` en un registro
+ * copiado a Drive sin verificación completa, una vez que Next demostró coincidencia byte a byte
+ * entre el binario en `_storage` y el objeto activo en Drive. Nunca borra `_storage`.
+ */
+export const registrarVerificacionDrive = mutation({
+  args: {
+    ...servidorArg,
+    archivoId: v.id('archivos'),
+    driveFileId: v.string(),
+    tamanoVerificado: v.number(),
+    md5: v.string(),
+    sha256: v.string(),
+    ahora: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireAdminIdentity(ctx)
+    if (!identityRoles(identity).includes('admin')) {
+      throw new Error('Solo el rol admin puede registrar la verificación de Drive.')
+    }
+    const archivo = await ctx.db.get(args.archivoId)
+    if (
+      !archivo ||
+      archivo.estado !== 'activo' ||
+      archivo.proveedor !== 'drive' ||
+      !archivo.storageId ||
+      archivo.storageBorradoAt ||
+      archivo.driveFileId !== args.driveFileId
+    ) {
+      throw new Error('El archivo no es elegible para reverificación.')
+    }
+    const meta = await ctx.db.system.get(archivo.storageId)
+    if (!meta || meta.size !== args.tamanoVerificado || archivo.tamano !== args.tamanoVerificado) {
+      throw new Error('El tamaño verificado no coincide con el original en Convex Storage.')
+    }
+    await ctx.db.patch(args.archivoId, {
+      md5: args.md5,
+      sha256: args.sha256,
+      copiadoADriveAt: args.ahora ?? Date.now(),
+    })
+    return null
+  },
+})
+
+/**
+ * Fase 3 — Paso 3 (B1, B3, M4, M5): borrado verificado de binarios originales en `_storage`.
+ * Solo rol `admin` estricto. Exige la lista `verificados` con comprobante de verificación
+ * en Drive por archivo (driveFileId, tamaño, resumen y appProperty `calaireArchivoId`) y
+ * REVALIDA en Convex todas las condiciones de elegibilidad e índices de dominio antes de
+ * invocar `ctx.storage.delete`.
+ * El comprobante es una declaración del servidor Next, autenticada por el secreto de
+ * servidor y el rol admin. Entre comprobar Drive y borrar quedan unos segundos de margen.
+ */
+export const depurarStorageMigrado = mutation({
+  args: {
+    ...servidorArg,
+    antiguedadMinimaDias: v.optional(v.number()),
+    ahora: v.optional(v.number()),
+    verificados: v.array(
+      v.object({
+        archivoId: v.id('archivos'),
+        driveFileId: v.string(),
+        tamanoVerificado: v.number(),
+        md5Verificado: v.optional(v.union(v.string(), v.null())),
+        sha256Verificado: v.optional(v.union(v.string(), v.null())),
+        appPropertyArchivoId: v.string(),
+      }),
+    ),
+    storageIds: v.optional(v.array(v.id('_storage'))),
+    sinBinarioIds: v.optional(v.array(v.id('archivos'))), // Compatibilidad: sin comprobante no autoriza escrituras.
+  },
+  handler: async (ctx, args) => {
+    await exigirServidor(args.servidor)
+    const identity = await requireAdminIdentity(ctx)
+    if (!identityRoles(identity).includes('admin')) {
+      throw new Error('Solo el rol admin puede depurar Convex Storage.')
+    }
+    const antiguedadMinimaDias = args.antiguedadMinimaDias ?? ANTIGUEDAD_MINIMA_DEPURACION_DIAS
+    if (!Number.isFinite(antiguedadMinimaDias) || antiguedadMinimaDias < 1) {
+      throw new Error('antiguedadMinimaDias debe ser un número mayor o igual a 1.')
+    }
+    if (
+      args.verificados.length > MAX_LIMITE_DEPURACION ||
+      (args.storageIds?.length ?? 0) > MAX_LIMITE_DEPURACION ||
+      (args.sinBinarioIds?.length ?? 0) > MAX_LIMITE_DEPURACION
+    ) {
+      throw new Error(`El lote de depuración admite máximo ${MAX_LIMITE_DEPURACION} archivos por invocación.`)
+    }
+    const antiguedadMinimaMs = antiguedadMinimaDias * 24 * 60 * 60 * 1000
+    const now = args.ahora ?? Date.now()
+
+    const borrados: Array<Id<'archivos'>> = []
+    const sinBinarioIds: Array<Id<'archivos'>> = []
+    const rechazadosRevalidacion: Array<{ archivoId: Id<'archivos'>; motivo: string }> = []
+    const omitidos = {
+      sinVerificacion: 0,
+      antiguedadInsuficiente: 0,
+      referenciadoComoUnicoOrigen: 0,
+      tamanoDistinto: 0,
+      sinBinarioStorage: 0,
+    }
+    const porEntidad: Record<string, { elegibles: number; borrados: number; bytes: number }> = {}
+    const comprobados = new Set<Id<'archivos'>>()
+    const objetivos = new Map<Id<'_storage'>, Array<Id<'archivos'>>>()
+    const storageIds = args.storageIds ? new Set(args.storageIds) : null
+    let bytesRecuperables = 0
+
+    for (const item of args.verificados) {
+      const archivo = await ctx.db.get(item.archivoId)
+      if (!esCopiaDriveConResumen(archivo) ||
+        item.driveFileId !== archivo.driveFileId ||
+        item.appPropertyArchivoId !== archivo._id ||
+        item.tamanoVerificado !== archivo.tamano ||
+        !coincidenResumes(archivo.md5, archivo.sha256, item.md5Verificado, item.sha256Verificado)
+      ) {
+        omitidos.sinVerificacion += 1
+        rechazadosRevalidacion.push({ archivoId: item.archivoId, motivo: 'comprobante_invalido' })
+        continue
+      }
+      comprobados.add(archivo._id)
+      if (archivo.storageId && archivo.storageBorradoAt == null && (!storageIds || storageIds.has(archivo.storageId))) {
+        const ids = objetivos.get(archivo.storageId) ?? []
+        ids.push(archivo._id)
+        objetivos.set(archivo.storageId, ids)
+      }
+    }
+
+    for (const [storageId, objetivosIds] of objetivos) {
+      const grupo = await grupoDepuracion(ctx, storageId, now - antiguedadMinimaMs, comprobados)
+      const { motivo } = grupo
+      if (motivo !== null) {
+        for (const archivoId of new Set(objetivosIds)) {
+          if (motivo === 'antiguedad_insuficiente') omitidos.antiguedadInsuficiente += 1
+          else if (motivo === 'tamano_distinto') omitidos.tamanoDistinto += 1
+          else omitidos.referenciadoComoUnicoOrigen += 1
+          rechazadosRevalidacion.push({ archivoId, motivo })
+        }
+        continue
+      }
+
+      if (grupo.meta) {
+        await ctx.storage.delete(storageId)
+        bytesRecuperables += grupo.meta.size
+      }
+      for (const { id, campo } of grupo.referenciasDominio) {
+        await ctx.db.patch(id, { [campo]: null })
+      }
+      for (const archivo of grupo.inactivos) {
+        await ctx.db.patch(archivo._id, { storageId: null, storageBorradoAt: archivo.storageBorradoAt ?? now })
+      }
+      for (const [i, archivo] of grupo.pendientes.entries()) {
+        await ctx.db.patch(archivo._id, { storageBorradoAt: now })
+        if (!grupo.meta) {
+          omitidos.sinBinarioStorage += 1
+          sinBinarioIds.push(archivo._id)
+          continue
+        }
+        borrados.push(archivo._id)
+        const claveEntidad = archivo.entidadTipo ?? 'sin_entidad'
+        const bucket = porEntidad[claveEntidad] ?? { elegibles: 0, borrados: 0, bytes: 0 }
+        bucket.elegibles += 1
+        bucket.borrados += 1
+        if (i === 0) bucket.bytes += grupo.meta.size
+        porEntidad[claveEntidad] = bucket
+      }
+    }
+
+    return { borrados, sinBinarioIds, rechazadosRevalidacion, omitidos, bytesRecuperables, porEntidad }
   },
 })

@@ -4,10 +4,10 @@
 // recibe un enlace de Google Drive. Ni el enlace de trabajo editable (`webUrl`)
 // ni un definitivo que sea enlace externo de Drive se exponen. El participante
 // unicamente ve los archivos que el administrador sube manualmente a la app
-// (Convex storage), que luego se sirven como URL de descarga firmada.
+// (Drive via `/api/archivos` o heredado via proxy del servidor).
 //
-// Estas funciones son puras (sin dependencias de Convex) para poder testearlas.
-// `convex/sgc/drive.ts` las usa y ademas resuelve la URL firmada con `ctx.storage`.
+// Estas funciones evalúan la publicación. `convex/sgc/shared.ts` añade el estado
+// de la ronda y el catálogo de códigos permitidos para las vistas y descargas.
 
 const ESTADOS_NO_PUBLICABLES = new Set(['retirado', 'reemplazado', 'no_aplica'])
 
@@ -25,9 +25,15 @@ export type DriveVisibilityRecurso = {
   definitivo?: DriveVisibilityDefinitivo
 }
 
+export type ActaInicioVisibility = {
+  publicaParticipante?: boolean | null
+  pdfArchivoId?: unknown
+  pdfStorageId?: unknown
+}
+
 /**
  * Un definitivo solo es "archivo subido por el admin" cuando referencia un
- * `storageId` de Convex o un `archivoId` (Drive vía `/api/archivos`, F2). Un definitivo con `webUrl` es un enlace externo de
+ * `storageId` heredado o un `archivoId`. Un definitivo con `webUrl` es un enlace externo de
  * Drive y NO se comparte con el participante.
  */
 export function definitivoEsArchivoSubido(definitivo: DriveVisibilityDefinitivo): boolean {
@@ -43,11 +49,39 @@ export function definitivoEsArchivoSubido(definitivo: DriveVisibilityDefinitivo)
  *  - no es una carpeta,
  *  - el admin lo marco como publicable (`publicaParticipante`),
  *  - su estado no es retirado/reemplazado/no_aplica, y
- *  - tiene un definitivo cargado como archivo en la app (Convex storage).
+ *  - tiene un definitivo cargado como archivo en la app (Drive o heredado).
  */
 export function esRecursoVisibleParaParticipante(recurso: DriveVisibilityRecurso): boolean {
   if (recurso.tipo === 'carpeta') return false
   if (!recurso.publicaParticipante) return false
   if (ESTADOS_NO_PUBLICABLES.has(recurso.estado)) return false
   return definitivoEsArchivoSubido(recurso.definitivo)
+}
+
+/**
+ * Comprueba que el PDF del acta F-PSEA-19 está publicado y vigente.
+ *  - El acta está publicada (`publicaParticipante === true`) y tiene PDF vigente.
+ *  - Si existe el recurso Drive F-PSEA-19 de la ronda, sigue visible para participantes
+ *    (ni retirado, ni `no_aplica`, ni `reemplazado`, ni despublicado, ni sin archivo).
+ */
+export function esActaInicioVisibleParaParticipante(args: {
+  acta: ActaInicioVisibility | null | undefined
+  recursoF19?: DriveVisibilityRecurso | null
+  /**
+   * El definitivo del recurso y el PDF del acta son el mismo binario aunque sus
+   * identificadores difieran (la migración de lo heredado crea un registro por campo).
+   */
+  mismoBinario?: boolean
+}): boolean {
+  const { acta, recursoF19 } = args
+  if (!acta?.publicaParticipante) return false
+  if (!acta.pdfArchivoId && !acta.pdfStorageId) return false
+  if (recursoF19) {
+    if (!esRecursoVisibleParaParticipante(recursoF19)) return false
+    const definitivo = recursoF19.definitivo
+    if (args.mismoBinario) return true
+    if (acta.pdfArchivoId) return definitivo?.archivoId === acta.pdfArchivoId
+    return definitivo?.storageId === acta.pdfStorageId
+  }
+  return true
 }

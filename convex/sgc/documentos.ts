@@ -1,7 +1,8 @@
+import { exigirServidor, servidorArg } from '../archivos/servidor'
 import { paginationOptsValidator } from 'convex/server'
 import { v } from 'convex/values'
 import { canReadDocumentoSgc, DOCUMENTO_SGC_CONTENT_TYPES, requireSgcManage, requireSgcViewerAccess, writeGlobalAudit, normalizeCodigoDocumento, SgcQueryConfig, SgcMutationConfig } from './shared'
-import { urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirMetadatos, MENSAJE_STORAGE_RECHAZADO, vincularArchivo } from '../archivos/vinculo'
 
 const listDocumentosSgcArgs = {
     proceso: v.optional(v.union(v.string(), v.null())),
@@ -93,23 +94,39 @@ export const listDocumentoSgcVersionesConfig = {
   },
 } satisfies SgcQueryConfig<typeof listDocumentoSgcVersionesArgs>
 
-const getDocumentoSgcDownloadUrlArgs = {
+const documentoSgcVersionDescargaArgs = {
   documentoId: v.id('documentosSgc'),
   versionId: v.id('documentoSgcVersiones'),
 }
 
-export const getDocumentoSgcDownloadUrlConfig = {
-  args: getDocumentoSgcDownloadUrlArgs,
-  handler: async (ctx, { documentoId, versionId }) => {
+/** H3 (punto 6): resuelve la versión del documento SGC solo para la ruta proxy de Next. */
+export const getDocumentoSgcVersionDescargaConfig = {
+  args: { ...servidorArg, ...documentoSgcVersionDescargaArgs },
+  handler: async (ctx, { servidor, documentoId, versionId }) => {
+    await exigirServidor(servidor)
     const access = await requireSgcViewerAccess(ctx)
     const documento = await ctx.db.get(documentoId)
     if (!documento || !canReadDocumentoSgc(documento, access)) return null
     const version = await ctx.db.get(versionId)
     if (!version || version.documentoId !== documentoId) return null
-    if (!version?.storageId && !version?.archivoId) return null
-    return urlDeRef(ctx, version)
+    if (version.archivoId) {
+      return {
+        archivoId: version.archivoId,
+        storageUrl: null,
+        nombre: version.fileName ?? `${documento.codigo}.pdf`,
+        mimeType: version.contentType ?? 'application/octet-stream',
+      }
+    }
+    if (!version.storageId) return null
+    const storageUrl = await ctx.storage.getUrl(version.storageId)
+    return {
+      archivoId: null,
+      storageUrl,
+      nombre: version.fileName ?? `${documento.codigo}.pdf`,
+      mimeType: version.contentType ?? 'application/octet-stream',
+    }
   },
-} satisfies SgcQueryConfig<typeof getDocumentoSgcDownloadUrlArgs>
+} satisfies SgcQueryConfig<typeof servidorArg & typeof documentoSgcVersionDescargaArgs>
 
 const upsertDocumentoSgcArgs = {
     documentoId: v.union(v.id('documentosSgc'), v.null()),
@@ -189,13 +206,15 @@ export const registrarDocumentoSgcVersionConfig = {
     if (!documento) throw new Error('Documento SGC no encontrado.')
     const resumen = args.resumenCambios.trim()
     if (!resumen) throw new Error('Registrar una versión exige resumen de cambios.')
-    if (args.storageId && args.archivoId) throw new Error('Indique exactamente un archivo (archivoId o storageId).')
-    if (args.storageId || args.archivoId) {
+    // F4: ningún archivo nuevo en Convex Storage.
+    if (args.storageId) throw new Error(MENSAJE_STORAGE_RECHAZADO)
+    if (args.archivoId) {
       if (!args.fileName || !args.contentType || !args.size) throw new Error('El archivo de versión exige nombre, tipo y tamaño.')
       if (args.size > 10 * 1024 * 1024) throw new Error('El archivo excede el limite de 10 MB.')
       if (!DOCUMENTO_SGC_CONTENT_TYPES.includes(args.contentType as (typeof DOCUMENTO_SGC_CONTENT_TYPES)[number])) {
         throw new Error('Tipo de archivo no permitido para documento SGC.')
       }
+      await exigirMetadatos(ctx, { archivoId: args.archivoId }, { contentType: args.contentType, size: args.size })
     }
     const anteriores = await ctx.db
       .query('documentoSgcVersiones')
@@ -212,7 +231,7 @@ export const registrarDocumentoSgcVersionConfig = {
       fechaVigencia: args.fechaVigencia,
       cambioResumen: resumen,
       resumenCambios: resumen,
-      storageId: args.storageId,
+      storageId: null,
       archivoId: args.archivoId ?? null,
       fileName: args.fileName,
       contentType: args.contentType,

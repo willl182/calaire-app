@@ -7,7 +7,7 @@ import { Alert } from '@/components/ui/Alert'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import { redirectWith } from '../_acciones/comunes'
 import { getParamValue } from '../../../../view-model'
-import { tieneArchivoCampo } from '@/lib/archivo-ref'
+import { exportacionVigente } from '@/lib/archivos'
 import InstrumentosEditor from './InstrumentosEditor'
 import type { Metadata } from 'next'
 
@@ -82,8 +82,8 @@ export default async function InstrumentosRondaPage({ params, searchParams }: {
             coordinadorNombre={relacion.coordinadorNombre}
             observacionDevolucion={relacion.observacionDevolucion}
             canValidate={isAdmin(auth)}
-            hasPdf={tieneArchivoCampo(relacion, 'pdf') && relacion.pdfRevision === relacion.revision}
-            hasXlsx={tieneArchivoCampo(relacion, 'xlsx') && relacion.xlsxRevision === relacion.revision}
+            hasPdf={exportacionVigente({ archivoId: relacion.pdfArchivoId, storageId: relacion.pdfStorageId, revision: relacion.pdfRevision }, relacion.revision)}
+            hasXlsx={exportacionVigente({ archivoId: relacion.xlsxArchivoId, storageId: relacion.xlsxStorageId, revision: relacion.xlsxRevision }, relacion.revision)}
             pdfUrl={pdfUrl}
             xlsxUrl={xlsxUrl}
           />

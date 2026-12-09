@@ -1,10 +1,12 @@
-import { exigirUnaRef, metadatosArchivo, refArchivoArgs, urlDeRef, vincularArchivo } from '../archivos/vinculo'
+import { exigirServidor, servidorArg } from '../archivos/servidor'
+import { exigirArchivoNuevo, exigirMetadatos, refArchivoArgs, retirarArchivoVinculado, urlDeRef, vincularArchivo } from '../archivos/vinculo'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import { requireAdminIdentity, requireIdentity, requireParticipantForRonda, requireParticipantOrAdminForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
+import { certificadoReintentable, programarLoteCertificados } from './certificates'
 
 const classification = v.union(v.literal('satisfactorio'), v.literal('no_satisfactorio'))
 const nullableNumber = v.union(v.number(), v.null())
@@ -69,13 +71,10 @@ export const getEstadoEvaluacionAdmin = query({
     await requireAdminIdentity(ctx)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).unique()
     if (!evaluation) return null
-    return { ...evaluation, informeUrl: await urlDeRef(ctx, { storageId: evaluation.informeStorageId, archivoId: evaluation.informeArchivoId }) }
+    return evaluation
   },
 })
 
-export const generateUploadUrl = mutation({
-  args: {}, handler: async (ctx) => { await requireAdminIdentity(ctx); return ctx.storage.generateUploadUrl() },
-})
 
 export const startDraftImport = mutation({
   args: { rondaId: v.id('rondas'), importToken: v.string(), filasEsperadas: v.number() },
@@ -152,11 +151,13 @@ export const registrarInformeGeneral = mutation({
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', args.rondaId)).unique()
     if (!evaluation || evaluation.estado === 'publicada') throw new ConvexError('Primero importe un borrador no publicado.')
     if (args.contentType !== 'application/pdf' || args.size > 20 * 1024 * 1024) throw new ConvexError('Solo se admite PDF de máximo 20 MB.')
-    exigirUnaRef(args)
-    const metadata = await metadatosArchivo(ctx, args)
-    if (!metadata || metadata.size !== args.size) throw new ConvexError('Archivo de storage inválido.')
+    exigirArchivoNuevo(args)
+    await exigirMetadatos(ctx, args, { contentType: args.contentType, size: args.size }).catch((e: Error) => { throw new ConvexError(e.message) })
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'ptEvaluaciones', entidadId: evaluation._id, rondaId: args.rondaId })
-    await ctx.db.patch(evaluation._id, { informeStorageId: args.storageId ?? null, informeArchivoId: args.archivoId ?? null, informeNombreArchivo: args.nombreArchivo, updatedAt: Date.now(), updatedBy: identity.subject })
+    if (evaluation.informeArchivoId && evaluation.informeArchivoId !== args.archivoId) {
+      await retirarArchivoVinculado(ctx, evaluation.informeArchivoId, { entidadTipo: 'ptEvaluaciones', entidadId: evaluation._id })
+    }
+    await ctx.db.patch(evaluation._id, { informeStorageId: null, informeArchivoId: args.archivoId ?? null, informeNombreArchivo: args.nombreArchivo, updatedAt: Date.now(), updatedBy: identity.subject })
     return null
   },
 })
@@ -178,18 +179,54 @@ export const publicarResultados = mutation({
 })
 
 export const prepareCertificates = internalMutation({
-  args: { rondaId: v.id('rondas'), actor: v.string() },
+  args: { rondaId: v.id('rondas'), actor: v.string(), ahora: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const participants = await ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', args.rondaId)).take(5000)
+    const [ronda, participants] = await Promise.all([
+      ctx.db.get(args.rondaId),
+      ctx.db.query('rondaParticipantes').withIndex('by_ronda', (q) => q.eq('rondaId', args.rondaId)).take(5000),
+    ])
+    if (!ronda) return { programados: 0 }
+    const now = args.ahora ?? Date.now()
+    const certificateIds: Array<Id<'ptCertificados'>> = []
+    const vistos = new Set<Id<'ptCertificados'>>()
     for (const participant of participants) {
       const submissions = await ctx.db.query('enviosPt').withIndex('by_participante', (q) => q.eq('rondaParticipanteId', participant._id)).take(5000)
       if (!submissions.some((row) => row.rondaId === args.rondaId && row.finalSubmittedAt)) continue
       const existing = await ctx.db.query('ptCertificados').withIndex('by_rondaId_and_rondaParticipanteId', (q) => q.eq('rondaId', args.rondaId).eq('rondaParticipanteId', participant._id)).unique()
       if (!existing) {
-        const certificateId = await ctx.db.insert('ptCertificados', { rondaId: args.rondaId, rondaParticipanteId: participant._id, estado: 'pendiente', storageId: null, error: null, intentos: 0, createdAt: Date.now(), createdBy: args.actor, updatedAt: Date.now() })
-        await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.generate, { certificateId })
+        const certificateId = await ctx.db.insert('ptCertificados', { rondaId: args.rondaId, rondaParticipanteId: participant._id, estado: 'pendiente', storageId: null, error: null, intentos: 0, createdAt: now, createdBy: args.actor, updatedAt: now })
+        certificateIds.push(certificateId)
+        vistos.add(certificateId)
+      } else if (certificadoReintentable(existing, now)) {
+        // I4: también reprocesa `fallido`, `pendiente` y `generando` caducados de la ronda.
+        certificateIds.push(existing._id)
+        vistos.add(existing._id)
       }
     }
+    // Incluye también cualquier certificado ya creado en la ronda que esté fallido o atascado.
+    const existentesRonda = await ctx.db.query('ptCertificados').withIndex('by_rondaId', (q) => q.eq('rondaId', args.rondaId)).take(5000)
+    for (const row of existentesRonda) {
+      if (!vistos.has(row._id) && certificadoReintentable(row, now)) {
+        certificateIds.push(row._id)
+        vistos.add(row._id)
+      }
+    }
+    if (!certificateIds.length) return { programados: 0 }
+    // Hito 4: resuelve/reutiliza la carpeta de Drive una sola vez antes del lote
+    // en lugar de depender de un retraso arbitrario entre certificados.
+    if (ronda.certificadosDriveFolderId) {
+      await programarLoteCertificados(ctx, {
+        certificateIds,
+        driveFolderId: ronda.certificadosDriveFolderId,
+        ...(args.ahora !== undefined ? { ahora: args.ahora } : {}),
+      })
+      return { programados: certificateIds.length }
+    }
+    await ctx.scheduler.runAfter(0, internal.pt.certificate_generation.prepareBatch, {
+      rondaId: args.rondaId,
+      certificateIds,
+    })
+    return { programados: certificateIds.length }
   },
 })
 
@@ -297,8 +334,9 @@ export const getMiDesempeno = query({
 })
 
 export const getMiInformeUrl = query({
-  args: { rondaId: v.id('rondas') },
-  handler: async (ctx, { rondaId }) => {
+  args: { ...servidorArg, rondaId: v.id('rondas') },
+  handler: async (ctx, { rondaId, servidor }) => {
+    await exigirServidor(servidor)
     await requireParticipantForRonda(ctx, rondaId)
     const evaluation = await ctx.db.query('ptEvaluaciones').withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId)).unique()
     if (!evaluation || evaluation.estado !== 'publicada' || (!evaluation.informeStorageId && !evaluation.informeArchivoId)) return null

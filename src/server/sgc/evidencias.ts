@@ -46,8 +46,7 @@ export async function crearSerieEvidencia(
 
 export async function registrarEvidenciaVersion(args: {
   serieId: string
-  storageId?: string
-  archivoId?: string
+  archivoId: string
   fileName: string
   contentType: string
   size: number
@@ -57,8 +56,7 @@ export async function registrarEvidenciaVersion(args: {
   await fetchMutation(api.sgc.index.registrarEvidenciaVersion, {
     ...args,
     serieId: args.serieId as Id<'sgcEvidenciaSeries'>,
-    storageId: args.storageId ? (args.storageId as Id<'_storage'>) : undefined,
-    archivoId: args.archivoId ? (args.archivoId as Id<'archivos'>) : undefined,
+    archivoId: args.archivoId as Id<'archivos'>,
   }, { token })
 }
 

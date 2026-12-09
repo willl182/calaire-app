@@ -67,6 +67,9 @@ export async function adminIniciarSubidaArlAction(
   if (!resumen) return { error: 'Participante no encontrado.' }
   const rondaId = resumen.ronda_id
   const ronda = rondaId ? await getRonda(rondaId) : null
+  // Misma regla que `adminReplaceAcompanantes` en `convex/fichas/index.ts` (`assertRondaActiva`).
+  if (!ronda) return { error: 'Ronda no encontrada' }
+  if (ronda.estado !== 'activa') return { error: 'La ronda no está activa y no admite edición' }
   return iniciarSubidaSegura({
     ...meta,
     tiposPermitidos: ['application/pdf'],
@@ -75,7 +78,7 @@ export async function adminIniciarSubidaArlAction(
       visibilidad: 'participante',
       rondaId,
       rondaParticipanteId,
-      ruta: ['Rondas', ronda?.codigo ?? rondaId, 'Fichas', 'Seguridad social y ARL'],
+      ruta: ['Rondas', ronda.codigo, 'Fichas', 'Seguridad social y ARL'],
     },
   })
 }

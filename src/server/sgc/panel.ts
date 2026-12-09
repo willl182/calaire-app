@@ -221,11 +221,6 @@ export async function inicializarPanelSgc(rondaId: string) {
   }, { token })
 }
 
-export async function generateSgcUploadUrl() {
-  const token = await getConvexToken('operar SGC')
-  return fetchMutation(api.sgc.index.generateUploadUrl, {}, { token })
-}
-
 export async function pasarADocumentacionPendiente(rondaId: string) {
   const token = await getConvexToken('operar SGC')
   await fetchMutation(api.sgc.index.transitionRondaToDocumentacionPendiente, {
