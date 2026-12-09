@@ -113,7 +113,7 @@ export default async function RondaPage({
             <div className="mt-6 flex flex-wrap justify-center gap-3">
               {evaluacion.estado === 'publicada' && <a className="btn-primary" href={`/ronda/${codigo}/resultados/informe`}>Descargar informe de resultados</a>}
               <Link className="btn-outline" href="/calendario">Ver calendario</Link>
-              <Link className="btn-outline" href="/mi-dashboard">Documentos de la ronda</Link>
+              <Link className="btn-outline" href="/documentos">Documentos de la ronda</Link>
             </div>
           </div>
         </div>
