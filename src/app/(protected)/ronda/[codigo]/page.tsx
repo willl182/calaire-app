@@ -137,7 +137,21 @@ export default async function RondaPage({
 
     const ficha = await getFichaByRondaParticipante(participantePTResult.data.id)
     if (ficha?.estado !== 'enviado') {
-      redirect(`/ronda/${codigo}/registro`)
+      // Sin ficha enviada no hay captura: se explica en lugar de saltar al formulario de la ficha.
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-surface px-6">
+          <div className="w-full max-w-lg rounded-xl bg-white p-10 text-center shadow">
+            <h2 className="mb-2 text-lg font-semibold text-foreground">Cargar resultados · {ronda.codigo}</h2>
+            <p className="text-sm text-muted">
+              Para cargar resultados primero debe enviar la ficha de registro de esta ronda.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <Link className="btn-primary" href={`/ronda/${codigo}/registro`}>Ir a la ficha</Link>
+              <Link className="btn-outline" href="/mi-dashboard">Volver a mis rondas</Link>
+            </div>
+          </div>
+        </div>
+      )
     }
   }
 

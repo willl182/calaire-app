@@ -23,8 +23,8 @@ function linkClass(active: boolean) {
 
 export function ParticipantTopNav({ hasRondas, cargarHref }: { hasRondas: boolean; cargarHref: string | null }) {
   const pathname = usePathname()
-  const cargarActive = pathname.startsWith('/ronda/')
-  const inicioActive = pathname === '/mi-dashboard' || pathname === '/inicio' || (!cargarHref && cargarActive)
+  const cargarActive = pathname.startsWith('/ronda/') && !pathname.endsWith('/registro')
+  const inicioActive = pathname === '/mi-dashboard' || pathname === '/inicio' || pathname.endsWith('/registro') || (!cargarHref && cargarActive)
   const calendarioActive = pathname.startsWith('/calendario')
   const documentosActive = pathname.startsWith('/documentos')
 
