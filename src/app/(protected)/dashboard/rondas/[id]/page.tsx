@@ -15,7 +15,7 @@ import { getEstadoRondaVisible, type EstadoRondaVisible } from '@/lib/rondas/est
 import { TONO_INSIGNIA } from '@/lib/ui/tonos'
 import { RondaContextNav } from './RondaContextNav'
 import { RondaPageHeader } from './RondaPageHeader'
-import { activarRondaAction, cerrarRondaAction, reabrirRondaAction } from './actions'
+import { activarRondaAction, cerrarDefinitivamenteAction, cerrarRondaAction, reabrirRondaAction } from './actions'
 import { updateRondaBasicInfoAction, updateRondaReplicasAction } from '../../actions'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import type { Metadata } from 'next'
@@ -148,6 +148,33 @@ function AccionesDeEstado({ rondaId, estado }: { rondaId: string; estado: Estado
             Reabrir ronda
           </ConfirmSubmitButton>
         </form>
+      </section>
+    )
+  }
+
+  if (estado === 'documentacion_pendiente') {
+    return (
+      <section aria-labelledby="cerrar-definitivo" className="rounded-xl border-2 border-danger-border bg-[var(--surface-panel)] p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 id="cerrar-definitivo" className="text-lg font-semibold text-[var(--foreground)]">Cerrar definitivamente</h2>
+            <p className="text-sm text-[var(--foreground-muted)]">
+              Pasa la ronda a cerrada. Se puede reabrir después si hace falta.
+            </p>
+          </div>
+          <form action={cerrarDefinitivamenteAction} className="shrink-0">
+            <input type="hidden" name="ronda_id" value={rondaId} />
+            <ConfirmSubmitButton
+              title="Cerrar definitivamente"
+              message="La ronda pasará a cerrada. ¿Desea continuar?"
+              confirmLabel="Cerrar definitivamente"
+              pendingLabel="Cerrando…"
+              className="btn-danger-outline"
+            >
+              Cerrar definitivamente
+            </ConfirmSubmitButton>
+          </form>
+        </div>
       </section>
     )
   }

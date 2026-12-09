@@ -63,15 +63,23 @@ export const getPanelSgcConfig = {
   },
 } satisfies SgcQueryConfig<typeof getPanelSgcArgs>
 
-const transitionRondaToDocumentacionPendienteArgs = { rondaId: v.id('rondas') }
+// Medida temporal (2026-12-09): mientras el expediente por etapas está oculto, la pantalla
+// «Estado» avanza y cierra la ronda con `omitirExpediente: true`, sin exigir sus requisitos.
+// Queda registrado en la auditoría. Sin la bandera se mantienen todas las validaciones.
+const transitionRondaToDocumentacionPendienteArgs = { rondaId: v.id('rondas'), omitirExpediente: v.optional(v.boolean()) }
 
 export const transitionRondaToDocumentacionPendienteConfig = {
   args: transitionRondaToDocumentacionPendienteArgs,
-  handler: async (ctx, { rondaId }) => {
+  handler: async (ctx, { rondaId, omitirExpediente }) => {
     const actor = await requireSgcManage(ctx)
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('La ronda no existe.')
     if (ronda.estado !== 'activa') throw new Error('Solo una ronda activa puede pasar a documentacion pendiente.')
+    if (omitirExpediente) {
+      await ctx.db.patch(rondaId, { estado: 'documentacion_pendiente' })
+      await writeAudit(ctx, { rondaId, actor, evento: 'sgc.ronda.documentacion_pendiente', detalle: 'sin validar expediente (medida temporal)' })
+      return
+    }
     const coverage = await collectCoverage(ctx, rondaId)
     if (coverage.participantesEsperados === 0) throw new Error('Debe identificar participantes esperados.')
     const faltantes = collectChecklistFaltantesDocumentacionPendiente(coverage)
@@ -88,15 +96,20 @@ export const transitionRondaToDocumentacionPendienteConfig = {
   },
 } satisfies SgcMutationConfig<typeof transitionRondaToDocumentacionPendienteArgs>
 
-const transitionRondaToCerradaArgs = { rondaId: v.id('rondas') }
+const transitionRondaToCerradaArgs = { rondaId: v.id('rondas'), omitirExpediente: v.optional(v.boolean()) }
 
 export const transitionRondaToCerradaConfig = {
   args: transitionRondaToCerradaArgs,
-  handler: async (ctx, { rondaId }) => {
+  handler: async (ctx, { rondaId, omitirExpediente }) => {
     const actor = await requireSgcManage(ctx)
     const ronda = await ctx.db.get(rondaId)
     if (!ronda) throw new Error('La ronda no existe.')
     if (ronda.estado !== 'documentacion_pendiente') throw new Error('Solo una ronda en documentacion pendiente puede cerrarse.')
+    if (omitirExpediente) {
+      await ctx.db.patch(rondaId, { estado: 'cerrada' })
+      await writeAudit(ctx, { rondaId, actor, evento: 'sgc.ronda.cerrada', detalle: 'sin validar expediente (medida temporal)' })
+      return
+    }
     const coverage = await collectCoverage(ctx, rondaId)
     const faltantes = collectChecklistFaltantes(coverage)
     const driveCierre = await collectDriveCierreCalidad(ctx, rondaId)

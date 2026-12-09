@@ -226,17 +226,19 @@ export async function inicializarPanelSgc(rondaId: string) {
   }, { token })
 }
 
-export async function pasarADocumentacionPendiente(rondaId: string) {
+export async function pasarADocumentacionPendiente(rondaId: string, opciones: { omitirExpediente?: boolean } = {}) {
   const token = await getConvexToken('operar SGC')
   await fetchMutation(api.sgc.index.transitionRondaToDocumentacionPendiente, {
-    rondaId: rondaId as Id<'rondas'>
+    rondaId: rondaId as Id<'rondas'>,
+    ...(opciones.omitirExpediente ? { omitirExpediente: true } : {}),
   }, { token })
 }
 
-export async function cerrarDocumentalmente(rondaId: string) {
+export async function cerrarDocumentalmente(rondaId: string, opciones: { omitirExpediente?: boolean } = {}) {
   const token = await getConvexToken('operar SGC')
   await fetchMutation(api.sgc.index.transitionRondaToCerrada, {
-    rondaId: rondaId as Id<'rondas'>
+    rondaId: rondaId as Id<'rondas'>,
+    ...(opciones.omitirExpediente ? { omitirExpediente: true } : {}),
   }, { token })
 }
 

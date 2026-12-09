@@ -153,3 +153,21 @@ describe('informe PT publicado en el expediente (EVID-ENVIO)', () => {
     expect(nativos.sinInforme.informePublicado).toBe(false)
   })
 })
+
+describe('cierre sin expediente (medida temporal)', () => {
+  test('sin la bandera exige el expediente; con omitirExpediente avanza y cierra', async () => {
+    const t = convexTest(schema, modules)
+    const rondaId = await seedRonda(t)
+    const admin = t.withIdentity(adminIdentity)
+
+    await expect(admin.mutation(api.sgc.index.transitionRondaToDocumentacionPendiente, { rondaId })).rejects.toThrow()
+
+    await admin.mutation(api.sgc.index.transitionRondaToDocumentacionPendiente, { rondaId, omitirExpediente: true })
+    expect((await t.run((ctx) => ctx.db.get(rondaId)))?.estado).toBe('documentacion_pendiente')
+
+    await expect(admin.mutation(api.sgc.index.transitionRondaToCerrada, { rondaId })).rejects.toThrow()
+
+    await admin.mutation(api.sgc.index.transitionRondaToCerrada, { rondaId, omitirExpediente: true })
+    expect((await t.run((ctx) => ctx.db.get(rondaId)))?.estado).toBe('cerrada')
+  })
+})

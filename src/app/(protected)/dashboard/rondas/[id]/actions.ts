@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache'
 
 import { requireAuth, isAdmin } from '@/server/auth'
 import { getRonda, transitionRondaEstado } from '@/server/rondas'
-import { pasarADocumentacionPendiente, reabrirRondaSgc } from '@/server/sgc'
+import { cerrarDocumentalmente, pasarADocumentacionPendiente, reabrirRondaSgc } from '@/server/sgc'
 
 function pageUrl(rondaId: string) {
   return `/dashboard/rondas/${rondaId}`
@@ -77,7 +77,8 @@ export async function cerrarRondaAction(formData: FormData) {
       throw new Error('Solo una ronda activa puede pasar a documentacion pendiente.')
     }
 
-    await pasarADocumentacionPendiente(rondaId)
+    // Medida temporal: el expediente por etapas está oculto y no se exige.
+    await pasarADocumentacionPendiente(rondaId, { omitirExpediente: true })
 
     revalidatePath(pageUrl(rondaId))
     targetUrl = successUrl(rondaId, 'Ronda enviada a documentacion pendiente.')
@@ -119,5 +120,21 @@ export async function reabrirRondaAction(formData: FormData) {
     targetUrl = errorUrl(rondaId, msg)
   }
 
+  redirect(targetUrl)
+}
+
+/** Medida temporal: cierra definitivamente una ronda en documentación pendiente sin exigir el expediente. */
+export async function cerrarDefinitivamenteAction(formData: FormData) {
+  await requireAdmin()
+  const rondaId = parseText(formData, 'ronda_id')
+  let targetUrl = errorUrl(rondaId, 'Error al cerrar la ronda.')
+  try {
+    if (!rondaId) throw new Error('Datos incompletos.')
+    await cerrarDocumentalmente(rondaId, { omitirExpediente: true })
+    revalidatePath(pageUrl(rondaId))
+    targetUrl = successUrl(rondaId, 'Ronda cerrada.')
+  } catch (err) {
+    targetUrl = errorUrl(rondaId, err instanceof Error ? err.message : 'Error al cerrar la ronda.')
+  }
   redirect(targetUrl)
 }
