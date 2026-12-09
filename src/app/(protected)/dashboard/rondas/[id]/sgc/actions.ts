@@ -51,3 +51,8 @@ export {
   crearCasoSgcAction,
   actualizarCasoSgcAction,
 } from './_acciones/casos'
+export {
+  agregarFechaAction,
+  guardarFechaAction,
+  cargarActaPdfAction,
+} from './_acciones/fechas-acta'
