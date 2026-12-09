@@ -29,6 +29,26 @@ async function getLatestFichaByRondaParticipante(
   return fichas[0] ?? null
 }
 
+/**
+ * Ficha más reciente del mismo usuario en otra ronda (prefiere una enviada): sus datos base
+ * (laboratorio, contacto, analizadores e instrumentos) se reutilizan al crear una ficha nueva.
+ */
+async function getFichaPreviaDelUsuario(ctx: MutationCtx, participante: Doc<'rondaParticipantes'>) {
+  const otros = await ctx.db
+    .query('rondaParticipantes')
+    .withIndex('by_user', (q) => q.eq('workosUserId', participante.workosUserId))
+    .take(100)
+  let mejor: Doc<'fichasRegistro'> | null = null
+  for (const otro of otros) {
+    if (otro._id === participante._id) continue
+    const ficha = await getLatestFichaByRondaParticipante(ctx, otro._id)
+    if (!ficha) continue
+    const rank = (f: Doc<'fichasRegistro'>) => (f.estado === 'enviado' ? 1 : 0)
+    if (!mejor || rank(ficha) > rank(mejor) || (rank(ficha) === rank(mejor) && ficha.updatedAt > mejor.updatedAt)) mejor = ficha
+  }
+  return mejor
+}
+
 async function getDirectorioById(
   ctx: QueryCtx | MutationCtx,
   directorioParticipanteId: Id<'directorioParticipantes'> | null | undefined
@@ -274,18 +294,20 @@ export const getOrCreateFicha = mutation({
     if (existing) return existing._id
 
     const directorio = await getDirectorioById(ctx, participante.directorioParticipanteId)
+    // Datos base reutilizables: los de la ficha previa del mismo usuario y, si faltan, el directorio.
+    const previa = await getFichaPreviaDelUsuario(ctx, participante)
     const now = Date.now()
     const insertedId = await ctx.db.insert('fichasRegistro', {
       rondaParticipanteId,
       directorioParticipanteId: participante.directorioParticipanteId ?? null,
-      nitLaboratorio: directorio?.nit ?? null,
-      correoLaboratorio: directorio?.correo ?? participante.email ?? null,
-      nombreLaboratorio: directorio?.nombreLaboratorio ?? null,
-      nombreResponsable: directorio?.nombreResponsable ?? null,
-      cargo: directorio?.cargo ?? null,
-      ciudad: directorio?.ciudad ?? null,
-      departamento: directorio?.departamento ?? null,
-      telefono: directorio?.telefono ?? null,
+      nitLaboratorio: previa?.nitLaboratorio ?? directorio?.nit ?? null,
+      correoLaboratorio: previa?.correoLaboratorio ?? directorio?.correo ?? participante.email ?? null,
+      nombreLaboratorio: previa?.nombreLaboratorio ?? directorio?.nombreLaboratorio ?? null,
+      nombreResponsable: previa?.nombreResponsable ?? directorio?.nombreResponsable ?? null,
+      cargo: previa?.cargo ?? directorio?.cargo ?? null,
+      ciudad: previa?.ciudad ?? directorio?.ciudad ?? null,
+      departamento: previa?.departamento ?? directorio?.departamento ?? null,
+      telefono: previa?.telefono ?? directorio?.telefono ?? null,
       estacionamiento: false,
       decDatosCorrectos: false,
       decAceptaCondiciones: false,
@@ -296,6 +318,18 @@ export const getOrCreateFicha = mutation({
       createdAt: now,
       updatedAt: now,
     })
+    if (previa) {
+      const analizadores = await ctx.db.query('fichasAnalizadores').withIndex('by_ficha', (q) => q.eq('fichaId', previa._id)).collect()
+      for (const { _id, _creationTime, fichaId, ...analizador } of analizadores) {
+        void _id; void _creationTime; void fichaId
+        await ctx.db.insert('fichasAnalizadores', { ...analizador, fichaId: insertedId })
+      }
+      const instrumentos = await ctx.db.query('fichasInstrumentos').withIndex('by_ficha', (q) => q.eq('fichaId', previa._id)).collect()
+      for (const { _id, _creationTime, fichaId, ...instrumento } of instrumentos) {
+        void _id; void _creationTime; void fichaId
+        await ctx.db.insert('fichasInstrumentos', { ...instrumento, fichaId: insertedId })
+      }
+    }
     const inserted = await getLatestFichaByRondaParticipante(ctx, rondaParticipanteId)
     return inserted?._id ?? insertedId
   },

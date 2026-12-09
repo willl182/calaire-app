@@ -580,3 +580,39 @@ test('fichas rechaza creacion en borrador y cerrada', async () => {
     rondaParticipanteId: ids.participanteCerrada,
   })).rejects.toThrow(/no está activa/)
 })
+
+test('la ficha de una ronda nueva reutiliza los datos base de la ficha previa del mismo usuario', async () => {
+  const t = convexTest(schema, modules)
+  const ids = await t.run(async (ctx) => {
+    const now = Date.now()
+    const r1 = await ctx.db.insert('rondas', { codigo: 'R-BASE-1', nombre: 'Base 1', estado: 'cerrada', createdAt: now })
+    const r2 = await ctx.db.insert('rondas', { codigo: 'R-BASE-2', nombre: 'Base 2', estado: 'activa', createdAt: now })
+    const p1 = await ctx.db.insert('rondaParticipantes', { rondaId: r1, workosUserId: 'u-base', email: 'base@lab.test', invitadoAt: now, participantProfile: 'member' })
+    const p2 = await ctx.db.insert('rondaParticipantes', { rondaId: r2, workosUserId: 'u-base', email: 'base@lab.test', invitadoAt: now, participantProfile: 'member' })
+    const f1 = await ctx.db.insert('fichasRegistro', {
+      rondaParticipanteId: p1, nitLaboratorio: '900.1', nombreLaboratorio: 'Lab Base', nombreResponsable: 'Ana', telefono: '300',
+      transporte: 'propio', estacionamiento: true, decDatosCorrectos: true, decAceptaCondiciones: true, decCompromisos: true,
+      decFirmaAutorizada: true, estado: 'enviado', createdAt: now, updatedAt: now,
+    })
+    await ctx.db.insert('fichasAnalizadores', {
+      fichaId: f1, sortOrder: 1, analito: 'O3', fabricante: 'Teledyne', modelo: 'T400', numeroSerie: 'S1', metodoEpa: 'EQOA',
+      tipoVerificacion: 'calibracion', incertidumbreDeclarada: '2%', unidadSalida: 'ppb',
+    })
+    await ctx.db.insert('fichasInstrumentos', { fichaId: f1, sortOrder: 1, equipo: 'Registrador', marcaModelo: 'X', numeroSerie: 'I1', cantidad: 1 })
+    return { p2 }
+  })
+  const asParticipant = t.withIdentity({ subject: 'u-base' })
+
+  const fichaId = await asParticipant.mutation(api.fichas.index.getOrCreateFicha, { rondaParticipanteId: ids.p2 })
+  const { ficha, analizadores, instrumentos } = await t.run(async (ctx) => ({
+    ficha: await ctx.db.get(fichaId),
+    analizadores: await ctx.db.query('fichasAnalizadores').withIndex('by_ficha', (q) => q.eq('fichaId', fichaId)).collect(),
+    instrumentos: await ctx.db.query('fichasInstrumentos').withIndex('by_ficha', (q) => q.eq('fichaId', fichaId)).collect(),
+  }))
+  expect(ficha).toMatchObject({ nitLaboratorio: '900.1', nombreLaboratorio: 'Lab Base', nombreResponsable: 'Ana', telefono: '300', estado: 'borrador' })
+  // Logística y declaraciones son de cada ronda: no se copian.
+  expect(ficha?.transporte).toBeUndefined()
+  expect(ficha?.decDatosCorrectos).toBe(false)
+  expect(analizadores.map((a) => a.modelo)).toEqual(['T400'])
+  expect(instrumentos.map((i) => i.numeroSerie)).toEqual(['I1'])
+})
