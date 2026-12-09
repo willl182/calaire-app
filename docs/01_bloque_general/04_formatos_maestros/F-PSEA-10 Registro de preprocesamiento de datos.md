@@ -20,15 +20,29 @@ El registro debe permitir reconstruir que archivo entro, que version del aplicat
 
 ## Alcance
 
-Aplica a toda ejecucion de preprocesamiento ejecutada sobre datos de participantes o datos tecnicos de ronda antes de producir:
+Aplica a toda ejecucion de preprocesamiento realizada sobre los datos de participantes o los datos tecnicos de la ronda antes de producir:
 
-- dataset oficial consolidado;
+- conjunto de datos oficial consolidado;
 - datos preprocesados de homogeneidad;
 - datos preprocesados de estabilidad;
 - archivos listos para calculo estadistico;
 - insumos del informe final.
 
 No sustituye el procedimiento estadistico (`P-PSEA-07`) ni el instructivo de uso de `pt_app` (`I-PSEA-04`). Este formato registra la evidencia de una ejecucion especifica.
+
+---
+
+## Documentos de referencia
+
+- F-PSEA-09 Datos de participantes exportados para analisis PT
+- I-PSEA-04 Preprocesador pt_app
+- P-PSEA-07 Diseno estadistico
+- F-PSEA-11A Datos preprocesados de homogeneidad
+- F-PSEA-11B Datos preprocesados de estabilidad
+- F-PSEA-11C Resultados de homogeneidad
+- F-PSEA-11D Resultados de estabilidad
+- F-PSEA-12 Datos oficiales consolidados para evaluacion de aptitud
+- F-PSEA-13 Informe final de resultados
 
 ---
 
@@ -43,9 +57,9 @@ No sustituye el procedimiento estadistico (`P-PSEA-07`) ni el instructivo de uso
 | `input_rows` | Numero de registros recibidos. |
 | `input_columns` | Columnas recibidas. |
 | `pt_app_version` | Version de `pt_app` usada. |
-| `preprocessor_version` | Version del modulo/preprocesador si difiere de la app. |
+| `preprocessor_version` | Version del modulo o preprocesador si difiere de la del aplicativo. |
 | `executed_at` | Fecha y hora de ejecucion. |
-| `executed_by` | Responsable de ejecucion. |
+| `executed_by` | Responsable de la ejecucion. |
 
 ---
 
@@ -80,13 +94,13 @@ El registro debe indicar las reglas aplicadas, incluyendo:
 | `excluded_rows` | Numero de filas excluidas. |
 | `warning_count` | Numero de advertencias generadas. |
 | `error_count` | Numero de errores bloqueantes. |
-| `ruleset_version` | Version de reglas aplicadas. |
+| `ruleset_version` | Version de las reglas aplicadas. |
 | `output_files` | Archivo(s) generados. |
 | `output_hash` | Identificador de integridad de salida si aplica. |
 | `status` | `aprobado`, `con observaciones`, `rechazado`. |
-| `reviewed_by` | Responsable de revision tecnica si aplica. |
-| `approved_by` | Responsable de aprobacion si aplica. |
-| `observations` | Observaciones de ejecucion. |
+| `reviewed_by` | Responsable de la revision tecnica si aplica. |
+| `approved_by` | Responsable de la aprobacion si aplica. |
+| `observations` | Observaciones de la ejecucion. |
 
 ---
 
@@ -116,7 +130,7 @@ El preprocesamiento puede generar:
 - `F-PSEA-11B` Datos preprocesados de estabilidad;
 - archivos de log;
 - reporte de validacion;
-- tabla de exclusiones/correcciones;
+- tabla de exclusiones y correcciones;
 - insumos para `F-PSEA-13` Informe final de resultados.
 
 ---
@@ -126,22 +140,9 @@ El preprocesamiento puede generar:
 `F-PSEA-10` se considera aprobado cuando:
 
 1. el archivo de entrada esta identificado y trazado;
-2. la version de `pt_app` y del preprocesador fue registrada;
+2. las versiones de `pt_app` y del preprocesador fueron registradas;
 3. las reglas aplicadas quedaron documentadas;
 4. las exclusiones o correcciones tienen justificacion;
 5. los archivos de salida fueron generados e identificados;
 6. no hay errores bloqueantes;
 7. el responsable tecnico aprueba la ejecucion o documenta observaciones.
-
----
-
-## Relacion documental
-
-| Documento | Relacion |
-|---|---|
-| `F-PSEA-09` | Entrada oficial exportada desde `calaire-app`. |
-| `I-PSEA-04` | Instructivo operativo para ejecutar el preprocesador de `pt_app`. |
-| `P-PSEA-07` | Procedimiento de diseno estadistico y reglas tecnicas aplicables. |
-| `F-PSEA-11A-D` | Salidas relacionadas con homogeneidad y estabilidad. |
-| `F-PSEA-12` | Salida consolidada para evaluacion de aptitud. |
-| `F-PSEA-13` | Informe final que consume resultados procesados. |

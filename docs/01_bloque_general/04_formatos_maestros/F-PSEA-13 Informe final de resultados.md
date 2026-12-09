@@ -67,9 +67,9 @@ El documento base identificado contiene, entre otros elementos:
 | `F-PSEA-04` | Participantes, equipos e instrumentos. |
 | `F-PSEA-07` | Niveles y valores del item. |
 | `F-PSEA-11` | Homogeneidad y estabilidad. |
-| `F-PSEA-12` | Dataset oficial consolidado. |
+| `F-PSEA-12` | Conjunto de datos oficial consolidado. |
 | `P-PSEA-07` | Metodo estadistico y criterios de decision. |
-| `P-PSEA-09` | Procedimiento de generacion/emision del informe. |
+| `P-PSEA-09` | Procedimiento de generacion y emision del informe. |
 | `P-PSEA-16` | Control de valores sensibles. |
 | `P-PSEA-19` | Confidencialidad operativa. |
 
@@ -79,7 +79,7 @@ El documento base identificado contiene, entre otros elementos:
 
 - El informe debe usar codigos anonimizados de laboratorio.
 - Los resultados preliminares no deben emitirse como version final.
-- Todo cambio posterior a la aprobacion debe generar nueva version.
+- Todo cambio posterior a la aprobacion debe generar una nueva version.
 - Las tablas de resultados deben ser trazables a `F-PSEA-12`.
 - Las conclusiones sobre H/E deben ser trazables a `F-PSEA-11`.
 - Los casos de queja, NC o apelacion solo se incluyen si aplican y si estan cerrados o claramente identificados.
@@ -92,8 +92,8 @@ El documento base identificado contiene, entre otros elementos:
 
 1. contiene identificacion de ronda, proveedor, fecha y version;
 2. incluye metodologia y normas de referencia;
-3. reporta participantes de forma anonimizada;
-4. incorpora niveles, H/E, dataset oficial y resultados;
+3. reporta a los participantes de forma anonimizada;
+4. incorpora niveles, H/E, conjunto de datos oficial y resultados;
 5. presenta evaluacion de desempeno y conclusiones;
-6. fue revisado y aprobado por responsables autorizados;
-7. queda emitido por canal controlado segun `P-PSEA-05` y `P-PSEA-09`.
+6. ha sido revisado y aprobado por los responsables autorizados;
+7. se emite por un canal controlado segun `P-PSEA-05` y `P-PSEA-09`.

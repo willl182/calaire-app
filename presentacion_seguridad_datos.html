@@ -1,0 +1,139 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CALAIRE-EA · Confidencialidad de la información</title>
+<style>
+@font-face{font-family:Geist;src:url(src/app/fonts/Geist-latin.woff2) format("woff2");font-weight:100 900}
+*{box-sizing:border-box}
+body{max-width:960px;margin:40px auto;padding:0 20px;background:#E8EAED}
+.deck{font-family:Geist,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#111827;line-height:1.45}
+.slide{display:none;flex-direction:column;background:#FBFBFA;border:1px solid #D1D5DB;border-top:5px solid #FDB913;border-radius:10px;padding:22px 30px 16px;min-height:560px}
+.slide.on{display:flex}
+.brand{display:flex;align-items:center;gap:14px;padding-bottom:14px;margin-bottom:18px;border-bottom:1px solid #E5E7EB}
+.brand img{height:38px;width:auto;display:block}
+.brand div{padding-left:14px;border-left:1px solid #D1D5DB;line-height:1.25}
+.brand strong{display:block;font-size:14px;letter-spacing:.02em}
+.brand span{font-size:12px;color:#525B68}
+.k{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#8A6100;margin:0 0 8px}
+.k:before{content:"";width:24px;height:3px;background:#FDB913}
+h2{font-size:25px;line-height:1.18;margin:0 0 8px;font-weight:700;letter-spacing:-.015em}
+.cover h2{font-size:34px;letter-spacing:-.03em;max-width:18ch;margin-top:14px}
+.lead{font-size:15px;color:#525B68;margin:0 0 18px;max-width:66ch}
+ul{margin:0;padding:0;list-style:none;display:grid;gap:11px}
+li{font-size:15px;padding-left:20px;position:relative}
+li:before{content:"";position:absolute;left:2px;top:.5em;width:8px;height:8px;background:#FDB913}
+b{font-weight:650}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:auto}
+.box{border:1px solid #D1D5DB;border-left:4px solid #FDB913;border-radius:8px;padding:14px 16px;background:#F5F6F7}
+.box .n{font-size:12px;color:#525B68}
+.box .t{font-size:17px;font-weight:650;margin:2px 0 4px}
+.box .d{font-size:14px;color:#525B68}
+.shot{display:grid;grid-template-columns:5fr 6fr;gap:22px;align-items:start}
+.shot img{width:100%;display:block;border:1px solid #D1D5DB;border-radius:8px}
+.cap{font-size:12px;color:#525B68;margin:6px 0 0}
+.shot li{font-size:14px}
+.who{margin-top:16px;padding:12px 14px;background:#F5F5F0;border:1px solid #E5E7EB;border-radius:8px;font-size:13.5px}
+.who p{margin:0 0 8px;color:#525B68}
+.who span{display:inline-block;margin:0 6px 6px 0;padding:3px 10px;border:1px solid #D1D5DB;border-radius:999px;background:#FBFBFA;font-weight:600;font-size:13px}
+.who i{font-style:normal;font-weight:400;color:#525B68;font-size:12px}
+.deny{font-size:14px;background:#FEF3F2;border:1px solid #F4B7B2;border-radius:8px;padding:12px 14px;margin:0 0 16px}
+.deny .no{color:#B42318;font-weight:650}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:auto}
+th,td{text-align:left;padding:7px 8px;border-top:1px solid #E5E7EB;vertical-align:top}
+th{font-weight:650;color:#525B68;font-size:12px;border-top:0;background:#F5F5F0}
+td:first-child{font-weight:650;white-space:nowrap}
+h3{font-size:14px;margin:20px 0 10px;font-weight:700}
+.foot{display:flex;justify-content:space-between;gap:12px;margin-top:auto;padding-top:14px;font-size:11.5px;color:#525B68}
+.row+.foot,table+.foot{margin-top:16px}
+.nav{display:flex;align-items:center;gap:10px;margin-top:12px}
+.nav button{font:inherit;font-size:14px;padding:6px 14px;border-radius:8px;border:1px solid #9CA3AF;background:#FBFBFA;color:#111827;cursor:pointer}
+.nav button:disabled{opacity:.4;cursor:default}
+@media(max-width:560px){.row,.shot{grid-template-columns:1fr}.slide{padding:18px}h2{font-size:21px}.cover h2{font-size:26px}}
+@media print{body{background:none;margin:0}.slide{display:flex;break-inside:avoid;margin-bottom:14px}.nav{display:none}}
+</style></head><body>
+<div class="deck" id="deck">
+
+<section class="slide cover on">
+<div class="brand"><img src="docs/presentacion_img/logo-unal.png" alt="Universidad Nacional de Colombia"><div><strong>CALAIRE-EA</strong><span>Ensayos de Aptitud · Laboratorio CALAIRE</span></div></div>
+<p class="k">Aplicativo calaire-app</p>
+<h2>Confidencialidad de la información de los participantes</h2>
+<p class="lead">La norma ISO/IEC 17043 exige que la identidad y la información de cada participante sean confidenciales y accesibles únicamente al personal que opera el esquema. El aplicativo lo garantiza en dos pasos, que se aplican a cada solicitud.</p>
+<div class="row">
+<div class="box"><div class="n">Paso 1 · WorkOS</div><div class="t">Identificar al usuario</div><div class="d">Un proveedor especializado confirma quién inicia sesión.</div></div>
+<div class="box"><div class="n">Paso 2 · calaire-app</div><div class="t">Entregar solo lo que le corresponde</div><div class="d">El servidor comprueba, en cada consulta, que la información solicitada pertenece a ese usuario.</div></div>
+</div>
+<div class="foot"><span>Universidad Nacional de Colombia · Sede Medellín</span><span>1 / 5</span></div>
+</section>
+
+<section class="slide">
+<div class="brand"><img src="docs/presentacion_img/logo-unal.png" alt="Universidad Nacional de Colombia"><div><strong>CALAIRE-EA</strong><span>Ensayos de Aptitud · Laboratorio CALAIRE</span></div></div>
+<p class="k">Paso 1 · Identificación</p>
+<h2>WorkOS: qué es y por qué se utiliza</h2>
+<p class="lead">WorkOS es una empresa dedicada al inicio de sesión y la gestión de usuarios para aplicaciones. calaire-app le delega esa función en lugar de desarrollarla por cuenta propia.</p>
+<div class="shot">
+<div><img src="docs/presentacion_img/workos-authkit.png" alt="Página de AuthKit, el servicio de inicio de sesión de WorkOS"><p class="cap">AuthKit, el servicio de inicio de sesión de WorkOS (workos.com/authkit).</p></div>
+<ul>
+<li><b>Las contraseñas no pasan por calaire-app.</b> El usuario inicia sesión en la página de WorkOS; el aplicativo no las recibe ni las almacena.</li>
+<li><b>Se basa en estándares abiertos de la industria</b> (OAuth 2.0, OpenID Connect, SAML), los mismos que utilizan Google y Microsoft; no es un mecanismo propio ni cerrado.</li>
+<li><b>Es compatible con cuentas de Google y Microsoft.</b> Cada laboratorio puede ingresar con su cuenta institucional.</li>
+<li><b>Es un servicio auditado por terceros:</b> certificación SOC 2 Tipo 2, cumplimiento de GDPR, pruebas de penetración anuales y auditorías externas de código.</li>
+<li><b>No tiene costo para el proyecto.</b> El servicio es gratuito hasta un millón de usuarios, muy por encima del número de participantes de los ensayos.</li>
+</ul>
+</div>
+<div class="who"><p>Lo utilizan más de 3.000 empresas, entre ellas:</p><span>OpenAI <i>ChatGPT</i></span><span>Anthropic <i>Claude</i></span><span>Stack Overflow</span><span>Indeed <i>empleo</i></span><span>Prezi <i>presentaciones</i></span><span>Perplexity <i>buscador con IA</i></span><span>Loom <i>video</i></span><span>Snowflake <i>datos</i></span><span>Postman</span><span>Webflow</span></div>
+<div class="foot"><span>Fuente: workos.com (páginas de AuthKit, seguridad y clientes)</span><span>2 / 5</span></div>
+</section>
+
+<section class="slide">
+<div class="brand"><img src="docs/presentacion_img/logo-unal.png" alt="Universidad Nacional de Colombia"><div><strong>CALAIRE-EA</strong><span>Ensayos de Aptitud · Laboratorio CALAIRE</span></div></div>
+<p class="k">Paso 1 · Identificación</p>
+<h2>Cómo se conecta WorkOS con calaire-app</h2>
+<p class="lead">Al iniciar sesión, WorkOS entrega al aplicativo una constancia digital de quién es el usuario. Esa constancia acompaña cada solicitud de información.</p>
+<ul>
+<li><b>La constancia está firmada digitalmente por WorkOS</b> y tiene una vigencia corta, tras la cual debe renovarse.</li>
+<li><b>El servidor de datos verifica la firma en cada solicitud.</b> Una constancia alterada, o que no provenga de WorkOS, es rechazada.</li>
+<li><b>El rol del usuario forma parte de la constancia firmada.</b> El rol de administrador se asigna en WorkOS; el usuario no puede modificarlo desde su equipo.</li>
+<li><b>Sin sesión iniciada no se muestra información.</b> El aplicativo redirige al inicio de sesión.</li>
+</ul>
+<div class="foot"><span>Universidad Nacional de Colombia · Sede Medellín</span><span>3 / 5</span></div>
+</section>
+
+<section class="slide">
+<div class="brand"><img src="docs/presentacion_img/logo-unal.png" alt="Universidad Nacional de Colombia"><div><strong>CALAIRE-EA</strong><span>Ensayos de Aptitud · Laboratorio CALAIRE</span></div></div>
+<p class="k">Paso 2 · Acceso</p>
+<h2>Cada participante accede únicamente a su información</h2>
+<p class="lead">Cada cupo de una ronda queda asociado a la cuenta de WorkOS del laboratorio participante. Antes de entregar cualquier dato, el servidor comprueba esa asociación entre ronda y usuario.</p>
+<div class="deny">Solicitud de un laboratorio sobre una ronda en la que no participa:<br><span class="no">«No tiene acceso a esta ronda.»</span></div>
+<p class="lead" style="margin-bottom:10px">La comprobación se hace en el servidor, no en la pantalla: se aplica igualmente si se modifica la dirección de la página o se consulta el servidor de forma directa.</p>
+<table>
+<tr><th>Perfil</th><th>A qué tiene acceso</th></tr>
+<tr><td>Participante</td><td>Únicamente a sus rondas, su ficha de registro, sus resultados y sus documentos</td></tr>
+<tr><td>Administrador</td><td>A toda la información; es el único que puede publicar</td></tr>
+</table>
+<div class="foot"><span>Universidad Nacional de Colombia · Sede Medellín</span><span>4 / 5</span></div>
+</section>
+
+<section class="slide">
+<div class="brand"><img src="docs/presentacion_img/logo-unal.png" alt="Universidad Nacional de Colombia"><div><strong>CALAIRE-EA</strong><span>Ensayos de Aptitud · Laboratorio CALAIRE</span></div></div>
+<p class="k">Comprobación</p>
+<h2>Cómo se comprueba que funciona</h2>
+<p class="lead">El aplicativo incluye pruebas automáticas que intentan, a propósito, acceder a información ajena, y confirman que el intento es rechazado. Se repiten cada vez que se modifica el aplicativo; si alguna falla, el cambio no se publica.</p>
+<ul>
+<li>Consultar información sin haber iniciado sesión: <b>rechazado</b></li>
+<li>Un participante intenta ver una ronda en la que no participa: <b>rechazado</b></li>
+<li>Un participante intenta ver las rondas de otro usuario: <b>rechazado</b></li>
+<li>Un usuario sin rol de administrador intenta usar funciones de administración: <b>rechazado</b></li>
+</ul>
+<h3>Dos aclaraciones</h3>
+<ul>
+<li>El personal del proveedor del ensayo sí tiene acceso a la información de todos los participantes, porque lo requiere para operar el esquema.</li>
+<li>La seguridad de cada cuenta depende también de que el laboratorio proteja su correo y su contraseña.</li>
+</ul>
+<div class="foot"><span>Universidad Nacional de Colombia · Sede Medellín</span><span>5 / 5</span></div>
+</section>
+
+<div class="nav"><button id="p">← Anterior</button><button id="n">Siguiente →</button></div>
+</div>
+<script>
+(function(){var s=[].slice.call(document.querySelectorAll('.slide')),i=0,p=document.getElementById('p'),n=document.getElementById('n');
+function go(k){i=Math.max(0,Math.min(s.length-1,k));s.forEach(function(e,j){e.classList.toggle('on',j===i)});p.disabled=i===0;n.disabled=i===s.length-1}
+p.onclick=function(){go(i-1)};n.onclick=function(){go(i+1)};
+document.addEventListener('keydown',function(e){if(e.key==='ArrowRight')go(i+1);if(e.key==='ArrowLeft')go(i-1)});go(0)})();
+</script></body></html>

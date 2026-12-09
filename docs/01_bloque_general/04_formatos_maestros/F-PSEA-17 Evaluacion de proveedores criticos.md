@@ -25,10 +25,18 @@ Este registro aplica a:
 No incluye:
 
 - Compras generales o servicios administrativos que no afecten la validez del EA.
-- Evaluacion de competencia del personal interno (eso es `F-PSEA-16`).
+- Evaluacion de competencia del personal interno (documentada en `F-PSEA-16`).
 - Gestion de contratos o acuerdos de confidencialidad, aunque si los referencia.
 
-## 3. Responsable funcional
+## 3. Documentos de referencia
+
+- P-PSEA-21 Proveedores criticos del PEA
+- P-PSEA-20 Competencia y autorizacion operativa del PEA
+- P-PSEA-06 Preparacion y control del item de ensayo gaseoso
+- P-PSEA-07 Diseno estadistico
+- F-PSEA-07 Preparacion y control del item
+
+## 4. Responsable funcional
 
 | Rol | Responsabilidad |
 |---|---|
@@ -37,7 +45,7 @@ No incluye:
 | Responsable de calidad | Verificar que la evaluacion cumpla los requisitos de `P-PSEA-21` y los limites de tercerizacion de ISO/IEC 17043. |
 | Alta direccion del PEA | Aprobar la lista de proveedores criticos y las decisiones de rechazo. |
 
-## 4. Momento de uso
+## 5. Momento de uso
 
 - Antes de contratar o aprobar un nuevo proveedor critico.
 - Durante la reevaluacion periodica de proveedores aprobados.
@@ -45,7 +53,7 @@ No incluye:
 - Al actualizar la lista de proveedores criticos del PEA.
 - Antes de utilizar un proveedor en la preparacion del item de ensayo (`P-PSEA-06`).
 
-## 5. Campos minimos
+## 6. Campos minimos
 
 | Campo | Descripcion |
 |---|---|
@@ -64,7 +72,7 @@ No incluye:
 | Limitaciones | Restricciones de tercerizacion segun ISO/IEC 17043. |
 | Observaciones | Notas sobre riesgos, acciones correctivas o condiciones especiales. |
 
-## 6. Controles de calidad
+## 7. Controles de calidad
 
 - Los criterios de evaluacion deben estar definidos en `P-PSEA-21` y ser acordes al riesgo del servicio.
 - La trazabilidad de productos criticos (cilindros, calibradores) debe verificarse antes de la aprobacion.
@@ -72,16 +80,6 @@ No incluye:
 - Los proveedores suspendidos o rechazados deben quedar claramente identificados para evitar su uso.
 - Se debe respetar el alcance de tercerizacion permitido por ISO/IEC 17043.
 - Los cambios de proveedor critico deben evaluarse antes de afectar la preparacion del item de ensayo.
-
-## 7. Relaciones documentales
-
-| Codigo | Relacion | Tipo de vinculo |
-|---|---|---|
-| `P-PSEA-21` | Procedimiento de proveedores criticos del PEA. | Obligatorio |
-| `P-PSEA-20` | Competencia y autorizacion, para evaluar competencia de terceros que prestan servicios criticos. | Obligatorio |
-| `P-PSEA-06` | Preparacion y control del item, que utiliza proveedores aprobados. | Obligatorio |
-| `P-PSEA-07` | Criterio estadistico, que puede verse afectado por la calidad de insumos y servicios. | Referencia |
-| `F-PSEA-07` | Preparacion y control del item, donde se registra trazabilidad de insumos criticos. | Referencia |
 
 ## 8. Limites
 

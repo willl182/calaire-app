@@ -10,7 +10,7 @@
 
 ## 1. Objetivo
 
-Consolidar la evidencia de homogeneidad y estabilidad del item de ensayo gaseoso, registrando los datos usados, criterios aplicados, resultados obtenidos y conclusion tecnica sobre la aptitud del item para la ronda.
+Consolidar la evidencia de homogeneidad y estabilidad del item de ensayo gaseoso, registrando los datos usados, los criterios aplicados, los resultados obtenidos y la conclusion tecnica sobre la aptitud del item para la ronda.
 
 ---
 
@@ -82,7 +82,7 @@ Campos observados:
 | `F-PSEA-11C` | Resultados de homogeneidad. |
 | `F-PSEA-11D` | Resultados de estabilidad. |
 
-`F-PSEA-11` debe funcionar como registro principal que consolida y referencia los subformatos.
+`F-PSEA-11` debe servir como registro principal que consolida los subformatos y remite a ellos.
 
 ---
 
@@ -91,11 +91,11 @@ Campos observados:
 - La fuente de cada dato debe quedar identificada.
 - Los datos modificados o excluidos deben remitir a `F-PSEA-10`.
 - Los criterios de aceptacion deben estar alineados con `P-PSEA-07`.
-- Las conclusiones deben distinguir homogeneidad y estabilidad.
+- Las conclusiones deben distinguir entre homogeneidad y estabilidad.
 - Si faltan anexos o datos por definir, el registro debe indicarlo explicitamente.
 
 ---
 
 ## 7. Criterio de completitud
 
-El formato se considera completo cuando existen datos trazables de homogeneidad y estabilidad, resultados evaluados contra criterios definidos y una conclusion tecnica para cada contaminante/nivel aplicable.
+El formato se considera completo cuando existen datos trazables de homogeneidad y estabilidad, resultados evaluados contra criterios definidos y una conclusion tecnica para cada contaminante y nivel aplicable.

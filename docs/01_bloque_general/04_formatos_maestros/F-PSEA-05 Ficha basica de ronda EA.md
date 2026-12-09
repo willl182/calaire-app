@@ -15,7 +15,7 @@ Documentar una ficha breve de identificacion de la ronda, suficiente para recono
 
 ## 2. Alcance
 
-La ficha aplica como caratula o resumen ejecutivo de cada ronda. Su funcion es facilitar control documental, comunicacion interna y trazabilidad rapida del expediente.
+La ficha aplica como caratula o resumen ejecutivo de cada ronda. Su funcion es facilitar el control documental, la comunicacion interna y la trazabilidad rapida del expediente.
 
 No reemplaza la planificacion completa de ronda (`F-PSEA-06`) ni el registro cargado por cada participante en `calaire-app` (`F-PSEA-03`).
 

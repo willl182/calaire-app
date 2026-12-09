@@ -184,4 +184,4 @@ Formato completo para planificar, aprobar y controlar la ejecucion de una ronda 
 
 ## 13. Criterio de completitud
 
-La planificacion se considera completa cuando `F-PSEA-03` esta cerrado para los participantes confirmados, `F-PSEA-04` esta exportado y revisado, los recursos criticos estan definidos, el cronograma esta aprobado, la matriz A-U esta diligenciada y las aprobaciones previas a ejecucion estan registradas.
+La planificacion se considera completa cuando `F-PSEA-03` esta cerrado para los participantes confirmados, `F-PSEA-04` exportado y revisado, los recursos criticos definidos, el cronograma aprobado, la matriz A-U diligenciada y las aprobaciones previas a la ejecucion registradas.

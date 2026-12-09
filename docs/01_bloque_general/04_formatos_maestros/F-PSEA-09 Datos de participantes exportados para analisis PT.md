@@ -17,11 +17,21 @@ Formalizar el paquete de datos exportado desde `calaire-app` hacia `pt_app`, gar
 
 ## 2. Alcance
 
-Aplica a cada exportacion oficial de datos de participantes asociada a una ronda. No corresponde al dato capturado originalmente (`F-PSEA-08`) ni al dataset consolidado posterior (`F-PSEA-12`).
+Aplica a cada exportacion oficial de datos de participantes asociada a una ronda. No corresponde al dato capturado originalmente (`F-PSEA-08`) ni al conjunto de datos consolidado posterior (`F-PSEA-12`).
 
 ---
 
-## 3. Campos minimos del registro de exportacion
+## 3. Documentos de referencia
+
+- F-PSEA-08 Datos reportados por participante
+- F-PSEA-10 Registro de preprocesamiento de datos
+- F-PSEA-12 Datos oficiales consolidados para evaluacion de aptitud
+- DG-PSEA-02 Aplicativo calaire-app
+- DG-PSEA-03 Aplicativo pt_app
+
+---
+
+## 4. Campos minimos del registro de exportacion
 
 | Campo | Obligatorio | Descripcion |
 |---|---|---|
@@ -39,7 +49,7 @@ Aplica a cada exportacion oficial de datos de participantes asociada a una ronda
 
 ---
 
-## 4. Estructura esperada del archivo exportado
+## 5. Estructura esperada del archivo exportado
 
 El archivo exportado debe contener, como minimo, los campos validados en `F-PSEA-08`:
 
@@ -54,30 +64,18 @@ El archivo exportado debe contener, como minimo, los campos validados en `F-PSEA
 - promedio;
 - desviacion;
 - incertidumbre si aplica;
-- fechas/horas asociadas;
+- fechas y horas asociadas;
 - estado de validacion.
 
 ---
 
-## 5. Reglas de exportacion
+## 6. Reglas de exportacion
 
 - Solo deben exportarse datos validados o aceptados con observacion.
 - La exportacion debe congelar el conjunto enviado a `pt_app`.
 - Cualquier nueva exportacion debe quedar versionada y no sobrescribir la evidencia anterior.
-- La estructura de columnas debe ser estable o documentar cambios de version.
-- La exportacion no debe incluir identidad real del laboratorio si no es necesaria para `pt_app`.
-
----
-
-## 6. Relacion documental
-
-| Documento | Relacion |
-|---|---|
-| `F-PSEA-08` | Fuente de datos reportados por participante. |
-| `F-PSEA-10` | Registra preprocesamiento posterior en `pt_app`. |
-| `F-PSEA-12` | Dataset oficial consolidado resultante. |
-| `DG-PSEA-02` | Define el control funcional de `calaire-app`. |
-| `DG-PSEA-03` | Define el control funcional de `pt_app`. |
+- La estructura de columnas debe ser estable; si cambia, deben documentarse los cambios de version.
+- La exportacion no debe incluir la identidad real del laboratorio si no es necesaria para `pt_app`.
 
 ---
 

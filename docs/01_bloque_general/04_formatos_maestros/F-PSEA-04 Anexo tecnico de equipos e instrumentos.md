@@ -16,13 +16,24 @@ Registrar, como anexo tecnico exportado desde `calaire-app`, los equipos, analiz
 
 ## 2. Alcance
 
-Este formato aplica a los instrumentos reportados por los participantes en `F-PSEA-03` y al equipo de referencia cuando corresponda. La informacion registrada se exporta desde `calaire-app`, sirve para validar datos reportados y prepara archivos usados por `pt_app`.
+Este formato aplica a los instrumentos reportados por los participantes en `F-PSEA-03` y al equipo de referencia cuando corresponda. La informacion registrada se exporta desde `calaire-app`, sirve para validar los datos reportados y permite preparar los archivos usados por `pt_app`.
 
 ---
 
-## 3. Fuente de datos
+## 3. Documentos de referencia
 
-La estructura inicial se basa en `ronda_1_equipos.csv`, con el siguiente esquema observado:
+- F-PSEA-03 Registro de participacion y carga de datos del participante
+- F-PSEA-06 Planificacion de ronda EA
+- F-PSEA-08 Datos reportados por participante
+- F-PSEA-09 Datos de participantes exportados para analisis PT
+- DG-PSEA-02 Aplicativo calaire-app
+- DG-PSEA-03 Aplicativo pt_app
+
+---
+
+## 4. Fuente de datos
+
+La estructura inicial se basa en `ronda_1_equipos.csv`, con el siguiente esquema:
 
 | Campo | Descripcion |
 |---|---|
@@ -39,7 +50,7 @@ Ejemplo de fuente:
 
 ---
 
-## 4. Campos minimos del formato maestro
+## 5. Campos minimos del formato maestro
 
 | Campo | Obligatorio | Descripcion |
 |---|---|---|
@@ -54,29 +65,16 @@ Ejemplo de fuente:
 
 ---
 
-## 5. Reglas de diligenciamiento
+## 6. Reglas de diligenciamiento
 
-- Cada laboratorio participante debe tener al menos un registro por contaminante que vaya a reportar.
+- Cada laboratorio participante debe tener al menos un registro por cada contaminante que vaya a reportar.
 - El codigo de laboratorio debe mantenerse anonimizado.
-- La fila `REFERENCIA`, cuando exista, debe distinguirse de los participantes.
+- La fila `REFERENCIA`, cuando exista, debe distinguirse de las de los participantes.
 - No se deben incluir nombres comerciales o datos de contacto del laboratorio si comprometen la confidencialidad.
 - Las modificaciones posteriores al cierre de la recepcion de datos deben quedar justificadas.
 
 ---
 
-## 6. Relacion documental
-
-| Documento | Relacion |
-|---|---|
-| `F-PSEA-03` | Registro de participacion desde el cual se exportan los equipos. |
-| `F-PSEA-06` | Planificacion completa que usa la informacion tecnica de equipos. |
-| `F-PSEA-08` | Usa la informacion de instrumento para validar datos reportados. |
-| `F-PSEA-09` | Exporta datos hacia `pt_app` con identificacion de instrumento. |
-| `DG-PSEA-02` | Control funcional en `calaire-app`. |
-| `DG-PSEA-03` | Uso posterior en `pt_app`. |
-
----
-
 ## 7. Criterio de completitud
 
-El formato se considera completo cuando todos los laboratorios participantes tienen equipos/instrumentos declarados para los contaminantes que reportan, la informacion esta asociada a una ronda y no existen campos obligatorios vacios.
+El formato se considera completo cuando todos los laboratorios participantes tienen equipos e instrumentos declarados para los contaminantes que reportan, la informacion esta asociada a una ronda y no existen campos obligatorios vacios.

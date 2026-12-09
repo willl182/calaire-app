@@ -20,7 +20,17 @@ Aplica a los items gaseosos generados dinamicamente para los contaminantes crite
 
 ---
 
-## 3. Fuente de datos
+## 3. Documentos de referencia
+
+- F-PSEA-02 Cronograma detallado de ronda
+- P-PSEA-06 Preparacion y control del item de ensayo gaseoso
+- P-PSEA-07 Diseno estadistico
+- F-PSEA-11 Homogeneidad y estabilidad del item
+- F-PSEA-13 Informe final de resultados
+
+---
+
+## 4. Fuente de datos
 
 La fuente definida es el archivo `F-PSEA-02 Cronograma Detallado_v0.xlsx`, que contiene elementos como:
 
@@ -38,7 +48,7 @@ La fuente definida es el archivo `F-PSEA-02 Cronograma Detallado_v0.xlsx`, que c
 
 ---
 
-## 4. Campos minimos del formato maestro
+## 5. Campos minimos del formato maestro
 
 | Campo | Obligatorio | Descripcion |
 |---|---|---|
@@ -56,7 +66,7 @@ La fuente definida es el archivo `F-PSEA-02 Cronograma Detallado_v0.xlsx`, que c
 
 ---
 
-## 5. Reglas de control
+## 6. Reglas de control
 
 - Los valores deben coincidir con el cronograma aprobado o quedar justificados si fueron modificados.
 - Cada contaminante incluido en la ronda debe tener valores definidos para las corridas aplicables.
@@ -66,18 +76,6 @@ La fuente definida es el archivo `F-PSEA-02 Cronograma Detallado_v0.xlsx`, que c
 
 ---
 
-## 6. Relacion documental
-
-| Documento | Relacion |
-|---|---|
-| `F-PSEA-02` | Fuente de cronograma y valores programados. |
-| `P-PSEA-06` | Procedimiento de preparacion y control del item gaseoso. |
-| `P-PSEA-07` | Usa los valores para evaluacion estadistica cuando aplique. |
-| `F-PSEA-11` | Usa informacion del item para homogeneidad y estabilidad. |
-| `F-PSEA-13` | El informe final resume los niveles usados. |
-
----
-
 ## 7. Criterio de completitud
 
-El formato se considera completo cuando todos los niveles y corridas de la ronda tienen contaminante, valor, unidad, duracion, fuente y estado de control documentado.
+El formato se considera completo cuando todos los niveles y corridas de la ronda tienen documentados el contaminante, el valor, la unidad, la duracion, la fuente y el estado de control.

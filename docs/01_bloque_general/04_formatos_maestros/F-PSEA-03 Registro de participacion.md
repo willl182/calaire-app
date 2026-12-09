@@ -26,18 +26,31 @@ No reemplaza:
 
 ---
 
-## 3. Responsable funcional
+## 3. Documentos de referencia
+
+- DG-PSEA-02 Aplicativo calaire-app
+- I-PSEA-02 Participante calaire-app
+- I-PSEA-03 Administracion de rondas calaire-app
+- P-PSEA-03 Control de registros y evidencias del PEA
+- P-PSEA-04 Planificacion de ronda EA
+- P-PSEA-05 Comunicaciones del PEA
+- F-PSEA-04 Equipos e instrumentos
+- F-PSEA-06 Planificacion de ronda EA
+
+---
+
+## 4. Responsable funcional
 
 | Rol | Responsabilidad |
 |---|---|
 | Participante | Cargar y mantener completa la informacion solicitada en `calaire-app`. |
-| Coordinacion del PEA | Revisar completitud, aprobar estados de participacion y solicitar correcciones. |
-| Responsable tecnico | Verificar coherencia tecnica de equipos, analitos y requisitos de instalacion. |
-| Responsable de calidad | Asegurar trazabilidad, confidencialidad y conservacion del registro oficial. |
+| Coordinacion del PEA | Revisar la completitud, aprobar los estados de participacion y solicitar correcciones. |
+| Responsable tecnico | Verificar la coherencia tecnica de equipos, analitos y requisitos de instalacion. |
+| Responsable de calidad | Asegurar la trazabilidad, confidencialidad y conservacion del registro oficial. |
 
 ---
 
-## 4. Campos minimos
+## 5. Campos minimos
 
 ### 4.1 Identificacion del participante
 
@@ -57,9 +70,9 @@ No reemplaza:
 | Campo | Descripcion |
 |---|---|
 | Estado_participacion | Invitado, inscrito, confirmado, retirado, no elegible o cerrado. |
-| Analitos_participa | CO, SO2, O3, NO, NO2 u otros definidos por la ronda. |
+| Analitos_participa | CO, SO2, O3, NO, NO2 u otros definidos para la ronda. |
 | Ronda_preferida | Ventana o ronda solicitada cuando haya alternativas. |
-| Ronda_asignada | Ronda finalmente asignada por coordinacion. |
+| Ronda_asignada | Ronda finalmente asignada por la coordinacion. |
 | Acepta_condiciones | Confirmacion de lectura y aceptacion de condiciones de participacion. |
 | Acepta_confidencialidad | Declaracion de confidencialidad y no divulgacion previa. |
 
@@ -78,11 +91,11 @@ No reemplaza:
 | Equipos_declarados | Relacion de analizadores e instrumentos cargados por el participante. |
 | Servicios_requeridos | Energia, espacio, gases auxiliares permitidos, conectividad u otros. |
 | Transporte_equipos | Medio, fecha estimada de llegada y necesidades de apoyo. |
-| Observaciones_tecnicas | Informacion adicional relevante para planificacion. |
+| Observaciones_tecnicas | Informacion adicional relevante para la planificacion. |
 
 ---
 
-## 5. Salidas desde `calaire-app`
+## 6. Salidas desde `calaire-app`
 
 | Salida | Uso |
 |---|---|
@@ -93,28 +106,13 @@ No reemplaza:
 
 ---
 
-## 6. Reglas de diligenciamiento
+## 7. Reglas de diligenciamiento
 
 - Cada participante debe tener un unico registro activo por ronda.
 - La informacion de equipos declarados debe poder exportarse como `F-PSEA-04`.
 - El cambio de estado de participacion debe conservar fecha, responsable y justificacion cuando aplique.
 - Los datos personales se tratan como informacion confidencial y se controlan conforme a `P-PSEA-19`.
 - La informacion usada para planificar la ronda debe estar cerrada antes de aprobar `F-PSEA-06`.
-
----
-
-## 7. Relacion documental
-
-| Documento | Relacion |
-|---|---|
-| `DG-PSEA-02` | Aplicativo donde se carga y conserva el registro. |
-| `I-PSEA-02` | Instructivo para diligenciamiento por participante. |
-| `I-PSEA-03` | Instructivo de administracion y seguimiento interno. |
-| `P-PSEA-03` | Control de registros y evidencias. |
-| `P-PSEA-04` | Planificacion de ronda que usa la informacion cargada. |
-| `P-PSEA-05` | Comunicaciones asociadas a apertura, correccion y cierre. |
-| `F-PSEA-04` | Exportacion de equipos declarados desde este registro. |
-| `F-PSEA-06` | Planificacion completa alimentada por el registro. |
 
 ---
 

@@ -11,7 +11,7 @@
 
 ## 1. Objetivo
 
-Explicar al laboratorio participante como usar calaire-app para confirmar participacion, consultar informacion de la ronda, registrar datos, cargar informacion de equipos e instrumentos, y atender comunicaciones operativas asociadas al ensayo de aptitud.
+Explicar al laboratorio participante como usar calaire-app para confirmar participacion, consultar informacion de la ronda, registrar datos, cargar informacion de equipos e instrumentos y atender comunicaciones operativas asociadas al ensayo de aptitud.
 
 ## 2. Alcance
 
@@ -33,7 +33,18 @@ No incluye:
 - Comunicaciones formales del PEA (P-PSEA-05).
 - Analisis estadistico o uso de pt_app (I-PSEA-04, I-PSEA-05).
 
-## 3. Responsabilidades y uso
+## 3. Documentos de referencia
+
+- DG-PSEA-02 Aplicativo calaire-app
+- P-PSEA-05 Comunicaciones del PEA
+- P-PSEA-08 Flujo tecnico de datos digitales del PEA
+- F-PSEA-03 Registro de participacion y carga de datos del participante
+- F-PSEA-04 Equipos e instrumentos
+- F-PSEA-08 Datos reportados por participante
+- F-PSEA-19 Acta de inicio de ronda
+- I-PSEA-03 Administracion de rondas calaire-app
+
+## 4. Responsabilidades y uso
 
 | Rol | Responsabilidad |
 |---|---|
@@ -41,9 +52,9 @@ No incluye:
 | Coordinador de ronda | Habilitar al participante, enviar credenciales y comunicar plazos. |
 | Soporte tecnico | Resolver incidencias de acceso o uso del aplicativo. |
 
-El participante usa calaire-app bajo lo definido en DG-PSEA-02 y P-PSEA-05.
+El participante usa calaire-app conforme a lo definido en DG-PSEA-02 y P-PSEA-05.
 
-## 4. Entradas
+## 5. Entradas
 
 | Codigo / fuente | Descripcion |
 |---|---|
@@ -52,7 +63,7 @@ El participante usa calaire-app bajo lo definido en DG-PSEA-02 y P-PSEA-05.
 | F-PSEA-04 | Equipos e instrumentos exportados desde la carga del participante. |
 | P-PSEA-05 | Procedimiento de comunicaciones del PEA. |
 
-## 5. Salidas
+## 6. Salidas
 
 | Codigo | Descripcion |
 |---|---|
@@ -61,7 +72,7 @@ El participante usa calaire-app bajo lo definido en DG-PSEA-02 y P-PSEA-05.
 | F-PSEA-08 | Datos reportados por participante. |
 | F-PSEA-09 | Exportacion posterior de datos hacia analisis PT. |
 
-## 6. Procedimiento resumido
+## 7. Procedimiento resumido
 
 1. Acceder a calaire-app con las credenciales proporcionadas por el coordinador de ronda.
 2. Confirmar la participacion en la ronda asignada dentro del plazo establecido.
@@ -71,7 +82,7 @@ El participante usa calaire-app bajo lo definido en DG-PSEA-02 y P-PSEA-05.
 6. Revisar comunicaciones operativas y responder cuando aplique.
 7. Conservar la evidencia de registros y confirmaciones generadas por el aplicativo.
 
-## 7. Campos minimos
+## 8. Campos minimos
 
 El participante debe completar como minimo:
 
@@ -81,25 +92,12 @@ El participante debe completar como minimo:
 - Datos reportados por analito, nivel y replica segun lo definido en la ronda.
 - Fecha y hora de registro de datos cuando el aplicativo lo requiera.
 
-## 8. Controles
+## 9. Controles
 
 - El registro de datos debe hacerse dentro de los plazos definidos en el cronograma de ronda.
 - La informacion de equipos e instrumentos cargada en F-PSEA-03 debe ser coherente con el anexo tecnico exportado (F-PSEA-04).
 - Los datos reportados (F-PSEA-08) deben ser revisados por el participante antes de su envio.
 - Cualquier modificacion posterior al cierre de la ronda debe ser comunicada formalmente segun P-PSEA-05.
-
-## 9. Relaciones documentales
-
-| Codigo | Relacion |
-|---|---|
-| DG-PSEA-02 | Documento general del aplicativo que se opera. |
-| P-PSEA-05 | Procedimiento de comunicaciones al participante. |
-| P-PSEA-08 | Flujo tecnico que recibe la informacion capturada. |
-| F-PSEA-03 | Registro de participacion y carga de datos del participante. |
-| F-PSEA-04 | Equipos e instrumentos exportados desde F-PSEA-03. |
-| F-PSEA-08 | Datos reportados por participante y registro de carga. |
-| F-PSEA-19 | Acta de inicio firmada que puede consultarse cuando se publique. |
-| I-PSEA-03 | Instructivo de administracion de rondas (uso interno). |
 
 ## 10. Limites
 
@@ -113,41 +111,41 @@ El participante debe completar como minimo:
 
 ### A.1 Preparacion e instalacion
 
-1. Verificar que equipo, conexiones, alimentación, gases y accesorios correspondan al plan de participación registrado.
-2. Instalar equipo en ubicación asignada y conservar código anónimo comunicado por organización.
-3. Evitar modificaciones no autorizadas en configuración, líneas o condiciones comunes de medición.
-4. Registrar cualquier desviación o incidencia por canal oficial antes de continuar.
+1. Verificar que el equipo, las conexiones, la alimentación, los gases y los accesorios correspondan al plan de participación registrado.
+2. Instalar el equipo en la ubicación asignada y conservar el código anónimo comunicado por la organización.
+3. Evitar modificaciones no autorizadas en la configuración, las líneas o las condiciones comunes de medición.
+4. Registrar cualquier desviación o incidencia por el canal oficial antes de continuar.
 
 ### A.2 Calibracion y verificacion
 
 1. Ejecutar verificaciones y calibraciones normales del método propio del participante.
 2. Usar patrones, gases y secuencias establecidos por su sistema de calidad.
-3. No aplicar ajustes extraordinarios orientados a modificar artificialmente resultado de ronda.
+3. No aplicar ajustes extraordinarios orientados a modificar artificialmente el resultado de la ronda.
 4. Conservar registros propios de calibración y trazabilidad.
 
 ### A.3 Medicion
 
-1. Operar equipo bajo condiciones normales documentadas por laboratorio.
-2. Cumplir ventanas y duración definidas en calendario y cronograma.
+1. Operar el equipo bajo las condiciones normales documentadas por el laboratorio.
+2. Cumplir las ventanas y la duración definidas en el calendario y el cronograma.
 3. Conservar datos originales sin sustitución, interpolación o eliminación no documentada.
-4. Reportar incidencias que puedan afectar integridad o comparabilidad.
+4. Reportar incidencias que puedan afectar la integridad o la comparabilidad.
 
 ## Anexo B. Descarga, tratamiento y carga de datos
 
 ### B.1 Archivo original
 
-Participante debe conservar y cargar archivo original producido por equipo o sistema de adquisición. Archivo original es obligatorio y no puede reemplazarse únicamente por hoja resumida.
+El participante debe conservar y cargar el archivo original producido por el equipo o sistema de adquisición. El archivo original es obligatorio y no puede reemplazarse únicamente por una hoja resumida.
 
 ### B.2 Promedios horarios
 
-1. Calcular promedios horarios según ventanas definidas en cronograma.
-2. Cada promedio horario requiere mínimo 75 % de datos válidos esperados en intervalo.
-3. Si cobertura es menor, marcar resultado como no válido y documentar causa; no completar mediante datos inventados.
-4. Mantener trazabilidad entre archivo original, tratamiento aplicado y valores cargados.
+1. Calcular los promedios horarios según las ventanas definidas en el cronograma.
+2. Cada promedio horario requiere un mínimo de 75 % de los datos válidos esperados en el intervalo.
+3. Si la cobertura es menor, marcar el resultado como no válido y documentar la causa; no completar mediante datos inventados.
+4. Mantener la trazabilidad entre el archivo original, el tratamiento aplicado y los valores cargados.
 
 ### B.3 Incertidumbre
 
-Reportar incertidumbre con método propio documentado del laboratorio. Para cada resultado incluir:
+Reportar la incertidumbre con el método propio documentado del laboratorio. Para cada resultado, incluir:
 
 - Unidad.
 - Incertidumbre reportada.
@@ -159,13 +157,13 @@ Reportar incertidumbre con método propio documentado del laboratorio. Para cada
 
 1. Revisar ronda, analito, nivel, réplica, unidad y periodo antes de enviar.
 2. Cargar promedios horarios y metadatos requeridos en F-PSEA-08.
-3. Adjuntar archivo original obligatorio.
+3. Adjuntar el archivo original obligatorio.
 4. Confirmar envío dentro del plazo del cronograma.
-5. Solicitar corrección por canal formal cuando ronda ya no permita edición.
+5. Solicitar la corrección por el canal formal cuando la ronda ya no permita edición.
 
 ### B.5 Controles
 
-- No convertir unidades sin dejar evidencia de fórmula y factor usados.
+- No convertir unidades sin dejar evidencia de la fórmula y el factor usados.
 - No omitir resultados por desempeño esperado.
 - No compartir códigos, datos o resultados con otros participantes.
 - Cualquier exclusión debe quedar identificada, justificada y trazable.

@@ -17,9 +17,18 @@ Registrar de forma nativa, trazable y validada los instrumentos propios de Calai
 
 ## 2. Alcance
 
-Aplica a instrumentos Calaire usados en preparación, generación, medición o verificación de una ronda. El registro copia datos a la ronda y no depende de cambios posteriores en fichas maestras.
+Aplica a los instrumentos de Calaire usados en la preparación, generación, medición o verificación de una ronda. El registro copia los datos a la ronda y no depende de cambios posteriores en las fichas maestras.
 
-## 3. Distribucion minima
+## 3. Documentos de referencia
+
+- P-PSEA-01 Protocolo general EA
+- P-PSEA-03 Control de registros y evidencias del PEA
+- P-PSEA-06 Preparacion y control del item de ensayo gaseoso
+- P-PSEA-20 Competencia y autorizacion operativa del PEA
+- F-PSEA-19 Acta de inicio de ronda
+- F-PSEA-04 Equipos e instrumentos
+
+## 4. Distribucion minima
 
 - Cuatro analizadores.
 - Un sistema de aire cero.
@@ -27,7 +36,7 @@ Aplica a instrumentos Calaire usados en preparación, generación, medición o v
 - Un cilindro.
 - Se permiten instrumentos adicionales.
 
-## 4. Campos por instrumento
+## 5. Campos por instrumento
 
 | Campo | Requisito |
 |---|---|
@@ -40,15 +49,15 @@ Aplica a instrumentos Calaire usados en preparación, generación, medición o v
 | Foto de placa / serial | Imagen nueva y legible. |
 | Observaciones | Notas operativas; no incluye estado técnico. |
 
-## 5. Flujo
+## 6. Flujo
 
 `borrador` → `pendiente_validacion` → `validado`
 
-Cuando coordinador devuelve registro: `requiere_ajustes` → `pendiente_validacion`.
+Cuando el coordinador devuelve el registro: `requiere_ajustes` → `pendiente_validacion`.
 
-Toda edición posterior a validación invalida aprobación previa y exportaciones vigentes.
+Toda edición posterior a la validación invalida la aprobación previa y las exportaciones vigentes.
 
-## 6. Responsabilidades
+## 7. Responsabilidades
 
 | Rol | Responsabilidad |
 |---|---|
@@ -56,26 +65,15 @@ Toda edición posterior a validación invalida aprobación previa y exportacione
 | Coordinador | Validar distribución mínima, identificación y fotos. |
 | Gestor SGC | Conservar exportaciones PDF/XLSX y auditoría. |
 
-## 7. Exportaciones
+## 8. Exportaciones
 
 - PDF: tabla, metadatos, ambas fotos por instrumento y datos de validación.
 - XLSX: datos tabulares, nombres o referencias de fotos, revisión y validación.
-- Cada exportación queda vinculada a revisión actual del registro.
+- Cada exportación queda vinculada a la revisión actual del registro.
 
-## 8. Completitud y visibilidad
+## 9. Completitud y visibilidad
 
-Completitud exige distribución mínima, campos obligatorios, dos fotos por ítem y estado `validado`. Documento es crítico, no bloquea cierre y tiene visibilidad interna forzada.
-
-## 9. Relaciones documentales
-
-| Codigo | Relacion |
-|---|---|
-| P-PSEA-01 | Procedimiento padre. |
-| P-PSEA-03 | Control, conservación y versionamiento. |
-| P-PSEA-06 | Uso de instrumentos durante preparación y control. |
-| P-PSEA-20 | Responsabilidades de técnico y coordinador. |
-| F-PSEA-19 | Acta de inicio que referencia esta relación. |
-| F-PSEA-04 | Registro distinto: equipos reportados por participantes. |
+La completitud exige la distribución mínima, los campos obligatorios, dos fotos por ítem y el estado `validado`. El documento es crítico, no bloquea el cierre y tiene visibilidad interna forzada.
 
 ## 10. Limites
 

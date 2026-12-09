@@ -24,27 +24,37 @@ Este registro aplica a:
 
 No incluye:
 
-- Apelaciones contra resultados de EA (eso es `F-PSEA-15`).
-- Colusion o falsificacion (eso se gestiona en `P-PSEA-14`, pudiendo derivar aqui si se confirma una NC).
-- Comunicaciones generales del PEA (eso es `P-PSEA-05`).
+- Apelaciones contra resultados de EA (corresponde a `F-PSEA-15`).
+- Colusion o falsificacion (se gestiona en `P-PSEA-14`, aunque puede derivar en este registro si se confirma una NC).
+- Comunicaciones generales del PEA (corresponde a `P-PSEA-05`).
 
-## 3. Responsable funcional
+## 3. Documentos de referencia
+
+- P-PSEA-17 Quejas del PEA
+- P-PSEA-15 Trabajo no conforme, no conformidades y acciones correctivas
+- P-PSEA-05 Comunicaciones del PEA
+- DG-PSEA-02 Aplicativo calaire-app
+- P-PSEA-14 Colusion y falsificacion
+- P-PSEA-08 Flujo tecnico de datos digitales del PEA
+- F-PSEA-13 Informe final de resultados
+
+## 4. Responsable funcional
 
 | Rol | Responsabilidad |
 |---|---|
 | Responsable del caso SGC | Registrar el caso en `calaire-app`, documentar la queja/NC y coordinar la respuesta. |
 | Responsable de calidad | Evaluar si la queja deriva en NC/TNC y aprobar el plan de accion. |
 | Responsable de area afectada | Ejecutar acciones correctivas/preventivas y evidenciar su cierre. |
-| Alta direccion del PEA | Aprobar cierre cuando la queja o NC afecte la conformidad del ensayo o la imagen del esquema. |
+| Alta direccion del PEA | Aprobar el cierre cuando la queja o NC afecte la conformidad del ensayo o la imagen del esquema. |
 
-## 4. Momento de uso
+## 5. Momento de uso
 
 - Al recibir una queja formal por cualquier canal oficial.
-- Al detectar un TNC/NC durante la operacion del PEA.
+- Al detectar un TNC o una NC durante la operacion del PEA.
 - Durante el seguimiento de acciones derivadas hasta su cierre.
 - Al reportar metricas de quejas y NC en revisiones de gestion.
 
-## 5. Campos minimos
+## 6. Campos minimos
 
 | Campo | Descripcion |
 |---|---|
@@ -61,30 +71,18 @@ No incluye:
 | Accion_correctiva | Accion planificada para eliminar la causa raiz. |
 | Responsable_accion | Persona asignada a la accion correctiva. |
 | Fecha_compromiso | Fecha limite para ejecutar la accion. |
-| Verificacion_eficacia | Evidencia de que la accion fue efectiva. |
+| Verificacion_eficacia | Evidencia de que la accion fue eficaz. |
 | Fecha_cierre | Fecha de cierre del caso. |
 | Estado | Abierto / En seguimiento / Cerrado / Escalado. |
 
-## 6. Controles de calidad
+## 7. Controles de calidad
 
 - Cada caso debe tener un ID unico y correlativo en `calaire-app`.
 - La clasificacion como queja, TNC, NC o CAPA debe ser validada por el responsable de calidad.
 - Las causas raiz y acciones correctivas deben ser verificables y pertinentes.
-- Los casos cerrados deben contar con evidencia de eficacia antes del cierre.
+- Los casos deben contar con evidencia de eficacia antes de su cierre.
 - Los casos que afecten la validez de un informe emitido deben vincularse a `F-PSEA-13` y `P-PSEA-09`.
 - La informacion sensible debe manejarse conforme a `P-PSEA-16` (control de valores sensibles).
-
-## 7. Relaciones documentales
-
-| Codigo | Relacion | Tipo de vinculo |
-|---|---|---|
-| `P-PSEA-17` | Procedimiento de quejas del PEA. | Obligatorio |
-| `P-PSEA-15` | Procedimiento de TNC/NC/CAPA que gobierna los casos que derivan en no conformidad. | Obligatorio |
-| `P-PSEA-05` | Comunicaciones oficiales del PEA. | Obligatorio |
-| `DG-PSEA-02` | Aplicativo `calaire-app` donde se gestionan los casos SGC. | Obligatorio |
-| `P-PSEA-14` | Colusion y falsificacion, si el caso lo involucra. | Referencia |
-| `P-PSEA-08` | Flujo tecnico de datos digitales, si la NC afecta registros o informes. | Referencia |
-| `F-PSEA-13` | Informe final de resultados, si el caso lo afecta. | Referencia |
 
 ## 8. Limites
 

@@ -17,43 +17,41 @@ Conservar evidencia interna del rotulado anónimo aplicado a ítems, equipos o p
 
 ## 2. Alcance
 
-Aplica a preparación y ejecución de ronda. Primera versión constituye placeholder válido y cargable. No inventa diseño definitivo de etiqueta; será reemplazado mediante nueva versión cuando se apruebe modelo visual.
+Aplica a la preparación y ejecución de la ronda. Esta primera versión constituye un placeholder válido y cargable. No define un diseño definitivo de etiqueta y será reemplazada por una nueva versión cuando se apruebe el modelo visual.
 
-## 3. Responsable
+## 3. Documentos de referencia
+
+- P-PSEA-01 Protocolo general EA
+- P-PSEA-03 Control de registros y evidencias del PEA
+- P-PSEA-06 Preparacion y control del item de ensayo gaseoso
+- P-PSEA-19 Confidencialidad operativa interna del PEA
+- F-PSEA-03 Registro de participacion y carga de datos del participante
+
+## 4. Responsable
 
 | Rol | Responsabilidad |
 |---|---|
-| Gestor SGC | Mantener placeholder y cargar archivo diligenciado. |
-| Técnico operativo | Aplicar códigos anónimos y confirmar uso en ronda. |
-| Coordinador | Revisar coherencia con F-PSEA-03 y confidencialidad. |
+| Gestor SGC | Mantener el placeholder y cargar el archivo diligenciado. |
+| Técnico operativo | Aplicar los códigos anónimos y confirmar su uso en la ronda. |
+| Coordinador | Revisar la coherencia con F-PSEA-03 y la confidencialidad. |
 
-## 4. Registro placeholder
+## 5. Registro placeholder
 
 | Codigo de ronda | Codigo anonimo | Elemento rotulado | Fecha | Responsable | Observaciones |
 |---|---|---|---|---|---|
 | | | | | | |
 
-## 5. Reglas
+## 6. Reglas
 
 - Diligenciamiento manual.
-- Archivo vigente y marca `usadoEnRonda` son obligatorios para completitud.
-- Reemplazar o retirar archivo restablece confirmación de uso.
+- El archivo vigente y la marca `usadoEnRonda` son obligatorios para la completitud.
+- Reemplazar o retirar el archivo restablece la confirmación de uso.
 - Visibilidad siempre interna.
 - Criticidad: crítico, no bloquea cierre.
-- Códigos deben corresponder a participantes de F-PSEA-03 sin revelar identidad en etiqueta.
-
-## 6. Relaciones documentales
-
-| Codigo | Relacion |
-|---|---|
-| P-PSEA-01 | Procedimiento padre. |
-| P-PSEA-03 | Control y conservación del registro. |
-| P-PSEA-06 | Uso durante preparación y control del ítem. |
-| P-PSEA-19 | Confidencialidad y códigos anónimos. |
-| F-PSEA-03 | Fuente de códigos usados manualmente. |
+- Los códigos deben corresponder a los participantes de F-PSEA-03 sin revelar su identidad en la etiqueta.
 
 ## 7. Limites
 
-- Placeholder no constituye diseño final aprobado de etiqueta.
+- Este placeholder no constituye el diseño final aprobado de la etiqueta.
 - No puede publicarse a participantes.
-- No reemplaza registro de participación.
+- No reemplaza el registro de participación.

@@ -23,11 +23,21 @@ Este registro aplica a:
 
 No incluye:
 
-- Quejas del PEA (eso es `F-PSEA-14`).
-- Comunicaciones generales (eso es `P-PSEA-05`).
-- No conformidades/CAPA (eso se gestiona en `P-PSEA-15` y `F-PSEA-14`, aunque una apelacion pueda derivar en ellas).
+- Quejas del PEA (registradas en `F-PSEA-14`).
+- Comunicaciones generales (reguladas en `P-PSEA-05`).
+- No conformidades/CAPA (gestionadas en `P-PSEA-15` y `F-PSEA-14`, aunque una apelacion pueda derivar en ellas).
 
-## 3. Responsable funcional
+## 3. Documentos de referencia
+
+- P-PSEA-18 Apelaciones del PEA
+- P-PSEA-15 Trabajo no conforme, no conformidades y acciones correctivas
+- P-PSEA-05 Comunicaciones del PEA
+- P-PSEA-16 Divulgacion y control de valores sensibles
+- P-PSEA-17 Quejas del PEA
+- F-PSEA-13 Informe final de resultados
+- F-PSEA-14 Registro caso de queja o NC segun aplique
+
+## 4. Responsable funcional
 
 | Rol | Responsabilidad |
 |---|---|
@@ -37,7 +47,7 @@ No incluye:
 | Decision designada | Emitir la decision final y asegurar su comunicacion al apelante. |
 | Alta direccion del PEA | Resolver conflictos de interes y aprobar decisiones que afecten la validez del esquema. |
 
-## 4. Momento de uso
+## 5. Momento de uso
 
 - Al recibir una apelacion formal dentro del plazo establecido.
 - Durante la conformacion y actuacion del panel revisor.
@@ -45,7 +55,7 @@ No incluye:
 - Al cerrar el caso y archivar la evidencia.
 - Cuando una apelacion deriva en NC/CAPA o afecta un informe emitido.
 
-## 5. Campos minimos
+## 6. Campos minimos
 
 | Campo | Descripcion |
 |---|---|
@@ -66,7 +76,7 @@ No incluye:
 | Fecha_cierre | Fecha de cierre del caso. |
 | Estado | Recibida / En revision / Decidida / Cerrada. |
 
-## 6. Controles de calidad
+## 7. Controles de calidad
 
 - La apelacion debe recibirse por correo electronico institucional; no se gestiona en `calaire-app`.
 - El panel revisor debe ser imparcial y no tener conflicto de interes con el apelante.
@@ -75,22 +85,10 @@ No incluye:
 - La informacion sensible debe protegerse conforme a `P-PSEA-16`.
 - Si la apelacion deriva en NC/CAPA, debe vincularse a `P-PSEA-15` y `F-PSEA-14`.
 
-## 7. Relaciones documentales
-
-| Codigo | Relacion | Tipo de vinculo |
-|---|---|---|
-| `P-PSEA-18` | Procedimiento de apelaciones del PEA. | Obligatorio |
-| `P-PSEA-15` | Procedimiento de TNC/NC/CAPA, si la apelacion deriva en no conformidad. | Obligatorio |
-| `P-PSEA-05` | Comunicaciones oficiales del PEA. | Obligatorio |
-| `P-PSEA-16` | Control de valores sensibles en apelaciones. | Obligatorio |
-| `P-PSEA-17` | Quejas del PEA (diferenciadas de apelaciones). | Referencia |
-| `F-PSEA-13` | Informe final de resultados, si es objeto de apelacion. | Referencia |
-| `F-PSEA-14` | Registro de caso de queja o NC, si la apelacion deriva en NC/CAPA. | Referencia |
-
 ## 8. Limites
 
 - No es el procedimiento de apelaciones; es el registro que resulta de su aplicacion (`P-PSEA-18`).
 - No se gestiona en `calaire-app`; su canal oficial es el correo electronico institucional.
-- No registra quejas (eso es `F-PSEA-14`).
+- No registra quejas (se documentan en `F-PSEA-14`).
 - Su estructura es preliminar y requiere validacion antes de declararse estable.
 - No sustituye la comunicacion formal ni los plazos definidos en el procedimiento.

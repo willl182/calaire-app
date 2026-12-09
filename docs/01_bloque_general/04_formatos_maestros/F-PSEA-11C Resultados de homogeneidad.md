@@ -30,7 +30,17 @@ No incluye:
 - Datos crudos sin procesar (archivos tecnicos internos).
 - Registro de preprocesamiento (F-PSEA-10).
 
-## 3. Responsabilidades y uso
+## 3. Documentos de referencia
+
+- F-PSEA-11 Homogeneidad y estabilidad del item
+- F-PSEA-11A Datos preprocesados de homogeneidad
+- F-PSEA-13 Informe final de resultados
+- P-PSEA-06 Preparacion y control del item de ensayo gaseoso
+- P-PSEA-07 Diseno estadistico
+- P-PSEA-08 Flujo tecnico de datos digitales del PEA
+- I-PSEA-05 Modulo analisis pt_app
+
+## 4. Responsabilidades y uso
 
 | Rol | Responsabilidad |
 |---|---|
@@ -38,9 +48,9 @@ No incluye:
 | Revisor tecnico | Verificar que los resultados sean consistentes con los datos preprocesados y el criterio estadistico. |
 | Responsable del informe | Integrar este formato en el informe final de resultados (F-PSEA-13). |
 
-Este formato se genera siguiendo I-PSEA-05 y se utiliza como entrada para el informe final de resultados.
+Este formato se genera segun I-PSEA-05 y se utiliza como entrada para el informe final de resultados.
 
-## 4. Entradas
+## 5. Entradas
 
 | Codigo / fuente | Descripcion |
 |---|---|
@@ -48,14 +58,14 @@ Este formato se genera siguiendo I-PSEA-05 y se utiliza como entrada para el inf
 | P-PSEA-07 | Criterio estadistico de H/E. |
 | I-PSEA-05 | Instructivo de uso del modulo de analisis. |
 
-## 5. Salidas
+## 6. Salidas
 
 | Codigo | Descripcion |
 |---|---|
 | F-PSEA-13 | Informe final de resultados. |
 | F-PSEA-11 | Registro principal de H/E (referencia). |
 
-## 6. Campos minimos
+## 7. Campos minimos
 
 | Campo | Descripcion |
 |---|---|
@@ -72,7 +82,7 @@ Este formato se genera siguiendo I-PSEA-05 y se utiliza como entrada para el inf
 | Fecha_analisis | Fecha y hora del analisis. |
 | Observaciones | Notas sobre supuestos, exclusiones o advertencias. |
 
-## 7. Controles
+## 8. Controles
 
 - Los resultados deben provenir de los datos preprocesados (F-PSEA-11A).
 - Debe indicarse claramente el criterio estadistico aplicado (P-PSEA-07).
@@ -80,22 +90,10 @@ Este formato se genera siguiendo I-PSEA-05 y se utiliza como entrada para el inf
 - Cada resultado debe ser trazable al item de ensayo y a la ronda.
 - La version del formato debe coincidir con la version del modulo de analisis utilizado.
 
-## 8. Relaciones documentales
-
-| Codigo | Relacion |
-|---|---|
-| F-PSEA-11 | Registro principal de homogeneidad y estabilidad. |
-| F-PSEA-11A | Datos preprocesados que alimentan este resultado. |
-| F-PSEA-13 | Informe final de resultados. |
-| P-PSEA-06 | Preparacion y control del item de ensayo. |
-| P-PSEA-07 | Criterio estadistico aplicado. |
-| P-PSEA-08 | Flujo tecnico de datos digitales. |
-| I-PSEA-05 | Instructivo de uso del modulo de analisis. |
-
 ## 9. Limites
 
-- No contiene datos preprocesados (eso es F-PSEA-11A).
-- No es un registro de preprocesamiento (eso es F-PSEA-10).
-- No define criterios estadisticos (eso es P-PSEA-07).
+- No contiene datos preprocesados (corresponde a F-PSEA-11A).
+- No es un registro de preprocesamiento (corresponde a F-PSEA-10).
+- No define criterios estadisticos (corresponde a P-PSEA-07).
 - No es un instructivo de uso.
 - No incluye datos crudos sin procesar.

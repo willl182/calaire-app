@@ -10,17 +10,26 @@
 
 ## 1. Objetivo
 
-Formalizar el dataset oficial consolidado que se usa para la evaluacion de aptitud, integrando datos de participantes, referencia o fuentes tecnicas necesarias para el analisis estadistico.
+Formalizar el conjunto de datos oficial consolidado que se usa para la evaluacion de aptitud, integrando los datos de participantes, de referencia o de fuentes tecnicas necesarias para el analisis estadistico.
 
 ---
 
 ## 2. Alcance
 
-Aplica al conjunto de datos consolidado posterior a la recepcion, exportacion y preprocesamiento. Este formato representa la base oficial para calculos estadisticos, evaluacion de desempeno e informe final.
+Aplica al conjunto de datos consolidado posterior a la recepcion, exportacion y preprocesamiento. Este formato representa la base oficial para los calculos estadisticos, la evaluacion de desempeno y el informe final.
 
 ---
 
-## 3. Fuente de datos
+## 3. Documentos de referencia
+
+- F-PSEA-09 Datos de participantes exportados para analisis PT
+- F-PSEA-10 Registro de preprocesamiento de datos
+- P-PSEA-07 Diseno estadistico
+- F-PSEA-13 Informe final de resultados
+
+---
+
+## 4. Fuente de datos
 
 La fuente definida es `ronda_1_completa.csv`, con el siguiente esquema observado:
 
@@ -48,9 +57,9 @@ La fuente definida es `ronda_1_completa.csv`, con el siguiente esquema observado
 
 ---
 
-## 4. Reglas de consolidacion
+## 5. Reglas de consolidacion
 
-- El dataset debe generarse despues de `F-PSEA-10`.
+- El conjunto de datos debe generarse despues de `F-PSEA-10`.
 - Los datos deben estar normalizados por contaminante, nivel, corrida y unidad.
 - Cada fila debe conservar trazabilidad de fuente, participante/instrumento y tipo.
 - Los campos de incertidumbre deben conservarse como valores separados, no solo como observaciones.
@@ -59,7 +68,7 @@ La fuente definida es `ronda_1_completa.csv`, con el siguiente esquema observado
 
 ---
 
-## 5. Campos de control del formato
+## 6. Campos de control del formato
 
 | Campo de control | Descripcion |
 |---|---|
@@ -67,7 +76,7 @@ La fuente definida es `ronda_1_completa.csv`, con el siguiente esquema observado
 | Archivo fuente | Archivo consolidado usado. |
 | Fecha de consolidacion | Fecha/hora de generacion. |
 | Responsable | Responsable de consolidacion. |
-| Version de `pt_app` | Version usada para generar el dataset. |
+| Version de `pt_app` | Version usada para generar el conjunto de datos. |
 | Numero de filas | Cantidad de registros oficiales. |
 | Contaminantes incluidos | Lista de gases incluidos. |
 | Estado | `aprobado`, `con observaciones`, `reemplazado`. |
@@ -75,17 +84,6 @@ La fuente definida es `ronda_1_completa.csv`, con el siguiente esquema observado
 
 ---
 
-## 6. Relacion documental
-
-| Documento | Relacion |
-|---|---|
-| `F-PSEA-09` | Exportacion oficial desde `calaire-app`. |
-| `F-PSEA-10` | Preprocesamiento que genera o valida el dataset. |
-| `P-PSEA-07` | Procedimiento estadistico que usa el dataset. |
-| `F-PSEA-13` | Informe final que reporta resultados derivados. |
-
----
-
 ## 7. Criterio de completitud
 
-El formato se considera completo cuando el dataset oficial esta generado, versionado, aprobado y contiene todos los campos necesarios para reproducir la evaluacion de aptitud.
+El formato se considera completo cuando el conjunto de datos oficial esta generado, versionado y aprobado, y contiene todos los campos necesarios para reproducir la evaluacion de aptitud.

@@ -27,12 +27,27 @@ Este formato aplica a comunicaciones dirigidas a participantes cuando se requier
 
 No incluye:
 
-- Informes finales de resultados (eso se documenta en `F-PSEA-13`).
-- Reporte de datos de medicion por participante (eso se gestiona en `F-PSEA-08`).
-- Quejas, no conformidades o apelaciones formales (eso se gestiona en `F-PSEA-14` y `F-PSEA-15`).
+- Informes finales de resultados (documentados en `F-PSEA-13`).
+- Reporte de datos de medicion por participante (gestionado en `F-PSEA-08`).
+- Quejas, no conformidades o apelaciones formales (gestionadas en `F-PSEA-14` y `F-PSEA-15`).
 - Comunicaciones internas sin destinatario participante.
 
-## 3. Responsable funcional
+## 3. Documentos de referencia
+
+- P-PSEA-05 Comunicaciones del PEA
+- F-PSEA-05 Ficha basica de ronda EA
+- F-PSEA-03 Registro de participacion y carga de datos del participante
+- F-PSEA-06 Planificacion de ronda EA
+- F-PSEA-01 Calendario global de ronda
+- F-PSEA-02 Cronograma detallado de ronda
+- F-PSEA-08 Datos reportados por participante
+- F-PSEA-13 Informe final de resultados
+- F-PSEA-14 Registro caso de queja o NC segun aplique
+- F-PSEA-15 Registro de apelaciones
+- P-PSEA-16 Divulgacion y control de valores sensibles
+- P-PSEA-19 Confidencialidad operativa interna del PEA
+
+## 4. Responsable funcional
 
 | Rol | Responsabilidad |
 |---|---|
@@ -42,14 +57,14 @@ No incluye:
 | Responsable de emision | Enviar la comunicacion por canal autorizado y conservar la evidencia de envio, adjuntos y respuestas. |
 | Participante | Revisar la comunicacion, ejecutar las acciones solicitadas y responder dentro del plazo indicado, cuando aplique. |
 
-## 4. Momento de uso
+## 5. Momento de uso
 
 - Antes de la ronda, para confirmar fechas, participantes, documentos y requerimientos logisticos.
 - Durante la ronda, para comunicar instrucciones operativas, cambios aprobados o aclaraciones generales.
 - Despues de la ronda, para solicitar informacion pendiente, confirmar recepcion de datos o comunicar hitos de cierre.
 - Cada vez que una comunicacion a participantes afecte el cronograma, la preparacion de equipos, la disponibilidad del item, la entrega de datos o la trazabilidad del esquema.
 
-## 5. Campos minimos del registro
+## 6. Campos minimos del registro
 
 | Campo | Descripcion |
 |---|---|
@@ -71,11 +86,11 @@ No incluye:
 | Documentos_adjuntos | Codigos y nombres de documentos enviados. |
 | Evidencia_envio | Ruta, enlace, copia de correo, captura o registro que demuestra la emision. |
 | Evidencia_respuesta | Acuse, correo de respuesta, archivo diligenciado o registro asociado. |
-| Responsable_seguimiento | Persona encargada de verificar cumplimiento de la accion solicitada. |
+| Responsable_seguimiento | Persona encargada de verificar el cumplimiento de la accion solicitada. |
 | Estado | Borrador / Emitida / Respondida / Cerrada / Escalada. |
 | Observaciones | Notas de seguimiento, aclaraciones o desviaciones. |
 
-## 6. Estructura general de la comunicacion
+## 7. Estructura general de la comunicacion
 
 La comunicacion debe redactarse de forma clara y directa. Como minimo debe contener:
 
@@ -89,7 +104,7 @@ La comunicacion debe redactarse de forma clara y directa. Como minimo debe conte
 8. Datos de contacto para dudas.
 9. Firma institucional del PEA.
 
-## 7. Plantilla base de mensaje
+## 8. Plantilla base de mensaje
 
 ```text
 De: [Nombre emisor] - [correo institucional]
@@ -99,7 +114,7 @@ Asunto: [Tema principal] - EA CALAIRE-EA [ronda / periodo]
 
 Estimado/a [nombre]:
 
-Espero se encuentre bien. Le escribimos para [proposito de la comunicacion].
+Esperamos que se encuentre bien. Le escribimos para [proposito de la comunicacion].
 
 1. [Tema principal]
 
@@ -137,7 +152,7 @@ Proyecto CALAIRE-EA - Laboratorio CALAIRE
 Facultad de Minas, Universidad Nacional de Colombia, Sede Medellin
 ```
 
-## 8. Ejemplo de uso: actualizacion de fechas y formulario de registro
+## 9. Ejemplo de uso: actualizacion de fechas y formulario de registro
 
 ```text
 De: Wilson Rafael Salas Chavez - calaire_med@unal.edu.co
@@ -146,7 +161,7 @@ Asunto: Actualizacion de fechas y formulario de registro - EA CALAIRE-EA Prueba 
 
 Estimado/a [nombre]:
 
-Espero se encuentre bien. Le escribimos con dos novedades importantes antes del inicio de la prueba piloto:
+Esperamos que se encuentre bien. Le escribimos con dos novedades importantes antes del inicio de la prueba piloto:
 
 1. Fechas actualizadas
 
@@ -179,12 +194,12 @@ Documentos adjuntos:
 | F-PSEA-01 | Calendario actualizado de la prueba piloto |
 | F-PSEA-02 | Cronograma detallado de actividades |
 
-Cualquier duda, no dude en contactarnos.
+Ante cualquier duda, puede contactarnos.
 
 [Firma institucional]
 ```
 
-## 9. Controles de calidad
+## 10. Controles de calidad
 
 - La comunicacion debe emitirse por un canal autorizado en `P-PSEA-05`.
 - El asunto, destinatarios, fecha, adjuntos y contenido enviado deben conservarse como evidencia.
@@ -193,23 +208,6 @@ Cualquier duda, no dude en contactarnos.
 - No se deben divulgar resultados individuales, valores asignados, codigos de otros participantes ni informacion sensible no autorizada.
 - Si la comunicacion genera una queja, no conformidad o apelacion, debe escalarse al registro correspondiente.
 - Las copias diligenciadas o evidencias de respuesta deben archivarse junto con la ronda correspondiente.
-
-## 10. Relaciones documentales
-
-| Codigo | Relacion | Tipo de vinculo |
-|---|---|---|
-| `P-PSEA-05` | Procedimiento de comunicaciones del PEA. | Obligatorio |
-| `F-PSEA-05` | Ficha basica de ronda EA que resume identificacion, alcance, fechas y registros asociados. | Referencia |
-| `F-PSEA-03` | Registro de participacion que puede solicitarse mediante esta comunicacion. | Obligatorio cuando aplique |
-| `F-PSEA-06` | Planificacion completa de ronda que define condiciones operativas. | Obligatorio |
-| `F-PSEA-01` | Calendario de la ronda o prueba piloto. | Referencia |
-| `F-PSEA-02` | Cronograma detallado de actividades. | Referencia |
-| `F-PSEA-08` | Datos reportados por participante, cuando la comunicacion solicite o aclare reporte de datos. | Referencia |
-| `F-PSEA-13` | Informe final de resultados, cuando la comunicacion se relacione con emision o cierre. | Referencia |
-| `F-PSEA-14` | Registro de queja o no conformidad, si la comunicacion deriva en caso formal. | Condicional |
-| `F-PSEA-15` | Registro de apelaciones, si la comunicacion deriva en apelacion formal. | Condicional |
-| `P-PSEA-16` | Divulgacion y control de valores sensibles. | Obligatorio |
-| `P-PSEA-19` | Confidencialidad operativa interna del PEA. | Obligatorio |
 
 ## 11. Limites
 
