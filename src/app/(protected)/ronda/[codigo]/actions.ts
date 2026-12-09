@@ -24,8 +24,8 @@ export async function guardarEnvioAction(
   d3: number | null,
   meanValue: number,
   sdValue: number,
-  ux: number,
-  uxExp: number,
+  ux: number | null,
+  uxExp: number | null,
   k = 2,
 ): Promise<{ ok?: boolean; error?: string }> {
   const auth = await requireAuth()
@@ -80,14 +80,22 @@ export async function guardarEnvioAction(
   if (!Number.isFinite(sdValue) || sdValue < 0) {
     return { error: 'La desviación estándar debe ser un número válido mayor o igual a cero.' }
   }
-  if (!Number.isFinite(ux) || ux < 0) {
-    return { error: 'u(x) debe ser un número válido mayor o igual a cero.' }
+  // La incertidumbre llega como null cuando el participante la declara NA.
+  // La referencia siempre debe reportarla.
+  if ((ux == null || uxExp == null) && participante.participant_profile === 'member_special') {
+    return { error: 'El laboratorio de referencia debe reportar u(x) y U(X).' }
+  }
+  if ((ux == null) !== (uxExp == null)) {
+    return { error: 'Si no reporta incertidumbre, u(x) y U(X) deben quedar ambas en NA.' }
+  }
+  if (ux != null && (!Number.isFinite(ux) || ux < 0)) {
+    return { error: 'u(x) debe ser un número válido mayor o igual a cero, o NA.' }
   }
   if (!Number.isFinite(k) || k < 0) {
     return { error: 'k debe ser un número válido mayor o igual a cero.' }
   }
-  if (!Number.isFinite(uxExp) || uxExp < 0) {
-    return { error: 'u(x) exp debe ser un número válido mayor o igual a cero.' }
+  if (uxExp != null && (!Number.isFinite(uxExp) || uxExp < 0)) {
+    return { error: 'u(x) exp debe ser un número válido mayor o igual a cero, o NA.' }
   }
 
   try {

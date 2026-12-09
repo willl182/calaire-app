@@ -25,6 +25,7 @@ import {
   initCells,
   initStatus,
   isCellComplete,
+  uncertaintyValue,
   isValidNumberInput,
   num,
   toCellKey,
@@ -50,6 +51,7 @@ export function useFormularioPT({
   participantCode,
   replicateCode,
   adminTarget,
+  permiteNA = false,
 }: {
   ronda: Ronda
   ptItems: RondaPTItem[]
@@ -60,6 +62,8 @@ export function useFormularioPT({
   participantCode: string | null
   replicateCode: number | null
   adminTarget?: AdminPTTarget
+  /** Participantes: la incertidumbre puede declararse como NA. La referencia siempre la reporta. */
+  permiteNA?: boolean
 }) {
   const [submitDone, setSubmitDone] = useState(envioFinalizado)
   const [submittedAt, setSubmittedAt] = useState<string | null>(enviadoAt)
@@ -90,8 +94,8 @@ export function useFormularioPT({
   const cellEntries = ptItems.flatMap((item) =>
     sampleGroups.map((group) => ({ key: toCellKey(item.id, group.id) }))
   )
-  const completedCells = cellEntries.filter(({ key }) => isCellComplete(cells[key])).length
-  const invalidCells = cellEntries.filter(({ key }) => getCellIssue(cells[key]) !== null).length
+  const completedCells = cellEntries.filter(({ key }) => isCellComplete(cells[key], permiteNA)).length
+  const invalidCells = cellEntries.filter(({ key }) => getCellIssue(cells[key], permiteNA) !== null).length
   const progressPct = totalCells > 0 ? Math.round((completedCells / totalCells) * 100) : 0
   const allComplete = totalCells > 0 && completedCells === totalCells
   const allSaved = Object.values(saveStatus).every((status) => status === 'saved' || status === 'idle')
@@ -116,13 +120,13 @@ export function useFormularioPT({
 
   async function triggerSave(key: CellKey, data: CellData) {
     const { ptItemId, sampleGroupId } = fromCellKey(key)
-    const issue = getCellIssue(data)
+    const issue = getCellIssue(data, permiteNA)
     if (issue) {
       setSaveStatus((prev) => ({ ...prev, [key]: 'error' }))
       setSaveErrors((prev) => ({ ...prev, [key]: issue }))
       return
     }
-    if (!isCellComplete(data)) return
+    if (!isCellComplete(data, permiteNA)) return
     if (soloLectura) return
 
     const d1 = num(data.d1)
@@ -130,9 +134,9 @@ export function useFormularioPT({
     const d3 = data.d3.trim() === '' ? null : num(data.d3)
     const meanValue = num(data.meanValue)
     const sdValue = num(data.sdValue)
-    const ux = num(data.ux)
+    const ux = uncertaintyValue(data.ux, permiteNA)
     const k = num(data.k)
-    const uxExp = num(data.uxExp)
+    const uxExp = uncertaintyValue(data.uxExp, permiteNA)
     setSaveStatus((prev) => ({ ...prev, [key]: 'saving' }))
 
     const result = adminTarget
@@ -343,16 +347,17 @@ export function useFormularioPT({
     sampleGroups.map((group) => ({ item, group, key: toCellKey(item.id, group.id) }))
   ).filter(({ key }) => {
     const status = saveStatus[key] ?? 'idle'
-    return !isCellComplete(cells[key]) || getCellIssue(cells[key]) !== null || saveErrors[key] != null || status === 'dirty' || status === 'saving'
+    return !isCellComplete(cells[key], permiteNA) || getCellIssue(cells[key], permiteNA) !== null || saveErrors[key] != null || status === 'dirty' || status === 'saving'
   })
 
   function focusPendingCell(itemId: string, groupId: string, data: CellData) {
-    const el = document.getElementById(`msg-${itemId}-${groupId}-${firstPendingField(data)}`)
+    const el = document.getElementById(`msg-${itemId}-${groupId}-${firstPendingField(data, permiteNA)}`)
     el?.scrollIntoView({ block: 'center' })
     el?.focus()
   }
 
   return {
+    permiteNA,
     submitDone,
     submittedAt,
     cells,

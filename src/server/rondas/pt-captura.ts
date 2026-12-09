@@ -173,8 +173,8 @@ export async function upsertEnvioPT(
   d3: number | null,
   meanValue: number,
   sdValue: number,
-  ux: number,
-  uxExp: number,
+  ux: number | null,
+  uxExp: number | null,
   k = 2,
 ): Promise<EnvioPT> {
   await fetchMutation(api.pt.index.upsertEnvioPT, {
@@ -187,8 +187,9 @@ export async function upsertEnvioPT(
     d3: d3 ?? undefined,
     meanValue,
     sdValue,
-    ux,
-    uxExp,
+    // null = incertidumbre declarada NA por el participante; se guarda sin valor.
+    ux: ux ?? undefined,
+    uxExp: uxExp ?? undefined,
     k,
   })
   const row = await fetchQuery(api.pt.index.getEnvioPT, {

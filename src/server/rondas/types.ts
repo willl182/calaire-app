@@ -64,6 +64,7 @@ export type EnvioPTConMetadatos = {
   run: string
   level: string
   participant_id: string
+  participant_profile?: 'member' | 'member_special'
   replicate: number
   sample_group: string
   d1: number | null

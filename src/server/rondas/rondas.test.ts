@@ -197,7 +197,7 @@ test('buildResultadosCsv conserva cabeceras dinamicas, padding y escape CSV', ()
   )
 })
 
-test('buildPTCsv serializa columnas PT y nulos como celdas vacias', () => {
+test('buildPTCsv serializa columnas PT y nulos como NA', () => {
   const envios: EnvioPTConMetadatos[] = [
     {
       pollutant: 'co',
@@ -220,10 +220,26 @@ test('buildPTCsv serializa columnas PT y nulos como celdas vacias', () => {
   assert.equal(
     buildPTCsv(envios),
     [
-      'pollutant,run,level,participant_id,replicate,sample_group,d1,d2,d3,mean_value,sd_value,ux,k,ux_exp',
-      'co,CO-0,0 ppm,P-01,1,A,0,,,0,0,,2,',
+      'pollutant,run,level,participant_id,replicate,sample_group,d1,d2,d3,mean_value,sd_value,u_value,k,u_exp',
+      'co,CO-0,0 ppm,P-01,1,A,0,NA,NA,0,0,NA,2,NA',
     ].join('\n')
   )
+})
+
+test('buildPTCsv exporta la referencia como participant_id ref para pt_app', () => {
+  const base = {
+    pollutant: 'co', run: '1', level: '1', sample_group: 'A',
+    d1: 10, d2: 10.1, d3: 10.2, mean_value: 10.1, sd_value: 0.1, ux: 0.04, k: 2, ux_exp: 0.08,
+  }
+  const envios: EnvioPTConMetadatos[] = [
+    { ...base, participant_id: 'QCHEFL', participant_profile: 'member_special', replicate: 1 },
+    { ...base, participant_id: 'QZVGRS', participant_profile: 'member', replicate: 2 },
+  ]
+
+  const rows = buildPTCsv(envios).split('\n')
+  assert.equal(rows[0], 'pollutant,run,level,participant_id,replicate,sample_group,d1,d2,d3,mean_value,sd_value,u_value,k,u_exp')
+  assert.equal(rows[1], 'co,1,1,ref,1,A,10,10.1,10.2,10.1,0.1,0.04,2,0.08')
+  assert.equal(rows[2], 'co,1,1,QZVGRS,2,A,10,10.1,10.2,10.1,0.1,0.04,2,0.08')
 })
 
 test('isInitialConcentrationLevel detecta nivel inicial por orden, cero textual o numerico', () => {

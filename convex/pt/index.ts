@@ -335,6 +335,7 @@ export const listEnviosPTRound = query({
           run: item.runCode,
           level: item.levelLabel,
           participant_id: participante.participantCode ?? '',
+          participant_profile: participante.participantProfile ?? 'member',
           replicate: participante.replicateCode ?? 0,
           sample_group: group.sampleGroup,
           d1: e.d1 ?? null,

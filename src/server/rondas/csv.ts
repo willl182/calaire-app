@@ -1,5 +1,7 @@
 import type { EnvioPTConMetadatos, ResultadoParticipante } from './types'
 
+const PT_APP_REFERENCE_ID = 'ref'
+
 function escapeCsvValue(value: unknown): string {
   const normalized = String(value ?? '')
   return /[",\n]/.test(normalized)
@@ -50,6 +52,11 @@ export function buildResultadosCsv(resultados: ResultadoParticipante[]): string 
   return stringifyCsvRows(csvRows)
 }
 
+// pt_app (vroom) lee "NA" como dato faltante; se escribe explícito en vez de celda vacía.
+function ptCell(value: number | null | undefined): string {
+  return value != null ? String(value) : 'NA'
+}
+
 export function buildPTCsv(envios: EnvioPTConMetadatos[]): string {
   const header = [
     'pollutant',
@@ -63,26 +70,28 @@ export function buildPTCsv(envios: EnvioPTConMetadatos[]): string {
     'd3',
     'mean_value',
     'sd_value',
-    'ux',
+    // Nombres que lee pt_app: u_value (estándar), k y u_exp (expandida).
+    'u_value',
     'k',
-    'ux_exp',
+    'u_exp',
   ]
 
   const rows = envios.map((envio) => [
     envio.pollutant,
     envio.run,
     envio.level,
-    envio.participant_id,
+    // pt_app identifica al laboratorio de referencia por participant_id = "ref".
+    envio.participant_profile === 'member_special' ? PT_APP_REFERENCE_ID : envio.participant_id,
     String(envio.replicate),
     envio.sample_group,
-    envio.d1 != null ? String(envio.d1) : '',
-    envio.d2 != null ? String(envio.d2) : '',
-    envio.d3 != null ? String(envio.d3) : '',
+    ptCell(envio.d1),
+    ptCell(envio.d2),
+    ptCell(envio.d3),
     String(envio.mean_value),
     String(envio.sd_value),
-    envio.ux != null ? String(envio.ux) : '',
-    envio.k != null ? String(envio.k) : '',
-    envio.ux_exp != null ? String(envio.ux_exp) : '',
+    ptCell(envio.ux),
+    ptCell(envio.k),
+    ptCell(envio.ux_exp),
   ])
 
   return stringifyCsvRows([header, ...rows])

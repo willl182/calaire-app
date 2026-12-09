@@ -45,6 +45,7 @@ export default function FormularioRonda({
     participantCode,
     replicateCode,
     adminTarget,
+    permiteNA: true,
   })
   const {
     submitDone,

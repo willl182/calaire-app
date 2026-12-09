@@ -24,6 +24,7 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
     saveErrors,
     saveStatus,
     soloLectura,
+    permiteNA,
     kMode,
     canSubmit,
     pendingCells,
@@ -40,7 +41,7 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
           sampleGroups.length > 0 &&
           items.every((item) =>
             sampleGroups.every((group) =>
-              isCellComplete(cells[toCellKey(item.id, group.id)])
+              isCellComplete(cells[toCellKey(item.id, group.id)], permiteNA)
             )
           )
 
@@ -88,9 +89,9 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
                     sampleGroups.map((group) => {
                       const key = toCellKey(item.id, group.id)
                       const data = cells[key]
-                      const issue = saveErrors[key] ?? getCellIssue(data)
+                      const issue = saveErrors[key] ?? getCellIssue(data, permiteNA)
                       const status = saveStatus[key] ?? 'idle'
-                      const complete = isCellComplete(data)
+                      const complete = isCellComplete(data, permiteNA)
                       // Solo advertencia: nunca se autocalcula el promedio ni la desviación.
                       const warnings = issue ? [] : statsWarnings(data)
                       const msgId = `msg-${item.id}-${group.id}`
@@ -160,6 +161,8 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
                               aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
                               aria-invalid={issue ? true : undefined}
                               value={data.ux}
+                              inputMode={permiteNA ? 'text' : undefined}
+                              placeholder={permiteNA ? 'NA' : undefined}
                               disabled={soloLectura}
                               onValueChange={(v) => updateCell(key, { ...data, ux: v })}
                               className={inputCls}
@@ -184,6 +187,8 @@ export function TablasCapturaPT({ form, sampleGroups }: { form: FormularioPT; sa
                               aria-describedby={issue || warnings.length > 0 ? msgId : undefined}
                               aria-invalid={issue ? true : undefined}
                               value={data.uxExp}
+                              inputMode={permiteNA ? 'text' : undefined}
+                              placeholder={permiteNA ? 'NA' : undefined}
                               disabled={soloLectura}
                               onValueChange={(v) => updateCell(key, { ...data, uxExp: v })}
                               className={inputCls}

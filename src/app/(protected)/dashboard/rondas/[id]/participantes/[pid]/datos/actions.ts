@@ -36,8 +36,8 @@ function validateNumbers(values: {
   d3: number | null
   meanValue: number
   sdValue: number
-  ux: number
-  uxExp: number
+  ux: number | null
+  uxExp: number | null
   k: number
 }): string | null {
   if (!Number.isFinite(values.d1)) return 'd1 debe ser un número válido.'
@@ -45,8 +45,10 @@ function validateNumbers(values: {
   if (values.d3 != null && !Number.isFinite(values.d3)) return 'd3 debe ser un número válido o quedar en NA.'
   if (!Number.isFinite(values.meanValue)) return 'El promedio debe ser un número válido.'
   if (!Number.isFinite(values.sdValue) || values.sdValue < 0) return 'La desviación estándar debe ser mayor o igual a cero.'
-  if (!Number.isFinite(values.ux) || values.ux < 0) return 'u(x) debe ser mayor o igual a cero.'
-  if (!Number.isFinite(values.uxExp) || values.uxExp < 0) return 'U(X) debe ser mayor o igual a cero.'
+  // null = el participante declaró NA en la incertidumbre.
+  if ((values.ux == null) !== (values.uxExp == null)) return 'Si no reporta incertidumbre, u(x) y U(X) deben quedar ambas en NA.'
+  if (values.ux != null && (!Number.isFinite(values.ux) || values.ux < 0)) return 'u(x) debe ser mayor o igual a cero, o NA.'
+  if (values.uxExp != null && (!Number.isFinite(values.uxExp) || values.uxExp < 0)) return 'U(X) debe ser mayor o igual a cero, o NA.'
   if (!Number.isFinite(values.k) || values.k < 0) return 'k debe ser mayor o igual a cero.'
   return null
 }
@@ -61,8 +63,8 @@ export async function adminGuardarEnvioAction(
   d3: number | null,
   meanValue: number,
   sdValue: number,
-  ux: number,
-  uxExp: number,
+  ux: number | null,
+  uxExp: number | null,
   k = 2,
 ): Promise<{ ok?: boolean; error?: string }> {
   const target = await getAdminTarget(rondaId, participanteId)
@@ -78,6 +80,9 @@ export async function adminGuardarEnvioAction(
 
   const numberError = validateNumbers({ d1, d2, d3, meanValue, sdValue, ux, uxExp, k })
   if (numberError) return { error: numberError }
+  if ((ux == null || uxExp == null) && isMemberSpecialRole(target.participante.participant_profile)) {
+    return { error: 'El laboratorio de referencia debe reportar u(x) y U(X).' }
+  }
 
   try {
     await upsertEnvioPT(rondaId, participanteId, ptItemId, sampleGroupId, d1, d2, d3, meanValue, sdValue, ux, uxExp, k)
