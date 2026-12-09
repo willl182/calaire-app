@@ -4,7 +4,16 @@ import { redirect } from 'next/navigation'
 import { Alert } from '@/components/ui/Alert'
 import { BackendOfflineBanner } from '@/components/ui/BackendOfflineBanner'
 import { isAdmin, requireAuth } from '@/server/auth'
-import { getMyPtReport, getRondaParticipanteLandingPath, listRondasParticipanteWithStatus, type RondaParticipanteAsignada } from '@/server/rondas'
+import {
+  getEstadoEnvioPTParticipanteWithStatus,
+  getFichaByRondaParticipante,
+  getMyPtReport,
+  listEnviosPTWithStatus,
+  listPTItemsWithStatus,
+  listRondasParticipanteWithStatus,
+  type FichaCompleta,
+  type RondaParticipanteAsignada,
+} from '@/server/rondas'
 import { listDriveRecursosParticipanteWithStatus } from '@/server/sgc'
 import { EstadoBadge } from '@/components/ui/EstadoBadge'
 import { Icon } from '@/components/ui/Icon'
@@ -35,10 +44,104 @@ function FichaBadge({ estado }: { estado: RondaParticipanteAsignada['ficha_estad
   )
 }
 
-/** Lo único que el participante ve de la ronda: cronograma, acta de inicio e informe de resultados. */
+/** Lo que el participante ve de cada ronda: sus datos, sus resultados y los documentos publicados. */
 type DocumentosParticipante = {
   documentos: Awaited<ReturnType<typeof listDriveRecursosParticipanteWithStatus>>['data']
   informeDisponible: boolean
+  ficha: FichaCompleta | null
+  items: Awaited<ReturnType<typeof listPTItemsWithStatus>>['data']
+  envios: Awaited<ReturnType<typeof listEnviosPTWithStatus>>['data']
+  envio: Awaited<ReturnType<typeof getEstadoEnvioPTParticipanteWithStatus>>['data']
+}
+
+const fmtNumero = (valor: number | null | undefined) =>
+  valor === null || valor === undefined || !Number.isFinite(valor) ? '—' : new Intl.NumberFormat('es-CO', { maximumFractionDigits: 3 }).format(valor)
+
+function Dato({ etiqueta, valor }: { etiqueta: string; valor: string | null | undefined }) {
+  return (
+    <div>
+      <dt className="text-xs text-[var(--foreground-muted)]">{etiqueta}</dt>
+      <dd className="text-sm text-[var(--foreground)]">{valor?.trim() || '—'}</dd>
+    </div>
+  )
+}
+
+/** Datos que el participante diligenció en su ficha de registro. */
+function MisDatos({ ficha, codigo }: { ficha: FichaCompleta; codigo: string }) {
+  return (
+    <section className="rounded-lg border border-[var(--border)] p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold text-[var(--foreground)]">Mis datos</h3>
+        <Link className="text-xs font-medium text-[var(--pt-primary-dark)]" href={`/ronda/${codigo}/registro`}>Ver ficha completa</Link>
+      </div>
+      <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Dato etiqueta="Laboratorio" valor={ficha.nombre_laboratorio} />
+        <Dato etiqueta="NIT" valor={ficha.nit_laboratorio} />
+        <Dato etiqueta="Responsable" valor={[ficha.nombre_responsable, ficha.cargo].filter(Boolean).join(' · ')} />
+        <Dato etiqueta="Contacto" valor={[ficha.correo_laboratorio, ficha.telefono].filter(Boolean).join(' · ')} />
+        <Dato etiqueta="Ciudad" valor={[ficha.ciudad, ficha.departamento].filter(Boolean).join(', ')} />
+        <Dato etiqueta="Llegada" valor={[ficha.dia_llegada, ficha.hora_llegada].filter(Boolean).join(' ')} />
+        <Dato etiqueta="Acompañantes" valor={String(ficha.acompanantes.length)} />
+      </dl>
+      {ficha.analizadores.length > 0 && (
+        <div className="mt-3">
+          <p className="text-xs text-[var(--foreground-muted)]">Analizadores</p>
+          <ul className="mt-1 grid gap-1 text-sm">
+            {ficha.analizadores.map((a) => (
+              <li key={a.id}>{a.analito} · {a.fabricante} {a.modelo}{a.numero_serie ? ` · serie ${a.numero_serie}` : ''}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** Resultados que el participante ha cargado (borrador o envío final). */
+function MisResultados({ docs }: { docs: DocumentosParticipante }) {
+  const itemPorId = new Map(docs.items.map((item) => [item.id, item]))
+  const filas = docs.envios
+    .map((envio) => ({ envio, item: itemPorId.get(envio.pt_item_id) }))
+    .sort((a, b) => (a.item?.contaminante ?? '').localeCompare(b.item?.contaminante ?? '') || (a.item?.sort_order ?? 0) - (b.item?.sort_order ?? 0))
+  const { envio } = docs
+  return (
+    <section className="rounded-lg border border-[var(--border)] p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold text-[var(--foreground)]">Mis resultados</h3>
+        <span className="text-xs text-[var(--foreground-muted)]">
+          {envio.enviado
+            ? `Envío final confirmado${envio.enviados_at ? ` el ${new Intl.DateTimeFormat('es-CO', { dateStyle: 'long' }).format(new Date(envio.enviados_at))}` : ''}`
+            : `${envio.total_guardado} de ${envio.total_esperado} guardados · sin envío final`}
+        </span>
+      </div>
+      {filas.length === 0 ? (
+        <p className="mt-2 text-sm text-[var(--foreground-muted)]">Todavía no ha cargado resultados.</p>
+      ) : (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[32rem] text-sm">
+            <thead>
+              <tr className="border-b border-[var(--border)] text-left text-xs text-[var(--foreground-muted)]">
+                <th className="py-2 pr-3 font-medium">Contaminante</th>
+                <th className="py-2 pr-3 font-medium">Nivel</th>
+                <th className="py-2 pr-3 font-medium">Valores</th>
+                <th className="py-2 pr-3 font-medium">Promedio</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filas.map(({ envio: e, item }) => (
+                <tr key={e.id} className="border-b border-[var(--border-soft)] last:border-0">
+                  <td className="py-2 pr-3">{item?.contaminante ?? '—'}</td>
+                  <td className="py-2 pr-3">{item ? `Nivel ${item.level_label || item.run_code}` : '—'}</td>
+                  <td className="py-2 pr-3 numeric">{[e.d1, e.d2, e.d3].map(fmtNumero).join(' · ')}</td>
+                  <td className="py-2 pr-3 numeric font-medium">{fmtNumero(e.mean_value)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
 }
 
 function RondaParticipanteCard({ ronda, docs }: { ronda: RondaParticipanteAsignada; docs?: DocumentosParticipante }) {
@@ -115,6 +218,10 @@ function RondaParticipanteCard({ ronda, docs }: { ronda: RondaParticipanteAsigna
           ))}
         </div>
       )}
+
+      {docs?.ficha && <MisDatos ficha={docs.ficha} codigo={ronda.codigo} />}
+
+      {docs && ronda.estado !== 'borrador' && <MisResultados docs={docs} />}
 
       {ronda.estado !== 'borrador' && (
         <div className="mt-2 space-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
@@ -222,22 +329,28 @@ export default async function MiDashboardPage({ searchParams }: PageProps) {
   const error = getParamValue(params.error)
   const rondasResult = await listRondasParticipanteWithStatus(auth.user.id)
   const rondas = rondasResult.data
-  if (rondas.length > 0) {
-    const ronda = rondas.find((item) => item.estado === 'activa') ?? rondas[0]
-    const landingPath = getRondaParticipanteLandingPath(ronda)
-    if (!landingPath.startsWith('/mi-dashboard')) redirect(landingPath)
-  }
   const rondasDocs = new Map<string, DocumentosParticipante>()
   const docsOffline = await Promise.all(
     rondas.map(async (r) => {
       if (r.estado === 'borrador') return false
       const conInforme = r.estado === 'documentacion_pendiente' || r.estado === 'cerrada'
-      const [documentos, informe] = await Promise.all([
+      const [documentos, informe, ficha, items, envios, envio] = await Promise.all([
         listDriveRecursosParticipanteWithStatus(r.id),
         conInforme ? getMyPtReport(r.id).catch(() => null) : Promise.resolve(null),
+        r.ronda_participante_id ? getFichaByRondaParticipante(r.ronda_participante_id) : Promise.resolve(null),
+        listPTItemsWithStatus(r.id),
+        listEnviosPTWithStatus(r.id),
+        getEstadoEnvioPTParticipanteWithStatus(r.id),
       ])
-      rondasDocs.set(r.id, { documentos: documentos.data, informeDisponible: Boolean(informe?.url) })
-      return documentos.offline
+      rondasDocs.set(r.id, {
+        documentos: documentos.data,
+        informeDisponible: Boolean(informe?.url),
+        ficha,
+        items: items.data,
+        envios: envios.data,
+        envio: envio.data,
+      })
+      return documentos.offline || items.offline || envios.offline || envio.offline
     })
   )
   const backendOffline = rondasResult.offline || docsOffline.some(Boolean)
