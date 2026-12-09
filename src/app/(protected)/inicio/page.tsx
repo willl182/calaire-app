@@ -12,6 +12,9 @@ export const metadata: Metadata = { title: 'Inicio' }
 
 const PT_APP_URL = 'https://w421.shinyapps.io/pt_app/'
 
+/** Tarjeta del Sistema de Gestión oculta a pedido del usuario; el centro documental sigue en /dashboard/sgc/documentos. */
+const MOSTRAR_SISTEMA_GESTION = false
+
 export default async function InicioPage() {
   const auth = await requireAuth()
   if (!auth.user) redirect('/login')
@@ -48,18 +51,20 @@ export default async function InicioPage() {
           </div>
         </header>
 
-        <section className="grid gap-4 md:grid-cols-3">
+        <section className={`grid gap-4 ${MOSTRAR_SISTEMA_GESTION ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
           <Link href="/dashboard" className="card-accent min-h-40 px-6 py-5 hover:no-underline">
             <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--foreground-muted)]">Operación</div>
             <h2 className="mt-4 text-xl font-semibold text-[var(--foreground)]">Gestión de rondas</h2>
             <p className="mt-2 text-sm text-[var(--foreground-muted)]">Crear rondas, administrar participantes, revisar registros y resultados.</p>
           </Link>
 
-          <Link href="/dashboard/sgc/documentos" className="card-accent min-h-40 px-6 py-5 hover:no-underline">
-            <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--foreground-muted)]">Calidad</div>
-            <h2 className="mt-4 text-xl font-semibold text-[var(--foreground)]">Sistema de Gestión de Calidad</h2>
-            <p className="mt-2 text-sm text-[var(--foreground-muted)]">Documentos del Sistema de Gestión: descargar, abrir enlace y subir archivos.</p>
-          </Link>
+          {MOSTRAR_SISTEMA_GESTION && (
+            <Link href="/dashboard/sgc/documentos" className="card-accent min-h-40 px-6 py-5 hover:no-underline">
+              <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--foreground-muted)]">Calidad</div>
+              <h2 className="mt-4 text-xl font-semibold text-[var(--foreground)]">Sistema de Gestión de Calidad</h2>
+              <p className="mt-2 text-sm text-[var(--foreground-muted)]">Documentos del Sistema de Gestión: descargar, abrir enlace y subir archivos.</p>
+            </Link>
+          )}
 
           <a href={PT_APP_URL} target="_blank" rel="noopener noreferrer" className="card-accent min-h-40 px-6 py-5 hover:no-underline">
             <div className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--foreground-muted)]">Externo</div>

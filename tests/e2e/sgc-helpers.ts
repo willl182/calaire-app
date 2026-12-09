@@ -11,7 +11,7 @@ export async function discoverRoundSgcUrl(page: Page): Promise<string | null> {
   const href = await roundLinks.first().getAttribute('href')
   if (!href) return null
 
-  return `${href.replace(/\/$/, '')}/sgc`
+  return `${href.replace(/\/$/, '')}/sgc/expediente`
 }
 
 export async function skipWhenNoRound(page: Page): Promise<string> {
