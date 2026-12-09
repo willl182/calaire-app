@@ -48,3 +48,28 @@ describe('autollenado B2', () => {
     expect(calcularEstadoAutomatico('F-PSEA-01', datos)).toMatchObject({ soportado: false, cumplido: false })
   })
 })
+
+describe('equipos para pt_app', () => {
+  const an = (analito: string, fabricante: string, modelo: string, sortOrder = 0) => ({ sortOrder, analito, fabricante, modelo, numeroSerie: '', metodoEpa: '', incertidumbreDeclarada: '', unidadSalida: '' })
+
+  test('una fila por laboratorio con las columnas que lee pt_app; referencia como REFERENCIA; sin BOM y con comas', async () => {
+    const { buildEquiposPtAppCsv, columnaAnalizadorPtApp } = await import('./exports-autollenado')
+    const data = construirEquiposExport(ronda, [
+      { participantCode: 'ZTTJ4V', workosUserId: 'u1', ficha: { estado: 'enviado', nombreLaboratorio: 'Corantioquia' },
+        analizadores: [an('O3', 'Teledyne API', 'T400'), an('NO/NO2', 'Teledyne API', 'T200', 1)],
+        instrumentos: [{ sortOrder: 0, equipo: 'Calibrador dinámico', marcaModelo: 'Sabio 2010D', numeroSerie: '', cantidad: 1 }] },
+      { participantCode: 'RQPQ92', workosUserId: 'u0', ficha: { estado: 'enviado', nombreLaboratorio: 'CALAIRE' },
+        analizadores: [an('O3', 'Thermo', '49C')], instrumentos: [] },
+      { participantCode: 'X00000', workosUserId: 'u2', ficha: { estado: 'borrador' }, analizadores: [an('O3', 'A', 'B')], instrumentos: [] },
+    ])
+    const csv = buildEquiposPtAppCsv(data, new Set(['RQPQ92']))
+    expect(csv.charCodeAt(0)).not.toBe(0xfeff)
+    expect(csv.split('\n')).toEqual([
+      '"Codigo_Lab","Analizador_SO2","Analizador_CO","Analizador_O3","Analizador_NO_NO2"',
+      '"REFERENCIA","","","Thermo 49C",""',
+      '"ZTTJ4V","","","Teledyne API T400","Teledyne API T200"',
+      '',
+    ])
+    expect(['O3', 'NOx', 'NO₂', 'so2', 'Calibrador'].map(columnaAnalizadorPtApp)).toEqual(['Analizador_O3', 'Analizador_NO_NO2', 'Analizador_NO_NO2', 'Analizador_SO2', null])
+  })
+})

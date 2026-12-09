@@ -37,6 +37,51 @@ export function buildEquiposCsv(data: EquiposExport) {
   )
 }
 
+/** Columnas de la tabla de instrumentación que lee pt_app («Generación de informes»). */
+export const PT_APP_EQUIPOS_COLUMNAS = ['Codigo_Lab', 'Analizador_SO2', 'Analizador_CO', 'Analizador_O3', 'Analizador_NO_NO2'] as const
+/** Código con el que pt_app muestra al laboratorio de referencia en el informe. */
+export const PT_APP_CODIGO_REFERENCIA = 'REFERENCIA'
+
+type ColumnaAnalizador = Exclude<(typeof PT_APP_EQUIPOS_COLUMNAS)[number], 'Codigo_Lab'>
+
+/** Ubica el analito declarado en la ficha (p. ej. "O3", "NO/NO2", "NOx") en su columna de pt_app. */
+export function columnaAnalizadorPtApp(analito: string): ColumnaAnalizador | null {
+  const a = analito.toUpperCase().replace(/[\s₂₃]/g, (c) => (c === '₂' ? '2' : c === '₃' ? '3' : ''))
+  if (a === 'O3' || a === 'OZONO') return 'Analizador_O3'
+  if (a === 'SO2') return 'Analizador_SO2'
+  if (a === 'CO') return 'Analizador_CO'
+  if (/^(NO|NO2|NOX|NO\/NO2|NO-NO2|NO_NO2|NO\/NOX|NO\/NO2\/NOX)$/.test(a)) return 'Analizador_NO_NO2'
+  return null
+}
+
+/**
+ * Tabla de instrumentación para pt_app desde los analizadores de las fichas F-PSEA-03 enviadas:
+ * una fila por laboratorio y una columna por analito. Va separada por comas y SIN BOM porque
+ * pt_app la lee con read.csv y, con BOM, no reconoce la columna Codigo_Lab.
+ */
+export function buildEquiposPtAppCsv(data: EquiposExport, codigosReferencia: ReadonlySet<string>) {
+  const filas = new Map<string, Record<ColumnaAnalizador, string[]>>()
+  for (const e of data.equipos) {
+    const fila = filas.get(e.participantCode) ?? { Analizador_SO2: [], Analizador_CO: [], Analizador_O3: [], Analizador_NO_NO2: [] }
+    filas.set(e.participantCode, fila)
+    if (e.tipo !== 'analizador') continue
+    const columna = columnaAnalizadorPtApp(e.descripcion)
+    if (columna && e.fabricanteModelo && !fila[columna].includes(e.fabricanteModelo)) fila[columna].push(e.fabricanteModelo)
+  }
+  const celda = (value: string) => `"${value.replaceAll('"', '""')}"`
+  const ordenadas = [...filas.entries()].sort(([a], [b]) =>
+    Number(codigosReferencia.has(b)) - Number(codigosReferencia.has(a)) || a.localeCompare(b)
+  )
+  const lineas = ordenadas.map(([codigo, fila]) => [
+    codigosReferencia.has(codigo) ? PT_APP_CODIGO_REFERENCIA : codigo,
+    fila.Analizador_SO2.join(' / '),
+    fila.Analizador_CO.join(' / '),
+    fila.Analizador_O3.join(' / '),
+    fila.Analizador_NO_NO2.join(' / '),
+  ].map(celda).join(','))
+  return [PT_APP_EQUIPOS_COLUMNAS.map(celda).join(','), ...lineas].join('\n') + '\n'
+}
+
 export async function getHitosExportSgc(rondaId: string): Promise<HitosExport | null> {
   const token = await getConvexToken('operar SGC')
   return fetchQuery(api.sgc.index.getHitosExport, { rondaId: rondaId as Id<'rondas'> }, { token })

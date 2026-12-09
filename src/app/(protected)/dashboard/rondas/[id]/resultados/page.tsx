@@ -276,6 +276,9 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
                   Exportar CSV PT (sin envíos finales)
                 </span>
               )}
+              <a href={`/dashboard/rondas/${ronda.id}/resultados/equipos-pt.csv`} className="btn-outline">
+                Equipos para pt_app (CSV)
+              </a>
             </>
           }
         />
