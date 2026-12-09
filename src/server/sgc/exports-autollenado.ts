@@ -56,7 +56,7 @@ export function columnaAnalizadorPtApp(analito: string): ColumnaAnalizador | nul
 
 /**
  * Tabla de instrumentación para pt_app desde los analizadores de las fichas F-PSEA-03 enviadas:
- * una fila por laboratorio y una columna por analito. Va separada por comas y SIN BOM porque
+ * una fila por laboratorio y una columna por analito con equipos declarados. Va separada por comas y SIN BOM porque
  * pt_app la lee con read.csv y, con BOM, no reconoce la columna Codigo_Lab.
  */
 export function buildEquiposPtAppCsv(data: EquiposExport, codigosReferencia: ReadonlySet<string>) {
@@ -72,14 +72,12 @@ export function buildEquiposPtAppCsv(data: EquiposExport, codigosReferencia: Rea
   const ordenadas = [...filas.entries()].sort(([a], [b]) =>
     Number(codigosReferencia.has(b)) - Number(codigosReferencia.has(a)) || a.localeCompare(b)
   )
-  const lineas = ordenadas.map(([codigo, fila]) => [
-    codigosReferencia.has(codigo) ? PT_APP_CODIGO_REFERENCIA : codigo,
-    fila.Analizador_SO2.join(' / '),
-    fila.Analizador_CO.join(' / '),
-    fila.Analizador_O3.join(' / '),
-    fila.Analizador_NO_NO2.join(' / '),
-  ].map(celda).join(','))
-  return [PT_APP_EQUIPOS_COLUMNAS.map(celda).join(','), ...lineas].join('\n') + '\n'
+  // Solo los analitos con algún equipo declarado: pt_app muestra «NA» en las columnas vacías
+  // y su plantilla de informe acepta que falten (select(any_of(...))).
+  const columnas = (PT_APP_EQUIPOS_COLUMNAS.slice(1) as ColumnaAnalizador[]).filter((c) => ordenadas.some(([, fila]) => fila[c].length > 0))
+  const lineas = ordenadas.map(([codigo, fila]) =>
+    [codigosReferencia.has(codigo) ? PT_APP_CODIGO_REFERENCIA : codigo, ...columnas.map((c) => fila[c].join(' / '))].map(celda).join(','))
+  return [['Codigo_Lab', ...columnas].map(celda).join(','), ...lineas].join('\n') + '\n'
 }
 
 export async function getHitosExportSgc(rondaId: string): Promise<HitosExport | null> {

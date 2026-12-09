@@ -52,7 +52,7 @@ describe('autollenado B2', () => {
 describe('equipos para pt_app', () => {
   const an = (analito: string, fabricante: string, modelo: string, sortOrder = 0) => ({ sortOrder, analito, fabricante, modelo, numeroSerie: '', metodoEpa: '', incertidumbreDeclarada: '', unidadSalida: '' })
 
-  test('una fila por laboratorio con las columnas que lee pt_app; referencia como REFERENCIA; sin BOM y con comas', async () => {
+  test('una fila por laboratorio, solo columnas de analitos con equipos; referencia como REFERENCIA; sin BOM y con comas', async () => {
     const { buildEquiposPtAppCsv, columnaAnalizadorPtApp } = await import('./exports-autollenado')
     const data = construirEquiposExport(ronda, [
       { participantCode: 'ZTTJ4V', workosUserId: 'u1', ficha: { estado: 'enviado', nombreLaboratorio: 'Corantioquia' },
@@ -65,9 +65,9 @@ describe('equipos para pt_app', () => {
     const csv = buildEquiposPtAppCsv(data, new Set(['RQPQ92']))
     expect(csv.charCodeAt(0)).not.toBe(0xfeff)
     expect(csv.split('\n')).toEqual([
-      '"Codigo_Lab","Analizador_SO2","Analizador_CO","Analizador_O3","Analizador_NO_NO2"',
-      '"REFERENCIA","","","Thermo 49C",""',
-      '"ZTTJ4V","","","Teledyne API T400","Teledyne API T200"',
+      '"Codigo_Lab","Analizador_O3","Analizador_NO_NO2"',
+      '"REFERENCIA","Thermo 49C",""',
+      '"ZTTJ4V","Teledyne API T400","Teledyne API T200"',
       '',
     ])
     expect(['O3', 'NOx', 'NO₂', 'so2', 'Calibrador'].map(columnaAnalizadorPtApp)).toEqual(['Analizador_O3', 'Analizador_NO_NO2', 'Analizador_NO_NO2', 'Analizador_SO2', null])
