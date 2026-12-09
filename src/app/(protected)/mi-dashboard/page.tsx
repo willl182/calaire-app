@@ -4,19 +4,9 @@ import { redirect } from 'next/navigation'
 import { Alert } from '@/components/ui/Alert'
 import { BackendOfflineBanner } from '@/components/ui/BackendOfflineBanner'
 import { isAdmin, requireAuth } from '@/server/auth'
-import { getMyPtPerformance, getRondaParticipanteLandingPath, listRondasParticipanteWithStatus, type RondaParticipanteAsignada } from '@/server/rondas'
-import {
-  getHitosVisibleParticipanteWithStatus,
-  getEvidenciasPublicasWithStatus,
-  listPublicacionesParticipanteWithStatus,
-  listMisComentariosRondaWithStatus,
-  listMisNotificacionesWithStatus,
-  listDriveRecursosParticipanteWithStatus,
-} from '@/server/sgc'
-import { crearComentarioParticipanteAction, marcarNotificacionLeidaAction } from './actions'
-import { PerformanceDashboard } from './PerformanceDashboard'
+import { getMyPtReport, getRondaParticipanteLandingPath, listRondasParticipanteWithStatus, type RondaParticipanteAsignada } from '@/server/rondas'
+import { listDriveRecursosParticipanteWithStatus } from '@/server/sgc'
 import { EstadoBadge } from '@/components/ui/EstadoBadge'
-import { SubmitButton } from '@/components/ui/SubmitButton'
 import { Icon } from '@/components/ui/Icon'
 import { etiquetaVisible } from '@/lib/sgc/etiquetas'
 import type { Metadata } from 'next'
@@ -45,16 +35,13 @@ function FichaBadge({ estado }: { estado: RondaParticipanteAsignada['ficha_estad
   )
 }
 
-type SgcDatosParticipante = {
-  hitos: Awaited<ReturnType<typeof getHitosVisibleParticipanteWithStatus>>['data']
-  evidencias: Awaited<ReturnType<typeof getEvidenciasPublicasWithStatus>>['data']
-  publicaciones: Awaited<ReturnType<typeof listPublicacionesParticipanteWithStatus>>['data']
-  comentarios: Awaited<ReturnType<typeof listMisComentariosRondaWithStatus>>['data']
-  notificaciones: Awaited<ReturnType<typeof listMisNotificacionesWithStatus>>['data']
+/** Lo único que el participante ve de la ronda: cronograma, acta de inicio e informe de resultados. */
+type DocumentosParticipante = {
   documentos: Awaited<ReturnType<typeof listDriveRecursosParticipanteWithStatus>>['data']
+  informeDisponible: boolean
 }
 
-function RondaParticipanteCard({ ronda, sgc }: { ronda: RondaParticipanteAsignada; sgc?: SgcDatosParticipante }) {
+function RondaParticipanteCard({ ronda, docs }: { ronda: RondaParticipanteAsignada; docs?: DocumentosParticipante }) {
   const esActiva = ronda.estado === 'activa'
   const fichaEnviada = ronda.ficha_estado === 'enviado'
   const fichaLabel =
@@ -64,7 +51,6 @@ function RondaParticipanteCard({ ronda, sgc }: { ronda: RondaParticipanteAsignad
         ? 'Continuar ficha'
         : 'Diligenciar ficha'
   const puedeCargarDatos = esActiva && fichaEnviada
-  const mostrarSgc = ronda.estado === 'activa' || ronda.estado === 'documentacion_pendiente' || ronda.estado === 'cerrada'
 
   return (
     <article id={`cierre-documental-${ronda.codigo}`} className="card grid gap-4 p-6">
@@ -130,135 +116,36 @@ function RondaParticipanteCard({ ronda, sgc }: { ronda: RondaParticipanteAsignad
         </div>
       )}
 
-      {mostrarSgc && sgc && (
-        <div className="mt-2 space-y-4 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--foreground-muted)]">
-            Informacion de cierre documental
-          </p>
-
-          {sgc.documentos.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-[var(--foreground)]">Documentos de la ronda</p>
-              <div className="grid gap-2">
-                {sgc.documentos.map((documento) => (
-                  <a
-                    key={documento._id}
-                    href={documento.definitivo?.webUrl ?? '#'}
-                    className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm hover:border-[var(--pt-primary)]"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <span className="font-medium">{documento.codigo} · {etiquetaVisible(documento.nombre)}</span>
-                    <span className="text-xs text-[var(--pt-primary-dark)]">Descargar</span>
-                  </a>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {sgc.hitos.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-[var(--foreground)]">Hitos visibles</p>
-              <div className="grid gap-2">
-                {sgc.hitos.map((hito) => (
-                  <div key={hito._id} className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm">
-                    <div>
-                      <span className="font-medium">{etiquetaVisible(hito.nombre)}</span>
-                      <span className="ml-2 text-[var(--foreground-muted)]">{hito.estado}</span>
-                    </div>
-                    <span className="text-xs text-[var(--foreground-muted)]">
-                      {hito.fechaObjetivo ?? 'Sin fecha objetivo'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {sgc.evidencias.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-[var(--foreground)]">Evidencias publicadas</p>
-              <div className="grid gap-2">
-                {sgc.evidencias.map(({ serie, vigente }) => (
-                  <div key={serie._id} className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm">
-                    <div>
-                      <span className="font-medium">{etiquetaVisible(serie.nombre)}</span>
-                      {vigente && (
-                        <span className="ml-2 text-[var(--foreground-muted)]">{vigente.fileName}</span>
-                      )}
-                    </div>
-                    <span className="text-xs text-[var(--foreground-muted)]">
-                      {vigente ? 'Vigente' : 'Sin versión vigente'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {sgc.publicaciones.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-[var(--foreground)]">Publicaciones</p>
-              <div className="grid gap-2">
-                {sgc.publicaciones.map((pub) => (
-                  <div key={pub._id} className="rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm">
-                    <div className="font-medium">{pub.titulo}</div>
-                    <div className="mt-1 whitespace-pre-wrap text-[var(--foreground-muted)]">{pub.contenido}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {sgc.notificaciones.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-[var(--foreground)]">Notificaciones</p>
-              <div className="grid gap-2">
-                {sgc.notificaciones.map((notificacion) => (
-                  <div key={notificacion._id} className="rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-medium">{notificacion.titulo}</div>
-                        <div className="mt-1 whitespace-pre-wrap text-[var(--foreground-muted)]">{notificacion.mensaje}</div>
-                      </div>
-                      {!notificacion.leidaAt && (
-                        <form action={marcarNotificacionLeidaAction}>
-                          <input type="hidden" name="notificacion_id" value={notificacion._id} />
-                          <SubmitButton className="btn-outline text-xs">Leida</SubmitButton>
-                        </form>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <p className="text-sm font-medium text-[var(--foreground)]">Comentarios</p>
-            <form action={crearComentarioParticipanteAction} className="grid gap-2">
-              <input type="hidden" name="ronda_id" value={ronda.id} />
-              <textarea className="input min-h-20" name="mensaje" placeholder="Escriba un comentario para el equipo del Sistema de Gestión" required />
-              <SubmitButton className="btn-primary justify-self-start">Enviar comentario</SubmitButton>
-            </form>
-            <div className="grid gap-2">
-              {sgc.comentarios.map((comentario) => (
-                <div key={comentario._id} className="rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm">
-                  <div className="font-medium">{comentario.estado}</div>
-                  <div className="mt-1 whitespace-pre-wrap text-[var(--foreground-muted)]">{comentario.mensaje}</div>
-                  {comentario.respuestaAdmin && (
-                    <div className="mt-2 rounded border border-[var(--border)] bg-[var(--surface-muted)] p-2 text-[var(--foreground-muted)]">{comentario.respuestaAdmin}</div>
-                  )}
-                </div>
-              ))}
-            </div>
+      {ronda.estado !== 'borrador' && (
+        <div className="mt-2 space-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
+          <p className="text-sm font-medium text-[var(--foreground)]">Documentos de la ronda</p>
+          <div className="grid gap-2">
+            <Link href="/calendario" className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm hover:border-[var(--pt-primary)] hover:no-underline">
+              <span className="font-medium">Calendario y cronograma</span>
+              <span className="text-xs text-[var(--pt-primary-dark)]">Ver</span>
+            </Link>
+            {docs?.documentos.map((documento) => (
+              <a
+                key={documento._id}
+                href={documento.definitivo?.webUrl ?? '#'}
+                className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm hover:border-[var(--pt-primary)] hover:no-underline"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <span className="font-medium">{documento.codigo} · {etiquetaVisible(documento.nombre)}</span>
+                <span className="text-xs text-[var(--pt-primary-dark)]">Descargar</span>
+              </a>
+            ))}
+            {docs?.informeDisponible && (
+              <a
+                href={`/ronda/${ronda.codigo}/resultados/informe`}
+                className="flex items-center justify-between rounded border border-[var(--border)] bg-[var(--card)] p-2 text-sm hover:border-[var(--pt-primary)] hover:no-underline"
+              >
+                <span className="font-medium">Informe de resultados</span>
+                <span className="text-xs text-[var(--pt-primary-dark)]">Descargar</span>
+              </a>
+            )}
           </div>
-
-          {sgc.documentos.length === 0 && sgc.hitos.length === 0 && sgc.evidencias.length === 0 && sgc.publicaciones.length === 0 && sgc.notificaciones.length === 0 && sgc.comentarios.length === 0 && (
-            <p className="text-sm text-[var(--foreground-muted)]">
-              No hay informacion publicada visible en este momento.
-            </p>
-          )}
         </div>
       )}
     </article>
@@ -340,33 +227,20 @@ export default async function MiDashboardPage({ searchParams }: PageProps) {
     const landingPath = getRondaParticipanteLandingPath(ronda)
     if (!landingPath.startsWith('/mi-dashboard')) redirect(landingPath)
   }
-  const rondasSgc = new Map<string, SgcDatosParticipante>()
-  const sgcOfflineResults = await Promise.all(
+  const rondasDocs = new Map<string, DocumentosParticipante>()
+  const docsOffline = await Promise.all(
     rondas.map(async (r) => {
-      if (r.estado === 'activa' || r.estado === 'documentacion_pendiente' || r.estado === 'cerrada') {
-        const [hitos, evidencias, publicaciones, comentarios, notificaciones, documentos] = await Promise.all([
-          getHitosVisibleParticipanteWithStatus(r.id),
-          getEvidenciasPublicasWithStatus(r.id),
-          listPublicacionesParticipanteWithStatus(r.id),
-          listMisComentariosRondaWithStatus(r.id),
-          listMisNotificacionesWithStatus(r.id),
-          listDriveRecursosParticipanteWithStatus(r.id),
-        ])
-        rondasSgc.set(r.id, {
-          hitos: hitos.data,
-          evidencias: evidencias.data,
-          publicaciones: publicaciones.data,
-          comentarios: comentarios.data,
-          notificaciones: notificaciones.data,
-          documentos: documentos.data,
-        })
-        return hitos.offline || evidencias.offline || publicaciones.offline || comentarios.offline || notificaciones.offline || documentos.offline
-      }
-      return false
+      if (r.estado === 'borrador') return false
+      const conInforme = r.estado === 'documentacion_pendiente' || r.estado === 'cerrada'
+      const [documentos, informe] = await Promise.all([
+        listDriveRecursosParticipanteWithStatus(r.id),
+        conInforme ? getMyPtReport(r.id).catch(() => null) : Promise.resolve(null),
+      ])
+      rondasDocs.set(r.id, { documentos: documentos.data, informeDisponible: Boolean(informe?.url) })
+      return documentos.offline
     })
   )
-  const backendOffline = rondasResult.offline || sgcOfflineResults.some(Boolean)
-  const performance = backendOffline ? { fechaConsulta: 0, series: [], rondas: [] } : await getMyPtPerformance()
+  const backendOffline = rondasResult.offline || docsOffline.some(Boolean)
   return (
     <div className="min-h-screen px-4 py-8 sm:px-6">
       <div className="mx-auto flex max-w-7xl flex-col gap-6">
@@ -378,7 +252,7 @@ export default async function MiDashboardPage({ searchParams }: PageProps) {
         <Alert tone="success" message={success} />
         <Alert tone="error" message={error} />
         {backendOffline && (
-          <BackendOfflineBanner detail="Las rondas asignadas y la información de cierre documental se muestran vacías temporalmente." />
+          <BackendOfflineBanner detail="Las rondas asignadas y sus documentos se muestran vacíos temporalmente." />
         )}
 
         <section className="grid gap-6">
@@ -408,14 +282,11 @@ export default async function MiDashboardPage({ searchParams }: PageProps) {
                 </a>
               </div>
 
-              {rondas.map((r) => {
-                const sgcDatos = rondasSgc.get(r.id)
-                return <RondaParticipanteCard key={r.id} ronda={r} sgc={sgcDatos} />
-              })}
+              {rondas.map((r) => (
+                <RondaParticipanteCard key={r.id} ronda={r} docs={rondasDocs.get(r.id)} />
+              ))}
             </>
           )}
-          {/* El desempeño va después de las tareas pendientes y rondas asignadas. */}
-          <PerformanceDashboard data={performance} />
         </section>
       </div>
     </div>

@@ -169,7 +169,9 @@ export function canReadDocumentoSgc(
   return documento.visibilidad === 'publica'
 }
 
-const CODIGOS_PARTICIPANTE_DRIVE = new Set(['I-PSEA-02', 'F-PSEA-01', 'F-PSEA-02', 'F-PSEA-19'])
+// El participante solo ve el calendario (F-PSEA-01), el cronograma (F-PSEA-02) y el acta de inicio (F-PSEA-19);
+// el informe de resultados le llega por la evaluación publicada.
+const CODIGOS_PARTICIPANTE_DRIVE = new Set(['F-PSEA-01', 'F-PSEA-02', 'F-PSEA-19'])
 
 export function rondaVisibleParaRecursosParticipante(ronda: Doc<'rondas'> | null): ronda is Doc<'rondas'> {
   return ronda !== null && ['activa', 'documentacion_pendiente', 'cerrada'].includes(ronda.estado)

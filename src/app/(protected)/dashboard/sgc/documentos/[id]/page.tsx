@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation'
 import { canEditSgcMaestro, canViewSgcMaestro, requireAuth } from '@/server/auth'
 import { normalizeHttpUrl } from '@/lib/safe-url'
 import { getDocumentoMaestro } from '@/server/sgc'
-import { crearRegistroDerivadoAction, guardarDocumentoMaestroAction, iniciarSubidaVersionOficialAction, registrarVersionOficialAction } from '../actions'
+import { guardarDocumentoMaestroAction, iniciarSubidaVersionOficialAction, registrarVersionOficialAction } from '../actions'
 import { CampoArchivo } from '@/components/ui/CampoArchivo'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import { Alert } from '@/components/ui/Alert'
@@ -39,7 +39,7 @@ export default async function DocumentoDetallePage({ params, searchParams }: Pag
   const messages = (await searchParams) ?? {}
   const detalle = await getDocumentoMaestro(id)
   if (!detalle) notFound()
-  const { documento, versionVigente, versiones, registros, requisitos } = detalle
+  const { documento, versionVigente, versiones } = detalle
   const canEdit = canEditSgcMaestro(auth)
   const enlace = normalizeHttpUrl(documento.fuenteEditableUrl)
   const anteriores = versiones.filter((version) => version._id !== versionVigente?._id)
@@ -141,56 +141,6 @@ export default async function DocumentoDetallePage({ params, searchParams }: Pag
         </div>
       </details>
 
-      {(canEdit || registros.length > 0 || requisitos.length > 0) && (
-        <details className="card">
-          <summary className="cursor-pointer px-5 py-4 text-base font-semibold text-[var(--foreground-muted)]">Opciones avanzadas</summary>
-          <div className="grid gap-4 border-t border-[var(--border-soft)] p-5 lg:grid-cols-2">
-            <div>
-              <h3 className="font-semibold">Registros derivados</h3>
-              <div className="mt-3 space-y-2">
-                {registros.map((registro) => {
-                  const externalUrl = normalizeHttpUrl(registro.externalUrl)
-                  return (
-                    <div key={registro._id} className="rounded-lg border border-[var(--border-soft)] bg-white p-3 text-sm">
-                      <div className="font-semibold">{registro.codigo}</div>
-                      <div className="text-[var(--foreground-muted)]">{etiquetaVisible(registro.nombre)} · {registro.entidadTipo} · {registro.estado}</div>
-                      {registro.externalSystem === 'pt_app' && externalUrl && <a className="mt-1 inline-flex text-[var(--pt-primary-dark)] underline" href={externalUrl} target="_blank" rel="noreferrer">pt_app externo</a>}
-                    </div>
-                  )
-                })}
-                {registros.length === 0 && <p className="text-sm text-[var(--foreground-muted)]">Sin registros derivados.</p>}
-              </div>
-              <h3 className="mt-5 font-semibold">Requisitos relacionados</h3>
-              <div className="mt-3 space-y-2">
-                {requisitos.map(({ relacion, requisito }) => (
-                  <div key={relacion._id} className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-sm">
-                    <span className="font-semibold">{requisito.norma} {requisito.clausula}</span> · {relacion.estadoCobertura}
-                  </div>
-                ))}
-                {requisitos.length === 0 && <p className="text-sm text-[var(--foreground-muted)]">Sin relaciones normativas verificadas.</p>}
-              </div>
-            </div>
-
-            {canEdit && (
-              <div>
-                <h3 className="font-semibold">Crear registro derivado</h3>
-                <form action={crearRegistroDerivadoAction} className="mt-3 grid gap-3">
-                  <input type="hidden" name="documento_id" value={documento._id} />
-                  <input type="hidden" name="version_base_id" value={versionVigente?._id ?? ''} />
-                  <input className="input" name="codigo" placeholder="Código del registro" aria-label="Código del registro" required />
-                  <input className="input" name="nombre" placeholder="Nombre del registro" aria-label="Nombre del registro" required />
-                  <select className="input" name="entidad_tipo" defaultValue="ronda" aria-label="Tipo de entidad del registro">
-                    <option value="ronda">Ronda</option><option value="equipo">Equipo</option><option value="proveedor">Proveedor</option><option value="auditoria">Auditoria</option><option value="caso">Caso</option><option value="transversal">Transversal</option>
-                  </select>
-                  <input className="input" name="ronda_id" placeholder="Id ronda si aplica" aria-label="Id de ronda si aplica" />
-                  <input className="input" name="entidad_ref" placeholder="Referencia operacional" aria-label="Referencia operacional" />
-                  <SubmitButton className="btn-outline justify-self-start">Crear registro</SubmitButton>
-                </form>
-              </div>
-            )}
-          </div>
-        </details>
-      )}
     </div>
   )
 }

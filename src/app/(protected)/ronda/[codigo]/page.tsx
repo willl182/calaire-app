@@ -111,9 +111,9 @@ export default async function RondaPage({
               </p>
             )}
             <div className="mt-6 flex flex-wrap justify-center gap-3">
-              {evaluacion.estado === 'publicada' && <Link className="btn-primary" href={`/ronda/${codigo}/resultados`}>Consultar resultados</Link>}
+              {evaluacion.estado === 'publicada' && <a className="btn-primary" href={`/ronda/${codigo}/resultados/informe`}>Descargar informe de resultados</a>}
               <Link className="btn-outline" href="/calendario">Ver calendario</Link>
-              <Link className="btn-outline" href={`/ronda/${codigo}/casos`}>Casos y expedientes</Link>
+              <Link className="btn-outline" href="/mi-dashboard">Documentos de la ronda</Link>
             </div>
           </div>
         </div>

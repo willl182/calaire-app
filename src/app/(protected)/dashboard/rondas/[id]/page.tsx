@@ -8,7 +8,6 @@ import { requireAuth, isAdmin } from '@/server/auth'
 import {
   getRondaWithStatus,
   getRondaMetricasCompletasWithStatus,
-  type RondaMetricas,
   type EstadoRonda,
   type Ronda,
 } from '@/server/rondas'
@@ -98,55 +97,6 @@ function MetricaCard({
 // ---------------------------------------------------------------------------
 // Alertas operativas
 // ---------------------------------------------------------------------------
-
-function AlertasOperativas({ metricas, rondaId }: { metricas: RondaMetricas; rondaId: string }) {
-  const alertas: { message: string; href: string; tone: 'amber' | 'sky' | 'violet' | 'emerald' }[] = []
-
-  // Participant-level alerts only make sense once PT is configured
-  // (the CONFIG PT card already communicates the pending state visually)
-  if (metricas.pt_configurado) {
-    if (metricas.fichas_pendientes > 0) {
-      alertas.push({
-        message: `${metricas.fichas_pendientes} ficha${metricas.fichas_pendientes !== 1 ? 's' : ''} pendiente${metricas.fichas_pendientes !== 1 ? 's' : ''} de envío.`,
-        href: `/dashboard/rondas/${rondaId}/participantes`,
-        tone: 'violet',
-      })
-    }
-  }
-
-  // 3. Results available
-  if (metricas.envios_finales > 0) {
-    alertas.push({
-      message: `${metricas.envios_finales} envío${metricas.envios_finales !== 1 ? 's' : ''} final${metricas.envios_finales !== 1 ? 'es' : ''} disponible${metricas.envios_finales !== 1 ? 's' : ''}.`,
-      href: `/dashboard/rondas/${rondaId}/resultados`,
-      tone: 'emerald',
-    })
-  }
-
-  if (alertas.length === 0) return null
-
-  const toneClasses = {
-    amber: 'border-warning-border bg-warning-soft text-warning-strong hover:bg-warning-border/50',
-    sky: 'border-info-border bg-info-soft text-info-strong hover:bg-info-border/50',
-    violet: 'border-special-border bg-special-soft text-special-strong hover:bg-special-border/50',
-    emerald: 'border-success-border bg-success-soft text-success-strong hover:bg-success-border/50',
-  }
-
-  return (
-    <div className="grid gap-2">
-      {alertas.map((alerta) => (
-        <Link
-          key={alerta.message}
-          href={alerta.href}
-          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-sm font-medium transition ${toneClasses[alerta.tone]}`}
-        >
-          <span>{alerta.message}</span>
-          <span className="text-xs opacity-70">→</span>
-        </Link>
-      ))}
-    </div>
-  )
-}
 
 // ---------------------------------------------------------------------------
 // Acciones de estado
@@ -445,8 +395,9 @@ export default async function RondaEstadoPage({ params, searchParams }: PageProp
           />
         </section>
 
-        {/* Operational Alerts */}
-        <AlertasOperativas metricas={metricas} rondaId={rondaId} />
+        <Link className="text-sm font-medium text-[var(--pt-primary-dark)] underline-offset-4 hover:underline" href={`/dashboard/rondas/${rondaId}/sgc`}>
+          Documentos de la ronda (acta y cronograma para el participante) →
+        </Link>
 
         <DatosBasicosForm ronda={ronda} />
 

@@ -1,38 +1,8 @@
 import Link from 'next/link'
 
-import type { AvisoPanel, EstadoRondaVisible } from '@/lib/rondas/estado-visible'
-import { TONO_AVISO, TONO_INSIGNIA } from '@/lib/ui/tonos'
+import type { EstadoRondaVisible } from '@/lib/rondas/estado-visible'
+import { TONO_INSIGNIA } from '@/lib/ui/tonos'
 import type { Ronda, RondaMetricas } from '@/server/rondas'
-
-/* ─── Attention List ─────────────────────────────────────────────────── */
-function AttentionList({ items }: { items: AvisoPanel[] }) {
-  if (items.length === 0) return null
-  return (
-    <section className="grid gap-2">
-      <h2 className="text-sm font-semibold uppercase tracking-[0.12em] text-[var(--foreground-muted)]">
-        Requiere atención
-      </h2>
-      <ul className="grid gap-1">
-        {items.map((item) => (
-          <li key={item.id}>
-            <Link
-              href={item.href}
-              className={`flex min-h-[44px] items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm transition hover:border-[var(--pt-primary)] hover:no-underline ${TONO_AVISO[item.tono]}`}
-            >
-              <span>{item.mensaje}</span>
-              <span className="flex items-center gap-2">
-                <span className="rounded-full bg-[var(--surface-panel)] px-2.5 py-0.5 text-xs font-semibold">
-                  {item.cantidad}
-                </span>
-                <span aria-hidden="true">→</span>
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
 
 /* ─── Estado Operativo Badge ─────────────────────────────────────────── */
 function EstadoOperativoBadge({ estado }: { estado: EstadoRondaVisible }) {
@@ -148,16 +118,13 @@ export function CoordinatorOverview({
   rondasActivas,
   estados,
   metricas,
-  avisos,
 }: {
   rondasActivas: Ronda[]
   estados: EstadoRondaVisible[]
   metricas: RondaMetricas[]
-  avisos: AvisoPanel[]
 }) {
   return (
     <>
-      <AttentionList items={avisos} />
       <RondasEnCurso rondasActivas={rondasActivas} estados={estados} metricas={metricas} />
       <a
         href="https://w421.shinyapps.io/pt_app/"

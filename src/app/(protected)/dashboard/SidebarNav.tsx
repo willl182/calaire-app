@@ -25,10 +25,7 @@ const GESTION_NAV_ITEMS: NavItem[] = [
 ]
 
 const SGC_NAV_ITEMS: NavItem[] = [
-  { label: 'Inicio Sistema de Gestión', href: '/dashboard/sgc', tabKey: '__sgc_home__' },
   { label: 'Documentos', href: '/dashboard/sgc/documentos', tabKey: '__sgc_documentos__' },
-  { label: 'Normativa', href: '/dashboard/sgc/normativa', tabKey: '__sgc_normativa__' },
-  { label: 'Mapa', href: '/dashboard/sgc/mapa', tabKey: '__sgc_mapa__' },
 ]
 
 function NavLink({
@@ -150,7 +147,7 @@ function TopNavInner({ canViewSgcMaestro, userEmail }: { canViewSgcMaestro: bool
   const navItems = !canViewSgcMaestro ? [] : isSgcDashboard ? SGC_NAV_ITEMS : GESTION_NAV_ITEMS
   const areaItems: NavItem[] = [
     { label: 'Gestión de rondas', href: '/dashboard', tabKey: '__gestion__' },
-    ...(canViewSgcMaestro ? [{ label: 'Sistema de Gestión', href: '/dashboard/sgc', tabKey: '__sgc__' }] : []),
+    // El botón «Sistema de Gestión» está oculto; el centro documental sigue en /dashboard/sgc/documentos.
   ]
 
   function isActive(item: NavItem): boolean {
@@ -161,9 +158,6 @@ function TopNavInner({ canViewSgcMaestro, userEmail }: { canViewSgcMaestro: bool
     if (item.tabKey === '__gestion_participantes__') return pathname.startsWith('/dashboard/participantes')
     if (item.tabKey === '__gestion_resultados__') return pathname.startsWith('/dashboard/resultados')
     if (item.tabKey === '__sgc_documentos__') return pathname.startsWith('/dashboard/sgc/documentos')
-    if (item.tabKey === '__sgc_normativa__') return pathname.startsWith('/dashboard/sgc/normativa')
-    if (item.tabKey === '__sgc_mapa__') return pathname.startsWith('/dashboard/sgc/mapa')
-    if (item.tabKey === '__sgc_home__') return pathname === '/dashboard/sgc'
     return false
   }
 

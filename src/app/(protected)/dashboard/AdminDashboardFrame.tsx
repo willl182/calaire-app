@@ -5,7 +5,6 @@ import { Alert } from '@/components/ui/Alert'
 import { BackendOfflineBanner } from '@/components/ui/BackendOfflineBanner'
 import { SgcHeader } from '@/components/ui/SgcHeader'
 import { resumirPanel } from '@/lib/rondas/estado-visible'
-import { CoordinatorKpis } from './components/CoordinatorKpis'
 import { CoordinatorOverview } from './components/CoordinatorOverview'
 import type { AdminDashboardBaseData } from './data'
 
@@ -15,8 +14,6 @@ type AdminDashboardFrameProps = AdminDashboardBaseData & {
   success?: string
   error?: string
   showOverview?: boolean
-  /** Indicadores globales; las vistas con indicadores propios los ocultan. */
-  showKpis?: boolean
   children?: ReactNode
 }
 
@@ -26,7 +23,6 @@ export function AdminDashboardFrame({
   success,
   error,
   showOverview = false,
-  showKpis = true,
   children,
   rondas,
   rondasActivas,
@@ -58,22 +54,11 @@ export function AdminDashboardFrame({
         {backendOffline && <BackendOfflineBanner />}
 
         <div className="grid gap-6">
-          {showKpis && (
-            <CoordinatorKpis
-              rondasActivas={rondasActivas.length}
-              rondasBorrador={resumen.borradores}
-              fichasPendientes={resumen.fichasPendientes}
-              enlacesSinReclamar={resumen.cuposSinReclamar}
-              rondasListasParaExportar={resumen.listasParaExportar}
-            />
-          )}
-
           {showOverview && (
             <CoordinatorOverview
               rondasActivas={rondasActivas}
               estados={resumen.estados}
               metricas={metricasRondasActivas}
-              avisos={resumen.avisos}
             />
           )}
 

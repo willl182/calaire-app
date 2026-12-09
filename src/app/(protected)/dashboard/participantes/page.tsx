@@ -26,7 +26,6 @@ export default async function DashboardParticipantesPage({ searchParams }: Dashb
       userEmail={auth.user?.email ?? ''}
       success={success}
       error={error}
-      showKpis={false}
     >
       <div className="grid gap-6">
         <ParticipantesGlobalView participantes={data.allParticipantes} />

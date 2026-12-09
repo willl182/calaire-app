@@ -147,7 +147,7 @@ describe('alto #5: definitivo SGC retirado, reemplazado o no_aplica', () => {
     const { t, rondaId, userA } = await preparar()
     const { recursoId, archivoId } = await t.run(async (ctx) => {
       const recursoId = await ctx.db.insert('sgcDriveRecursos', {
-        rondaId, parentId: null, proveedor: 'google_drive', tipo: 'archivo', codigo: 'I-PSEA-02', nombre: 'Instructivo', fase: null, formatoRelacionado: null,
+        rondaId, parentId: null, proveedor: 'google_drive', tipo: 'archivo', codigo: 'F-PSEA-02', nombre: 'Cronograma', fase: null, formatoRelacionado: null,
         documentoSgcId: null, documentoSgcVersionId: null, evidenciaSerieId: null, critico: false, bloqueaCierre: false, usadoEnRonda: false, publicaParticipante: true,
         driveFileId: null, driveFolderId: null, webUrl: null, templateUrl: null, definitivo: null, estado: 'diligenciado', notas: null, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's',
       })
