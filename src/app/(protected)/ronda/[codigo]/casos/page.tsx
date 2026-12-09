@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { getMyPtCases, getRondaByCodigo } from '@/server/rondas'
+import { exigirAccesoParticipanteRonda, getMyPtCases, getRondaByCodigo } from '@/server/rondas'
 import { createCaseAction } from './actions'
 import { SubmitButton } from '@/components/ui/SubmitButton'
 import type { Metadata } from 'next'
@@ -11,6 +11,7 @@ export default async function CasesPage({ params }: { params: Promise<{ codigo: 
   const { codigo } = await params
   const ronda = await getRondaByCodigo(codigo)
   if (!ronda) notFound()
+  await exigirAccesoParticipanteRonda(ronda.id)
   const cases = await getMyPtCases(ronda.id)
   const create = createCaseAction.bind(null, codigo, ronda.id)
   return <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">

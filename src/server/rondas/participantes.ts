@@ -1,4 +1,6 @@
 // Participantes: cupos de la ronda, directorio y asignación.
+import { redirect } from 'next/navigation'
+import { isAdmin, requireAuth } from '@/server/auth'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { safeConvexCall, safeConvexCallWithStatus } from '@/lib/convex-fallback'
@@ -312,4 +314,16 @@ export async function updateParticipanteEmail(
     participanteId: participanteId as Id<'rondaParticipantes'>,
     email,
   })
+}
+
+/**
+ * Para las vistas del participante dentro de una ronda: si la cuenta no es admin ni está
+ * invitada a la ronda, la envía a «Acceso denegado» en vez de dejar que falle la consulta.
+ * Con Convex caído no redirige: la vista muestra su propio aviso de servidor no disponible.
+ */
+export async function exigirAccesoParticipanteRonda(rondaId: string) {
+  const auth = await requireAuth()
+  if (isAdmin(auth)) return
+  const invitado = await isInvitadoWithStatus(rondaId)
+  if (!invitado.offline && !invitado.data) redirect('/denied?reason=invite')
 }

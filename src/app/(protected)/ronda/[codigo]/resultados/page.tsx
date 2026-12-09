@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 
 import { requireAuth } from '@/server/auth'
-import { getMyPtResults, getRondaByCodigo } from '@/server/rondas'
+import { exigirAccesoParticipanteRonda, getMyPtResults, getRondaByCodigo } from '@/server/rondas'
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = { title: 'Resultados' }
@@ -13,6 +13,7 @@ export default async function ParticipantResultsPage({ params }: { params: Promi
   const { codigo } = await params
   const ronda = await getRondaByCodigo(codigo)
   if (!ronda) notFound()
+  await exigirAccesoParticipanteRonda(ronda.id)
 
   const data = await getMyPtResults(ronda.id)
   if (data.estado !== 'publicada') redirect(`/ronda/${codigo}`)
