@@ -395,9 +395,6 @@ export default async function RondaEstadoPage({ params, searchParams }: PageProp
           />
         </section>
 
-        <Link className="text-sm font-medium text-[var(--pt-primary-dark)] underline-offset-4 hover:underline" href={`/dashboard/rondas/${rondaId}/sgc`}>
-          Documentos de la ronda (acta y cronograma para el participante) →
-        </Link>
 
         <DatosBasicosForm ronda={ronda} />
 

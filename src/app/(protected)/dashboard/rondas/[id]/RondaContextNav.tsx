@@ -11,6 +11,7 @@ const TABS = [
   { label: 'Participantes', href: (id: string) => `/dashboard/rondas/${id}/participantes` },
   { label: 'Resultados', href: (id: string) => `/dashboard/rondas/${id}/resultados` },
   { label: 'Casos', href: (id: string) => `/dashboard/rondas/${id}/casos` },
+  { label: 'SGC', href: (id: string) => `/dashboard/rondas/${id}/sgc` },
 ]
 
 export function RondaContextNav({ rondaId, rondaCodigo }: Props) {
