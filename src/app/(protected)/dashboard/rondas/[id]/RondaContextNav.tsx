@@ -10,7 +10,7 @@ const TABS = [
   { label: 'Configuración PT', href: (id: string) => `/dashboard/rondas/${id}/configuracion-pt` },
   { label: 'Participantes', href: (id: string) => `/dashboard/rondas/${id}/participantes` },
   { label: 'Resultados', href: (id: string) => `/dashboard/rondas/${id}/resultados` },
-  { label: 'Casos', href: (id: string) => `/dashboard/rondas/${id}/casos` },
+  // «Casos» oculto (quejas y apelaciones van por correo); la ruta /casos sigue existiendo.
   { label: 'SGC', href: (id: string) => `/dashboard/rondas/${id}/sgc` },
 ]
 
