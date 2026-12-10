@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 // F4: los archivos nuevos van a Google Drive (nunca a Convex Storage). Se reutiliza el
@@ -21,6 +21,10 @@ const deploymentArgs = process.argv.includes('--prod') ? ['--prod'] : []
 // con el nombre de la version vigente (por ejemplo, al pasar de .md a .docx).
 const refresh = process.argv.includes('--refresh')
 const dryRun = process.argv.includes('--dry-run')
+// Los documentos del SGC viven como DOCX en el repositorio calaire-ea_sgc; las rutas del
+// seed (`01_bloque_general/...`) son relativas a esa carpeta. --fuente <dir> la cambia.
+const indiceFuente = process.argv.indexOf('--fuente')
+const fuenteSgc = indiceFuente >= 0 ? resolve(process.argv[indiceFuente + 1] ?? '') : resolve(root, '..', 'calaire-ea_sgc')
 
 function runConvex(functionName, args) {
   // Limitación conocida: el CLI `convex run` instalado solo admite los argumentos JSON
@@ -48,7 +52,7 @@ function localPathForSource(source) {
   const maestroMatch = clean.match(/Maestro:\s*([^;]+)/i)
   if (maestroMatch) clean = maestroMatch[1].trim()
   if (clean === 'calaire-app' || clean.startsWith('calaire-app /')) return null
-  return join(root, 'docs', clean)
+  return join(fuenteSgc, clean)
 }
 
 /**
@@ -153,8 +157,8 @@ async function main() {
           size: bytes.byteLength,
           hash,
           resumenCambios: vigente
-            ? `Version oficial actualizada al formato editable (${basename(filePath)}) desde docs/01_bloque_general.`
-            : 'Version vigente precargada desde docs/01_bloque_general.',
+            ? `Version oficial actualizada al formato editable (${basename(filePath)}) desde calaire-ea_sgc.`
+            : 'Version vigente precargada desde calaire-ea_sgc.',
           elaboradoPor: null,
           revisadoPor: null,
           aprobadoPor: null,

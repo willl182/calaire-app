@@ -128,7 +128,6 @@ pnpm test:e2e
 pnpm test:e2e:start
 pnpm test:e2e:auth:manual
 pnpm test:e2e:auth:cdp
-pnpm sgc:validate-documents
 pnpm release -- "mensaje del commit"
 ```
 
@@ -156,17 +155,12 @@ login en navegador automatizado. La sesión local se guarda en `.auth/workos.jso
 es efímera y está ignorada por git. Si expira, `stored-auth-check` detiene las pruebas
 autenticadas con instrucciones de renovación.
 
-## Documentos SGC versionados
+## Documentos SGC
 
-Los archivos Markdown en `docs/01_bloque_general/` son fuentes versionadas. DOCX,
-XLSX, CSV, imágenes y demás binarios permanecen como artefactos locales. Validación:
-
-```bash
-pnpm sgc:validate-documents
-```
-
-El validador exige fuentes Markdown y, cuando encuentra DOCX locales, comprueba que
-no estén vacíos.
+Los documentos del SGC (DOCX, XLSX y CSV) viven en el repositorio `calaire-ea_sgc`,
+carpeta `01_bloque_general/`; este repositorio no guarda copias. `pnpm
+sgc:upload-document-versions` sube a la app la versión vigente de cada documento
+leyendo las rutas del seed desde `../calaire-ea_sgc` (o desde `--fuente <dir>`).
 
 ## Verificación mínima
 
