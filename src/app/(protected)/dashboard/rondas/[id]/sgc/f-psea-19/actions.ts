@@ -67,6 +67,7 @@ export async function generarDocxF19Action(rondaId: string) {
       fecha: acta.fecha,
       lugar: acta.lugar,
       textoInicio: acta.textoInicio,
+      metodoValorAsignado: acta.metodoValorAsignado,
       firmantes: acta.firmantes,
       equipos: acta.equipos,
     })

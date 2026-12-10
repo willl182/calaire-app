@@ -15,6 +15,13 @@ import {
 } from './shared'
 
 const ACTA_CODIGO = 'F-PSEA-19'
+const metodoValorAsignadoValidator = v.union(
+  v.literal('referencia'),
+  v.literal('consenso_made'),
+  v.literal('consenso_niqr'),
+  v.literal('algoritmo_a'),
+  v.literal('expertos'),
+)
 const LUGAR_INSTITUCIONAL = 'Laboratorio Calaire, Universidad Nacional de Colombia - Sede Medellin'
 
 async function getActa(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>) {
@@ -77,7 +84,8 @@ export const inicializarActaInicioConfig = {
       rondaId,
       fecha: hitoInicio.fechaObjetivo,
       lugar: LUGAR_INSTITUCIONAL,
-      textoInicio: 'Se declara formalmente iniciada la ronda. El valor asignado se determina por el metodo de referencia descrito en esta acta, con los instrumentos relacionados.',
+      textoInicio: 'Se declara formalmente iniciada la ronda. El valor asignado se determina por el metodo descrito en esta acta.',
+      metodoValorAsignado: 'referencia',
       estado: 'borrador',
       versionBaseId: recurso?.documentoSgcVersionId ?? null,
       docxStorageId: null,
@@ -129,6 +137,8 @@ const actualizarArgs = {
   fecha: v.string(),
   lugar: v.string(),
   textoInicio: v.string(),
+  // Opcional para no romper clientes anteriores: si falta, se conserva el método vigente del acta.
+  metodoValorAsignado: v.optional(metodoValorAsignadoValidator),
   organizadores: v.array(v.object({ nombre: v.string(), entidad: v.string() })),
 }
 export const actualizarActaInicioConfig = {
@@ -157,6 +167,7 @@ export const actualizarActaInicioConfig = {
       fecha: args.fecha.trim(),
       lugar: args.lugar.trim(),
       textoInicio: args.textoInicio.trim(),
+      metodoValorAsignado: args.metodoValorAsignado ?? acta.metodoValorAsignado ?? 'referencia',
       estado: 'borrador',
       docxStorageId: null,
       docxArchivoId: null,

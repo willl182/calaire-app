@@ -155,11 +155,13 @@ describe('F-PSEA-19', () => {
       fecha: '2026-08-01',
       lugar: 'Calaire',
       textoInicio: 'Inicio formal',
+      metodoValorAsignado: 'consenso_niqr',
       organizadores: [
         { nombre: 'Organizador Uno', entidad: 'Calaire' },
         { nombre: 'Organizador Dos', entidad: 'Calaire' },
       ],
     })
+    expect(await t.run((ctx) => ctx.db.get(primera.actaId))).toMatchObject({ metodoValorAsignado: 'consenso_niqr' })
 
     await expect(
       staff.mutation(api.sgc.index.cambiarPublicacionActaInicio, {
@@ -213,6 +215,8 @@ describe('F-PSEA-19', () => {
     }))
     expect(invalidado.acta).toMatchObject({
       estado: 'borrador',
+      // Una actualización sin método conserva el que ya tenía el acta.
+      metodoValorAsignado: 'consenso_niqr',
       pdfStorageId: null,
       publicaParticipante: false,
     })

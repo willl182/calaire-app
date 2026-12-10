@@ -4,6 +4,7 @@ import { notFound, redirect } from 'next/navigation'
 import { canEditSgcMaestro, isAdmin, requireAuth } from '@/server/auth'
 import { actualizarActaInicio, cambiarPublicacionActaInicio, getActaInicio, getActaInicioDownloadUrl, getPanelSgc, inicializarActaInicio } from '@/server/sgc'
 import { tieneArchivoRef } from '@/lib/archivos'
+import { ETIQUETA_METODO_VALOR_ASIGNADO, METODOS_VALOR_ASIGNADO, METODO_VALOR_ASIGNADO_POR_DEFECTO, metodoValorAsignadoValido } from '@/lib/sgc/metodoValorAsignado'
 import ActaArchivos from './ActaArchivos'
 import type { Metadata } from 'next'
 
@@ -69,11 +70,13 @@ export default async function ActaInicioPage({ params }: { params: Promise<{ id:
     'use server'
     const actaId = String(formData.get('acta_id') ?? '')
     if (!actaId) notFound()
+    const metodo = formData.get('metodo_valor_asignado')
     await actualizarActaInicio({
       actaId,
       fecha: String(formData.get('fecha') ?? ''),
       lugar: String(formData.get('lugar') ?? ''),
       textoInicio: String(formData.get('texto_inicio') ?? ''),
+      metodoValorAsignado: metodoValorAsignadoValido(metodo) ? metodo : undefined,
       organizadores: [0, 1].map((index) => ({
         nombre: String(formData.get(`organizador_${index}_nombre`) ?? ''),
         entidad: String(formData.get(`organizador_${index}_entidad`) ?? ''),
@@ -128,6 +131,12 @@ export default async function ActaInicioPage({ params }: { params: Promise<{ id:
             <label className="grid gap-1 text-sm font-medium">Fecha<input className="input" name="fecha" defaultValue={acta.fecha} required /></label>
             <label className="grid gap-1 text-sm font-medium">Lugar<input className="input" name="lugar" defaultValue={acta.lugar} required /></label>
             <label className="grid gap-1 text-sm font-medium">Texto de inicio<textarea className="input min-h-28" name="texto_inicio" defaultValue={acta.textoInicio} required /></label>
+            <label className="grid gap-1 text-sm font-medium">Método de determinación del valor asignado
+              <select className="input" name="metodo_valor_asignado" defaultValue={acta.metodoValorAsignado ?? METODO_VALOR_ASIGNADO_POR_DEFECTO}>
+                {METODOS_VALOR_ASIGNADO.map((metodo) => <option key={metodo} value={metodo}>{ETIQUETA_METODO_VALOR_ASIGNADO[metodo]}</option>)}
+              </select>
+              <span className="text-xs font-normal text-[var(--foreground-muted)]">Debe coincidir con el método de pt_app definido en la planificación (P-PSEA-07). Cambiarlo obliga a regenerar el DOCX.</span>
+            </label>
             <h2 className="font-semibold">Organizadores</h2>
             {[0, 1].map((index) => <div className="grid gap-3 md:grid-cols-2" key={index}><input className="input" name={`organizador_${index}_nombre`} defaultValue={organizadores[index]?.nombre ?? ''} placeholder="Nombre" required /><input className="input" name={`organizador_${index}_entidad`} defaultValue={organizadores[index]?.entidad ?? 'Laboratorio Calaire'} placeholder="Entidad" required /></div>)}
             <button className="btn-primary justify-self-start">Guardar borrador</button>

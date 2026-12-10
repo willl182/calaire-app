@@ -552,6 +552,14 @@ export default defineSchema({
     fecha: v.string(),
     lugar: v.string(),
     textoInicio: v.string(),
+    // Ausente en actas anteriores: equivale a 'referencia' (src/lib/sgc/metodoValorAsignado.ts).
+    metodoValorAsignado: v.optional(v.union(
+      v.literal('referencia'),
+      v.literal('consenso_made'),
+      v.literal('consenso_niqr'),
+      v.literal('algoritmo_a'),
+      v.literal('expertos'),
+    )),
     estado: v.union(
       v.literal('borrador'),
       v.literal('docx_generado'),

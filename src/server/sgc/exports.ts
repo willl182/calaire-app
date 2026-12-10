@@ -1,5 +1,6 @@
 import JSZip from 'jszip'
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { METODO_VALOR_ASIGNADO_POR_DEFECTO, TEXTO_METODO_VALOR_ASIGNADO, type MetodoValorAsignado } from '@/lib/sgc/metodoValorAsignado'
 
 const xml = (value: unknown) => String(value ?? '')
   .replaceAll('&', '&amp;')
@@ -15,6 +16,7 @@ export type ActaInicioExport = {
   fecha: string
   lugar: string
   textoInicio: string
+  metodoValorAsignado?: MetodoValorAsignado | null
   firmantes: Array<{ tipo: string; nombre: string; entidad: string }>
   equipos: Array<{ tipo: string; codigoInterno: string; marca: string; modelo: string; serialIdentificacion: string }>
 }
@@ -26,8 +28,6 @@ const TIPO_EQUIPO: Record<string, string> = {
   cilindro: 'Cilindro',
   otro: 'Otro',
 }
-
-const METODO_VALOR_ASIGNADO = 'El valor asignado (xpt) de cada nivel de concentracion es la media de las mediciones del analizador de referencia de Calaire durante el periodo de medicion establecido, calculada a partir de 3 promedios de una hora. Su incertidumbre expandida (k = 2) combina la incertidumbre del instrumento de referencia y la debida a la falta de homogeneidad del item.'
 
 const cell = (value: unknown, bold = false) => `<w:tc><w:p><w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t>${xml(value)}</w:t></w:r></w:p></w:tc>`
 const TBL_PR = '<w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr>'
@@ -52,7 +52,7 @@ export async function crearActaInicioDocx(data: ActaInicioExport) {
 <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Lugar: </w:t></w:r><w:r><w:t>${xml(data.lugar)}</w:t></w:r></w:p>
 <w:p><w:r><w:t>${xml(data.textoInicio)}</w:t></w:r></w:p>
 <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Metodo de determinacion del valor asignado</w:t></w:r></w:p>
-<w:p><w:r><w:t>${xml(METODO_VALOR_ASIGNADO)}</w:t></w:r></w:p>
+<w:p><w:r><w:t>${xml(TEXTO_METODO_VALOR_ASIGNADO[data.metodoValorAsignado ?? METODO_VALOR_ASIGNADO_POR_DEFECTO])}</w:t></w:r></w:p>
 <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Instrumentos para metodo de referencia</w:t></w:r></w:p>
 ${equipos}
 <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Firmas</w:t></w:r></w:p>

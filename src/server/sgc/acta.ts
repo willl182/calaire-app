@@ -3,6 +3,7 @@ import { fetchMutation, fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { getConvexToken } from '@/server/convex'
+import type { MetodoValorAsignado } from '@/lib/sgc/metodoValorAsignado'
 
 export async function getActaInicio(rondaId: string) {
   const token = await getConvexToken('operar SGC')
@@ -14,7 +15,7 @@ export async function inicializarActaInicio(rondaId: string) {
   return fetchMutation(api.sgc.index.inicializarActaInicio, { rondaId: rondaId as Id<'rondas'> }, { token })
 }
 
-export async function actualizarActaInicio(args: { actaId: string; fecha: string; lugar: string; textoInicio: string; organizadores: Array<{ nombre: string; entidad: string }> }) {
+export async function actualizarActaInicio(args: { actaId: string; fecha: string; lugar: string; textoInicio: string; metodoValorAsignado?: MetodoValorAsignado; organizadores: Array<{ nombre: string; entidad: string }> }) {
   const token = await getConvexToken('operar SGC')
   return fetchMutation(api.sgc.index.actualizarActaInicio, { ...args, actaId: args.actaId as Id<'sgcActasInicio'> }, { token })
 }

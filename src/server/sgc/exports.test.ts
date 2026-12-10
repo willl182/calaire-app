@@ -31,6 +31,15 @@ describe('exportaciones SGC', () => {
     expect(document).toContain('Metodo de determinacion del valor asignado')
     expect(document).toContain('Instrumentos para metodo de referencia')
     expect(document).toContain('SN-123')
+    // Sin método explícito (actas anteriores) se declara el de referencia.
+    expect(document).toContain('Metodo 1, referencia')
+  })
+
+  test('el DOCX F-PSEA-19 declara el método de valor asignado elegido', async () => {
+    const bytes = await crearActaInicioDocx({ rondaCodigo: 'R-01', rondaNombre: 'Ronda', fecha: '2026-07-25', lugar: 'Calaire', textoInicio: 'Inicio formal.', metodoValorAsignado: 'algoritmo_a', firmantes: [], equipos: [] })
+    const document = await (await JSZip.loadAsync(bytes)).file('word/document.xml')?.async('string')
+    expect(document).toContain('Metodo 3, algoritmo A')
+    expect(document).not.toContain('Metodo 1, referencia')
   })
 
   test('genera PDF F-PSEA-21 válido con ambas fotos', async () => {
