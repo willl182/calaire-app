@@ -58,7 +58,9 @@ export default async function DocumentosParticipantePage() {
           </Link>
           {documentos.data.map((documento) => (
             <a key={documento._id} href={documento.definitivo?.webUrl ?? '#'} className={fila} target="_blank" rel="noreferrer">
-              <span className="font-medium">{documento.codigo} · {etiquetaVisible(documento.nombre)}</span>
+              <span className="font-medium">{documento.codigo} · {etiquetaVisible(documento.nombre)}
+                {documento.codigo === 'F-PSEA-19' && (documento.definitivo?.tipo === 'docx' ? ' · Word para revisión' : ' · PDF firmado')}
+              </span>
               <span className="text-xs text-[var(--pt-primary-dark)]">Descargar</span>
             </a>
           ))}

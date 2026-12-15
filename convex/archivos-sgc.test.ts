@@ -818,3 +818,31 @@ describe('ficha: PDF de seguridad social y ARL', () => {
     ).rejects.toThrow('La subida caducó; vuelva a subir el archivo.')
   })
 })
+
+test('F-PSEA-19 comparte el Word sin formulario y el PDF firmado sustituye su acceso', async () => {
+  const { t, admin, userA, externo, rondaId } = await preparar()
+  await t.run(async (ctx) => {
+    for (const hito of await ctx.db.query('sgcHitosRonda').collect()) await ctx.db.delete(hito._id)
+  })
+  async function archivo(tipo: 'docx' | 'pdf') {
+    const contentType = tipo === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const fileName = 'acta.' + tipo
+    const archivoId = await subir(admin, { nombre: fileName, mimeType: contentType, tamano: 100, rondaId })
+    return { rondaId, archivoId, tipo, fileName, contentType, size: 100 }
+  }
+  const word = await archivo('docx')
+  const acceso = (cliente: Cliente, archivoId: Id<'archivos'>) => cliente.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })
+  const documentos = () => userA.query(api.sgc.index.listDriveRecursosParticipante, { rondaId })
+  await admin.mutation(api.sgc.index.cargarActa, word)
+  expect(await acceso(userA, word.archivoId)).toBeTruthy()
+  expect(await acceso(externo, word.archivoId)).toBeNull()
+  expect(await documentos()).toMatchObject([{ codigo: 'F-PSEA-19', definitivo: { webUrl: '/api/archivos/' + word.archivoId } }])
+  const pdf = await archivo('pdf')
+  await expect(admin.mutation(api.sgc.index.cargarActa, { ...pdf, size: 50 })).rejects.toThrow()
+  expect(await acceso(userA, word.archivoId)).toBeTruthy()
+  await admin.mutation(api.sgc.index.cargarActa, pdf)
+  expect(await acceso(userA, word.archivoId)).toBeNull()
+  expect(await acceso(userA, pdf.archivoId)).toBeTruthy()
+  expect(await documentos()).toMatchObject([{ codigo: 'F-PSEA-19', definitivo: { webUrl: '/api/archivos/' + pdf.archivoId } }])
+  await expect(admin.mutation(api.sgc.index.cargarActa, await archivo('docx'))).rejects.toThrow(/PDF firmado/)
+})

@@ -46,7 +46,7 @@ export function HitosRonda({ hitos, rondaId }: { hitos: SgcPanel['hitos']; ronda
     <section id="hitos" className="card scroll-mt-24 p-5" aria-labelledby="hitos-title">
       <h2 id="hitos-title" className="text-base font-semibold text-[var(--foreground)]">Hitos del calendario</h2>
       <p className="text-sm text-[var(--foreground-muted)]">
-        Se registran antes o en paralelo al expediente. El acta F-PSEA-19 toma la fecha del hito INICIO_RONDA.
+        Se registran antes o en paralelo al expediente.
         Fechas en formato dd/mm/aaaa.
       </p>
       {!inicio && (

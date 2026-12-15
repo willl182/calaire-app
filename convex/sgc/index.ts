@@ -17,7 +17,7 @@ import { crearRegistroSgcConfig, getDocumentoMaestroConfig, importarDocumentosSe
 import { actualizarEstadoDriveRecursoConfig, actualizarVisibilidadDriveRecursoConfig, getDriveRecursoDefinitivoDescargaConfig, getDriveTreeConfig, inicializarDriveRondaConfig, listDriveRecursosConfig, listDriveRecursosParticipanteConfig, marcarDriveRecursoUsadoConfig, registrarAutomatizacionDriveConfig, reemplazarDriveRecursoConfig, retirarDriveRecursoConfig, upsertDriveRecursoConfig } from './drive'
 import { actualizarExpedienteConfig, aprobarDocumentoExpedienteConfig, getAvanceExpedienteConfig, getEstadoDriveRondaConfig, getSiguientePasoConfig, getSincronizacionExpedienteConfig, marcarAplicaDocumentoConfig } from './expediente'
 import { getEstadoAutomaticoConfig, getEquiposExportConfig, getHitosExportConfig } from './autollenado'
-import { actualizarActaInicioConfig, cambiarPublicacionActaInicioConfig, getActaInicioArchivoDescargaConfig, getActaInicioConfig, getActaInicioDownloadUrlConfig, inicializarActaInicioConfig, registrarDocxActaInicioConfig, registrarPdfFirmadoActaInicioConfig } from './actaInicio'
+import { cargarActaConfig, actualizarActaInicioConfig, cambiarPublicacionActaInicioConfig, getActaInicioArchivoDescargaConfig, getActaInicioConfig, getActaInicioDownloadUrlConfig, inicializarActaInicioConfig, registrarDocxActaInicioConfig, registrarPdfFirmadoActaInicioConfig } from './actaInicio'
 import { actualizarInstrumentoRondaConfig, crearInstrumentoRondaConfig, devolverRelacionInstrumentosConfig, eliminarInstrumentoRondaConfig, enviarRelacionInstrumentosAValidacionConfig, getExportacionInstrumentosDescargaConfig, getExportacionInstrumentosUrlConfig, getFotoInstrumentoDescargaConfig, getRelacionInstrumentosRondaConfig, inicializarRelacionInstrumentosConfig, registrarExportacionesInstrumentosConfig, registrarFotoInstrumentoRondaConfig, retirarFotoInstrumentoRondaConfig, validarRelacionInstrumentosConfig } from './instrumentosRonda'
 
 export const getPanelSgc = query(getPanelSgcConfig)
@@ -113,6 +113,7 @@ export const getHitosExport = query(getHitosExportConfig)
 export const getEquiposExport = query(getEquiposExportConfig)
 export const getEstadoAutomatico = query(getEstadoAutomaticoConfig)
 
+export const cargarActa = mutation(cargarActaConfig)
 export const getActaInicio = query(getActaInicioConfig)
 export const getActaInicioDownloadUrl = query(getActaInicioDownloadUrlConfig)
 export const getActaInicioArchivoDescarga = query(getActaInicioArchivoDescargaConfig)

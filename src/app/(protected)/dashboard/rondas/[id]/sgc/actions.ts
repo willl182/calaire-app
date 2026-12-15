@@ -54,5 +54,4 @@ export {
 export {
   agregarFechaAction,
   guardarFechaAction,
-  cargarActaPdfAction,
 } from './_acciones/fechas-acta'

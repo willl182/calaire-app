@@ -276,7 +276,7 @@ const SGC_RONDA_ETAPAS_BASE: SgcRondaEtapa[] = [
     foco: 'inicio',
     descripcion: 'Documenta el inicio presencial de la ronda y el acta firmada por participantes y organizadores.',
     documentos: [
-      { codigo: 'F-PSEA-19', orden: 1, ordenLogico: 180, responsable: 'coordinador', obligatoriedad: 'obligatorio', nombre: 'Acta de inicio de ronda', estado: 'disponible', archivoBase: 'F-PSEA-19 Acta de inicio de ronda', formatoOperativo: 'F-PSEA-19', nota: 'Se genera desde datos de ronda, se firma a mano y se publica solo como PDF firmado.' },
+      { codigo: 'F-PSEA-19', orden: 1, ordenLogico: 180, responsable: 'coordinador', obligatoriedad: 'obligatorio', nombre: 'Acta de inicio de ronda', estado: 'disponible', archivoBase: 'F-PSEA-19 Acta de inicio de ronda', formatoOperativo: 'F-PSEA-19', nota: 'Se comparte el Word y luego se sustituye por el PDF firmado.' },
     ],
   },
   {

@@ -298,7 +298,7 @@ function evaluarDocumento(
       if (acta === 'borrador' || acta === 'docx_generado') {
         return { estado: 'en_proceso', subestado: 'diligenciada_por_subir', motivo: 'Acta diligenciada: falta subir el PDF firmado.' }
       }
-      return { estado: 'pendiente', subestado: null, motivo: 'Inicialice el acta de inicio de ronda.' }
+      return { estado: 'pendiente', subestado: null, motivo: 'Cargue el acta en Word o el PDF firmado.' }
     }
     case 'F-PSEA-21':
       if (nativos.relacionInstrumentosEstado === 'validado') return { estado: 'completo', motivo: 'Relacion de instrumentos validada.' }

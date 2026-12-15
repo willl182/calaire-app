@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import JSZip from 'jszip'
 import { PDFDocument } from 'pdf-lib'
-import { crearActaInicioDocx, crearInstrumentosPdf, crearInstrumentosXlsx } from './exports'
+import { crearInstrumentosPdf, crearInstrumentosXlsx } from './exports'
 
 const png = {
   bytes: Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nQAAAABJRU5ErkJggg==', 'base64')),
@@ -22,26 +22,6 @@ const items = [{
 }]
 
 describe('exportaciones SGC', () => {
-  test('genera DOCX F-PSEA-19 legible como OpenXML', async () => {
-    const bytes = await crearActaInicioDocx({ rondaCodigo: 'R-01', rondaNombre: 'Ronda', fecha: '2026-07-25', lugar: 'Calaire', textoInicio: 'Inicio formal.', firmantes: [{ tipo: 'organizador', nombre: 'Responsable', entidad: 'Calaire' }], equipos: [{ tipo: 'analizador', codigoInterno: 'AN-01', marca: 'Teledyne', modelo: 'T300', serialIdentificacion: 'SN-123' }] })
-    const zip = await JSZip.loadAsync(bytes)
-    const document = await zip.file('word/document.xml')?.async('string')
-    expect(document).toContain('F-PSEA-19')
-    expect(document).toContain('Responsable')
-    expect(document).toContain('Metodo de determinacion del valor asignado')
-    expect(document).toContain('Instrumentos para metodo de referencia')
-    expect(document).toContain('SN-123')
-    // Sin método explícito (actas anteriores) se declara el de referencia.
-    expect(document).toContain('Metodo 1, referencia')
-  })
-
-  test('el DOCX F-PSEA-19 declara el método de valor asignado elegido', async () => {
-    const bytes = await crearActaInicioDocx({ rondaCodigo: 'R-01', rondaNombre: 'Ronda', fecha: '2026-07-25', lugar: 'Calaire', textoInicio: 'Inicio formal.', metodoValorAsignado: 'algoritmo_a', firmantes: [], equipos: [] })
-    const document = await (await JSZip.loadAsync(bytes)).file('word/document.xml')?.async('string')
-    expect(document).toContain('Metodo 3, algoritmo A')
-    expect(document).not.toContain('Metodo 1, referencia')
-  })
-
   test('genera PDF F-PSEA-21 válido con ambas fotos', async () => {
     const bytes = await crearInstrumentosPdf({ rondaCodigo: 'R-01', rondaNombre: 'Ronda', revision: 2, tecnicoNombre: 'Tecnico', coordinadorNombre: 'Coordinador', items })
     const pdf = await PDFDocument.load(bytes)

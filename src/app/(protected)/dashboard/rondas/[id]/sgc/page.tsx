@@ -185,7 +185,7 @@ export default async function SgcRondaPage({ params, searchParams }: PageProps) 
   const recursoPorCodigo = new Map(drive.recursos.filter((r) => r.tipo !== 'carpeta').map((r) => [r.codigo, r]))
   const expedienteInicializado = drive.recursos.length > 0
   const actaPublicada = Boolean(acta?.publicaParticipante)
-  const actaArchivo = acta?.pdfFileName ?? null
+  const pdf = acta?.pdfFileName ?? null
 
   return (
     <div className="min-h-screen bg-[var(--background)] px-6 py-8">
@@ -212,13 +212,12 @@ export default async function SgcRondaPage({ params, searchParams }: PageProps) 
             <FilaDocumento rondaId={id} codigo="F-PSEA-02" nombre="Cronograma detallado de ronda" recurso={recursoPorCodigo.get('F-PSEA-02')} />
           )}
 
-          <div className="grid gap-3 border-t border-[var(--border-soft)] p-5">
+          <div id="acta" className="grid gap-3 border-t border-[var(--border-soft)] p-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="font-semibold text-[var(--foreground)]">F-PSEA-19 · Acta de inicio de ronda</h3>
               <EstadoPublicacion publicado={actaPublicada} />
             </div>
-            <p className="text-sm">{actaArchivo ? <>Archivo: <span className="font-medium">{actaArchivo}</span></> : <span className="text-[var(--foreground-muted)]">Sin archivo cargado.</span>}</p>
-            <CargarActa rondaId={id} hayActa={Boolean(actaArchivo)} />
+            <CargarActa rondaId={id} word={acta?.docxFileName ?? null} pdf={pdf} />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-soft)] p-5">

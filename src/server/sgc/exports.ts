@@ -1,7 +1,5 @@
 import JSZip from 'jszip'
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
-import { METODO_VALOR_ASIGNADO_POR_DEFECTO, TEXTO_METODO_VALOR_ASIGNADO, type MetodoValorAsignado } from '@/lib/sgc/metodoValorAsignado'
-
 const xml = (value: unknown) => String(value ?? '')
   .replaceAll('&', '&amp;')
   .replaceAll('<', '&lt;')
@@ -9,62 +7,6 @@ const xml = (value: unknown) => String(value ?? '')
   .replaceAll('"', '&quot;')
   .replaceAll("'", '&apos;')
 
-
-export type ActaInicioExport = {
-  rondaCodigo: string
-  rondaNombre: string
-  fecha: string
-  lugar: string
-  textoInicio: string
-  metodoValorAsignado?: MetodoValorAsignado | null
-  firmantes: Array<{ tipo: string; nombre: string; entidad: string }>
-  equipos: Array<{ tipo: string; codigoInterno: string; marca: string; modelo: string; serialIdentificacion: string }>
-}
-
-const TIPO_EQUIPO: Record<string, string> = {
-  analizador: 'Analizador',
-  aire_cero: 'Generador de aire cero',
-  calibrador_dinamico: 'Calibrador dinamico',
-  cilindro: 'Cilindro',
-  otro: 'Otro',
-}
-
-const cell = (value: unknown, bold = false) => `<w:tc><w:p><w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t>${xml(value)}</w:t></w:r></w:p></w:tc>`
-const TBL_PR = '<w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr>'
-
-export async function crearActaInicioDocx(data: ActaInicioExport) {
-  const rows = data.firmantes.map((item, index) => `
-    <w:tr>
-      <w:tc><w:p><w:r><w:t>${index + 1}</w:t></w:r></w:p></w:tc>
-      <w:tc><w:p><w:r><w:t>${xml(item.nombre)}</w:t></w:r></w:p></w:tc>
-      <w:tc><w:p><w:r><w:t>${xml(item.entidad)}</w:t></w:r></w:p></w:tc>
-      <w:tc><w:p><w:r><w:t>${xml(item.tipo)}</w:t></w:r></w:p></w:tc>
-      <w:tc><w:p><w:r><w:t>Firma: ____________________</w:t></w:r></w:p></w:tc>
-    </w:tr>`).join('')
-  const equipos = data.equipos.length
-    ? `<w:tbl>${TBL_PR}<w:tr>${['No.', 'Instrumento', 'Codigo interno', 'Marca', 'Modelo', 'Serial'].map((h) => cell(h, true)).join('')}</w:tr>${data.equipos.map((item, index) => `<w:tr>${[index + 1, TIPO_EQUIPO[item.tipo] ?? item.tipo, item.codigoInterno, item.marca, item.modelo, item.serialIdentificacion].map((value) => cell(value)).join('')}</w:tr>`).join('')}</w:tbl>`
-    : '<w:p><w:r><w:t>No hay instrumentos registrados para la ronda.</w:t></w:r></w:p>'
-  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
-<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>F-PSEA-19 ACTA DE INICIO DE RONDA</w:t></w:r></w:p>
-<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Ronda: </w:t></w:r><w:r><w:t>${xml(data.rondaCodigo)} - ${xml(data.rondaNombre)}</w:t></w:r></w:p>
-<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Fecha: </w:t></w:r><w:r><w:t>${xml(data.fecha)}</w:t></w:r></w:p>
-<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Lugar: </w:t></w:r><w:r><w:t>${xml(data.lugar)}</w:t></w:r></w:p>
-<w:p><w:r><w:t>${xml(data.textoInicio)}</w:t></w:r></w:p>
-<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Metodo de determinacion del valor asignado</w:t></w:r></w:p>
-<w:p><w:r><w:t>${xml(TEXTO_METODO_VALOR_ASIGNADO[data.metodoValorAsignado ?? METODO_VALOR_ASIGNADO_POR_DEFECTO])}</w:t></w:r></w:p>
-<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Instrumentos para metodo de referencia</w:t></w:r></w:p>
-${equipos}
-<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Firmas</w:t></w:r></w:p>
-<w:tbl>${TBL_PR}
-<w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>No.</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Nombre</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Entidad</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Rol</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Firma</w:t></w:r></w:p></w:tc></w:tr>${rows}</w:tbl>
-<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr></w:body></w:document>`
-  const zip = new JSZip()
-  zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
-  zip.folder('_rels')?.file('.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-  zip.folder('word')?.file('document.xml', documentXml)
-  return zip.generateAsync({ type: 'uint8array' })
-}
 
 type FotoInstrumentoExport = {
   bytes: Uint8Array

@@ -1,0 +1,10 @@
+sesion,corrida,nivel,inicio,fin,criterio
+2026-11-25,1,0,2026-11-25 07:30,2026-11-25 08:29,Primera hora disponible de cero; inferido
+2026-11-25,2,180,2026-11-25 09:16,2026-11-25 12:08,Primer valor T700U 09:06 mas 10 min; fin antes del cambio
+2026-11-25,3,120,2026-11-25 12:19,2026-11-25 15:04,Cambio T700U 12:09 mas 10 min; fin antes del cambio
+2026-11-25,4,80,2026-11-25 15:15,2026-11-25 17:55,Cambio T700U 15:05 mas 10 min; fin antes del apagado
+2026-11-26-27,1,0,2026-11-26 14:42,2026-11-26 15:41,Cero T700U 14:32 mas 10 min; primera hora
+2026-11-26-27,2,180,2026-11-26 16:11,2026-11-26 19:01,Cambio T700U 16:01 mas 10 min; fin antes del cambio
+2026-11-26-27,3,120,2026-11-26 19:12,2026-11-26 22:10,Cambio T700U 19:02 mas 10 min; fin antes del cambio
+2026-11-26-27,4,80,2026-11-26 22:21,2026-11-27 01:00,Cambio T700U 22:11 mas 10 min; fin antes del cambio
+2026-11-26-27,5,40,2026-11-27 01:11,2026-11-27 04:00,Cambio T700U 01:01 mas 10 min; fin del archivo

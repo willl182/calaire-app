@@ -1,0 +1,30 @@
+# Revisión independiente · Informe final proyecto 61134
+
+**Objeto:** `../calaire-ea/docs/informes/cierre_61134/Informe_final_proyecto_61134.md` (versión base sin figuras), cotejado con `calaire-ea` y `calaire-app` al 14 de diciembre de 2026.
+
+## Dictamen
+
+**Favorable con correcciones mayores antes de incorporar figuras y cerrar institucionalmente.** El borrador acierta al estructurar el cierre integral por seis objetivos y siete resultados, cerrar la fase experimental al 27 de noviembre de 2026 sin rondas adicionales ni reprogramación, separar pendientes documentales y excluir el edificio 19A en las condiciones observadas sin diagnosticarlo estructuralmente. Sin embargo, sobrestima la madurez del costeo y de los aplicativos, subargumenta las limitaciones de infraestructura y sostenibilidad, y omite inconsistencias trazables del expediente.
+
+## Hallazgos priorizados y correcciones concretas
+
+1. **Alta · Viabilidad económica y sostenibilidad (§5, líns. 108–118; §1, lín. 20).**  
+   *Evidencia:* Afirmar que `CS-04` «permite estimar escenarios» (lín. 112) contradice su estado: `calaire-ea/servicio_comercial/02_precios_restringidos/CS-04_modelo_costos_precios.md` mantiene vacías (`[POR DILIGENCIAR]`) todas las celdas monetarias (solo incluye horas provisionales: 72 h operación, 68 h coordinación) y conserva conflictos de fusión. Además, omite la brecha entre la formulación (`Proyecto Ensayos Colaborativo.pdf`, p. 11: COP 270 M/año cubiertos con 60 pruebas a COP 5 M/gas) y la propuesta posterior (`CS-01` v0.3, `HANDOFF.md`, `finances_handoff.md`: tarifa plana indicativa no aprobada de COP 5,928 M para 1–4 bloques con tope de 4 analizadores/gas y 3 organizaciones en CO+SO₂). También omite alertas de `INM-UNAL_61134.pptx` (diapos. 10–14): sobrecosto y garantía del T700U (COP 174,4 M vs. 90 M), reasignación de COP 30 M para el N701H y vulnerabilidad de personal contratado (`presentacion_it_inm.md`, lín. 211).  
+   *Corrección:* Calificar `CS-04` como plantilla sin tarifas aprobadas, explicitar el contraste financiero y de capacidad frente a la formulación e incluir puertas tributaria/jurídica (`CS-08`) y costos recurrentes post-proyecto (mantenimiento, CRM, personal).
+
+2. **Alta · Infraestructura y exclusión del edificio 19A (§6, líns. 128–133; §4, líns. 88–96).**  
+   *Evidencia:* El descarte del bloque 19A (4.º piso/azotea, `F-PSEA-05` lín. 35; distinto al bloque M3 formulado en `Proyecto Ensayos Colaborativo.pdf`, p. 12) se apoya casi solo en el aire acondicionado y el registrador de noviembre (`informe_operativo_ronda_r4_v1.md`, líns. 146–168). Faltan tres límites documentados: operación nocturna de 13–15 h sin control de humedad y con 18–23 °C en julio (`informe_operativo_ronda_corantioquia_v1.md`, lín. 150); distribución no verificada para 3–4 equipos simultáneos (manifold de una salida en julio, lín. 152; pendiente verificar caudal, contrapresión, respaldo eléctrico/UPS y extracción según `DEF_ptservice_prop.md`, §11.3); y fallas de permisos de ingreso al campus (`informe_operativo_ronda_r4_v1.md`, lín. 49). Además, ese informe deja NO/NO₂ «pendiente de reprogramación» (líns. 150, 158, 166).  
+   *Corrección:* Integrar esos factores locativos y operativos en §6, y explicitar en §4 que el cierre integral cancela definitivamente NO/NO₂, superando la nota de reprogramación de [8].
+
+3. **Alta · Aporte, validación y sostenibilidad de aplicativos (§2, lín. 36; §3, líns. 70–75).**  
+   *Evidencia:* No se distingue que solo `pt_app` es compromiso contractual (`OSE_282_3065_2025_actividades.md`), mientras `calaire-app` es un aporte adicional de gestión y SGC (`DG-PSEA-02`). En `pt_app` (`09_informe_final/md/informe_validacion.md`, §4, R-E09-01 a R-E09-04) el criterio expandido de homogeneidad falla (`Invalid arguments`, «No usar») y faltan `renv.lock`, fijación de `ptcalc` y prueba de usuario final (`presentacion_it_inm.md`, lín. 150). En `calaire-app` no hay informe formal de validación (`DG-PSEA-02`, §11), `DIAGNOSTICO.md` (18-nov) evidenció brechas SGC/captura solo parcialmente resueltas y `EA-CIL2026/checklist_ronda.md` (líns. 31–48) deja abiertos `F-PSEA-08` a `13`. Se omite además la dependencia de servicios externos (`shinyapps.io`, Vercel, Convex Cloud, WorkOS, Resend y Google Drive; `calaire-app/README.md`).  
+   *Corrección:* Separar entregable contractual de valor agregado, explicitar riesgos abiertos de validación y exigir gobernanza institucional de cuentas, respaldos y costos de nube.
+
+4. **Media · Trazabilidad metrológica y alcance de viabilidad (§4, lín. 96; §5, lín. 106; §6, lín. 126).**  
+   *Evidencia:* El error `APSA-370` (SO₂) por `APNA-370` (NOₓ) se repite en julio (`informe_operativo_ronda_corantioquia_v1.md`, lín. 28). En noviembre, `control_calculos_borrador.csv` sigue en `BORRADOR_INTERVALOS_INFERIDOS` (2 bloques en 80 ppb) y `F-PSEA-07`/`11` están pendientes (`checklist_ronda.md`), mientras $n \le 2$ impide consolidar $\sigma_{pt}$ robusta (`presentacion_it_inm.md`, lín. 221).  
+   *Corrección:* Extender la conciliación instrumental a julio y distinguir viabilidad operativa piloto/CIL (Res. 0104/2022 IDEAM, art. 68) de acreditación ISO/IEC 17043.
+
+## Capturas existentes recomendadas
+
+- **`pt_app` (uso directo):** incluir `CAP-01_inicio_carga.png`, `CAP-12_puntajes_resumen.png` (o `CAP-13_puntajes_zprima.png`) y `CAP-17_generacion_informes.png` de `calaire-ea/docs/contrato_app/Entregables_pt_app/00_evidencia_visual/capturas/`. Usan `datos_demo/` no sensibles (`indice_capturas.md`); rotular: *«Demostración con datos sintéticos; no representa resultados de rondas piloto»*.
+- **`calaire-app` (uso selectivo):** reutilizar `calaire-app/dgpsea02/capturas/04-plantillas-sgc.png` (y opcionalmente `03-comunicaciones-sgc.png` o `public/docs/screenshots/login-app.png`), sin datos personales. **Excluir sin anonimizar** `07`, `08`, `09` y `docs/screenshots/fase-3/07-centro-documental.png` (exponen correo personal), y recortar o recapturar `02` y `06` (tiras >5500 px de interfaz temprana).

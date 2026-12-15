@@ -1,3 +1,4 @@
+import { inicializarDriveRondaConfig } from './drive'
 import { errorArchivo, exigirServidor, servidorArg } from '../archivos/servidor'
 import { exigirArchivoNuevo, exigirNoCaducadoPorCron, metadatosArchivo, refArchivoArgs, retirarArchivoVinculado, urlArchivoApp, vincularArchivo } from '../archivos/vinculo'
 import { conservarPdfActaHeredado } from '../archivos/migracion'
@@ -211,20 +212,20 @@ export const registrarDocxActaInicioConfig = {
     const actor = await requireSgcManage(ctx)
     const acta = await ctx.db.get(args.actaId)
     if (!acta) throw errorArchivo(404, 'Acta no encontrada.')
-    if (args.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') throw errorArchivo(400, 'El archivo generado debe ser DOCX.')
+    if (acta.pdfArchivoId || acta.pdfStorageId) throw errorArchivo(400, 'El acta ya tiene PDF firmado.')
+    if (!args.fileName.toLowerCase().endsWith('.docx') || args.size <= 0 || args.size > 25 * 1024 * 1024) throw errorArchivo(400, 'Seleccione un Word .docx de hasta 25 MB.')
+    if (args.contentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') throw errorArchivo(400, 'El archivo debe ser DOCX.')
     exigirArchivoNuevo(args)
     const stored = await metadatosArchivo(ctx, args)
     if (!stored) await exigirNoCaducadoPorCron(ctx, args.archivoId)
     if (!stored || stored.size !== args.size) throw errorArchivo(400, 'Archivo DOCX no disponible o metadata inconsistente.')
     if (stored.contentType && stored.contentType !== args.contentType) throw errorArchivo(400, 'El objeto almacenado no es un DOCX.')
-    const organizadores = (await getFirmantes(ctx, acta._id)).filter((item) => item.tipo === 'organizador')
-    if (organizadores.length !== 2 || organizadores.some((item) => !item.nombre.trim() || !item.entidad.trim())) throw errorArchivo(400, 'Complete exactamente dos organizadores antes de generar.')
     if (args.archivoId) await vincularArchivo(ctx, args.archivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id, rondaId: acta.rondaId })
     if (acta.docxArchivoId && acta.docxArchivoId !== args.archivoId) {
       await retirarArchivoVinculado(ctx, acta.docxArchivoId, { entidadTipo: 'sgcActasInicio', entidadId: acta._id })
     }
     await ctx.db.patch(acta._id, { docxStorageId: null, docxArchivoId: args.archivoId ?? null, docxFileName: args.fileName, estado: 'docx_generado', updatedAt: Date.now(), updatedBy: actor })
-    await writeAudit(ctx, { rondaId: acta.rondaId, actor, evento: 'sgc.f19.docx_generado', targetTipo: 'sgcActasInicio', targetId: acta._id })
+    await writeAudit(ctx, { rondaId: acta.rondaId, actor, evento: 'sgc.f19.docx_cargado', targetTipo: 'sgcActasInicio', targetId: acta._id })
     return null
   },
 } satisfies SgcMutationConfig<typeof registrarArchivoArgs>
@@ -253,7 +254,7 @@ export const registrarPdfFirmadoActaInicioConfig = {
     const recurso = await getRecurso(ctx, acta.rondaId)
     if (recurso) {
       const defAnterior = recurso.definitivo && 'archivoId' in recurso.definitivo ? recurso.definitivo.archivoId : null
-      if (defAnterior && defAnterior !== args.archivoId && defAnterior !== acta.pdfArchivoId) {
+      if (defAnterior && defAnterior !== args.archivoId && defAnterior !== acta.pdfArchivoId && defAnterior !== acta.docxArchivoId) {
         await retirarArchivoVinculado(ctx, defAnterior, { entidadTipo: 'sgcDriveRecursos', entidadId: recurso._id })
       }
       await ctx.db.patch(recurso._id, {
@@ -287,6 +288,45 @@ export const cambiarPublicacionActaInicioConfig = {
     return null
   },
 } satisfies SgcMutationConfig<typeof publicacionArgs>
+
+// Una sola transacción para que la versión anterior siga disponible si falla la carga.
+const cargarArgs = {
+  rondaId: v.id('rondas'), archivoId: v.id('archivos'), tipo: v.union(v.literal('docx'), v.literal('pdf')),
+  fileName: v.string(), contentType: v.string(), size: v.number(),
+}
+export const cargarActaConfig = {
+  args: cargarArgs,
+  returns: v.null(),
+  handler: async (ctx, { rondaId, tipo, ...archivo }) => {
+    const actor = await requireSgcAdmin(ctx)
+    let recurso = await getRecurso(ctx, rondaId)
+    if (!recurso) {
+      await inicializarDriveRondaConfig.handler(ctx, { rondaId })
+      recurso = await getRecurso(ctx, rondaId)
+    }
+    if (!recurso) throw new Error('No se encontró F-PSEA-19 en la ronda.')
+    const acta = await getActa(ctx, rondaId)
+    const now = Date.now()
+    // Los campos del formulario antiguo se conservan solo para las actas históricas.
+    const actaId = acta?._id ?? await ctx.db.insert('sgcActasInicio', {
+      rondaId, fecha: '', lugar: '', textoInicio: '', estado: 'borrador', publicaParticipante: false,
+      versionBaseId: recurso.documentoSgcVersionId ?? null,
+      createdAt: now, createdBy: actor, updatedAt: now, updatedBy: actor,
+    })
+    if (tipo === 'pdf') {
+      await registrarPdfFirmadoActaInicioConfig.handler(ctx, { actaId, ...archivo })
+      await cambiarPublicacionActaInicioConfig.handler(ctx, { actaId, publicaParticipante: true })
+    } else {
+      await registrarDocxActaInicioConfig.handler(ctx, { actaId, ...archivo })
+      await ctx.db.patch(actaId, { publicaParticipante: true })
+      await ctx.db.patch(recurso._id, {
+        definitivo: { ...archivo, tipo }, estado: 'creado', publicaParticipante: true, updatedAt: now, updatedBy: actor,
+      })
+      await writeAudit(ctx, { rondaId, actor, evento: 'sgc.f19.word_publicado', targetTipo: 'sgcActasInicio', targetId: actaId })
+    }
+    return null
+  },
+} satisfies SgcMutationConfig<typeof cargarArgs>
 
 const downloadArgs = { rondaId: v.id('rondas'), tipo: v.union(v.literal('docx'), v.literal('pdf_firmado'), v.literal('pdf_firmado_interno')) }
 async function referenciaActaDescargable(ctx: QueryCtx, rondaId: Id<'rondas'>, tipo: Infer<typeof downloadArgs.tipo>) {

@@ -216,6 +216,11 @@ export async function definitivoSgcVisibleParaParticipante(
     const acta = actaConocida ?? await ctx.db.query('sgcActasInicio')
       .withIndex('by_rondaId', (q) => q.eq('rondaId', ronda._id))
       .first()
+    // Solo el Word compartido explícitamente como versión vigente, nunca un borrador histórico.
+    if (acta?.publicaParticipante && !acta.pdfArchivoId && !acta.pdfStorageId && acta.docxArchivoId) {
+      return Boolean(recurso && esRecursoVisibleParaParticipante(recurso) && recurso.definitivo &&
+        'archivoId' in recurso.definitivo && recurso.definitivo.archivoId === acta.docxArchivoId)
+    }
     if (acta) return esActaInicioVisibleParaParticipante({ acta, recursoF19: recurso, mismoBinario: await mismoBinarioActaRecurso(ctx, acta, recurso) })
   }
   return recurso ? esRecursoVisibleParaParticipante(recurso) : false

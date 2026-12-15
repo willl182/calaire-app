@@ -68,7 +68,7 @@ const publicadoPorEntidad: Record<string, (ctx: Ctx, archivo: Doc<'archivos'>) =
   },
   sgcActasInicio: async (ctx, archivo) => {
     const acta = await ctx.db.get(archivo.entidadId as Id<'sgcActasInicio'>)
-    if (!acta || acta.rondaId !== archivo.rondaId || acta.pdfArchivoId !== archivo._id) return false
+    if (!acta || acta.rondaId !== archivo.rondaId || (acta.pdfArchivoId ?? (acta.pdfStorageId ? null : acta.docxArchivoId)) !== archivo._id) return false
     const [ronda, recursoF19] = await Promise.all([ctx.db.get(acta.rondaId), recursoF19DeRonda(ctx, acta.rondaId)])
     return definitivoSgcVisibleParaParticipante(ctx, ronda, recursoF19, acta)
   },

@@ -1,0 +1,162 @@
+{
+  "zona_horaria": "America/Bogota (hora local del equipo, sin conversion)",
+  "unidad_origen": "ppb",
+  "filas_totales": 1631,
+  "tratamiento": "Punto decimal; codigos conservados; sin interpolacion, exclusion de negativos ni calculos por nivel.",
+  "archivos": [
+    {
+      "archivo": "ExportTextFile-11-25-2026.txt",
+      "sha256": "afab9441988bf089b1cf65ae3790ec179b05ba4dce04000af6846effb790baa9",
+      "filas": 631,
+      "inicio": "2026-11-25 07:30",
+      "fin": "2026-11-25 18:00",
+      "columnas": {
+        "O3_UNAL": {
+          "numericos": 628,
+          "codigos_estado": {
+            "RS232": 3
+          }
+        },
+        "O3_Invitado1": {
+          "numericos": 615,
+          "codigos_estado": {
+            "Samp<": 9,
+            "RS232": 7
+          }
+        },
+        "O3_invitado2": {
+          "numericos": 625,
+          "codigos_estado": {
+            "Samp<": 2,
+            "RS232": 4
+          }
+        }
+      },
+      "pie_excluido": [
+        {
+          "linea": 634,
+          "texto": "_, , , "
+        },
+        {
+          "linea": 635,
+          "texto": "Min,-1,239,-2,538,-17,868"
+        },
+        {
+          "linea": 636,
+          "texto": "Date,25/11,25/11,25/11"
+        },
+        {
+          "linea": 637,
+          "texto": "Time,09:00,08:05,09:05"
+        },
+        {
+          "linea": 638,
+          "texto": "Max,184,392,196,292,206,503"
+        },
+        {
+          "linea": 639,
+          "texto": "Date,25/11,25/11,25/11"
+        },
+        {
+          "linea": 640,
+          "texto": "Time,09:10,10:53,09:02"
+        },
+        {
+          "linea": 641,
+          "texto": "AVG,106,958,107,031,107,486"
+        },
+        {
+          "linea": 642,
+          "texto": "Num,628,615,625"
+        },
+        {
+          "linea": 643,
+          "texto": "Data[%],99,5,97,5,99,0"
+        },
+        {
+          "linea": 644,
+          "texto": "STD,60,,58,8,58,9"
+        }
+      ]
+    },
+    {
+      "archivo": "ExportTextFile-11-26 y 27-2026.txt",
+      "sha256": "d3c67a993b3be6815a8ea6e550f945bb90f85122dd3354800e81fcbf2c56e2a4",
+      "filas": 1000,
+      "inicio": "2026-11-26 11:21",
+      "fin": "2026-11-27 04:00",
+      "columnas": {
+        "O3_UNAL": {
+          "numericos": 997,
+          "codigos_estado": {
+            "Samp<": 2,
+            "InVld": 1
+          }
+        },
+        "O3_Invitado1": {
+          "numericos": 999,
+          "codigos_estado": {
+            "Samp<": 1
+          }
+        },
+        "O3_invitado2": {
+          "numericos": 1000,
+          "codigos_estado": {}
+        }
+      },
+      "pie_excluido": [
+        {
+          "linea": 1003,
+          "texto": "_, , , "
+        },
+        {
+          "linea": 1004,
+          "texto": "Min,-0,863,-1,278,0,147"
+        },
+        {
+          "linea": 1005,
+          "texto": "Date,26/11,26/11,26/11"
+        },
+        {
+          "linea": 1006,
+          "texto": "Time,15:22,15:04,15:53"
+        },
+        {
+          "linea": 1007,
+          "texto": "Max,181,577,224,737,225,675"
+        },
+        {
+          "linea": 1008,
+          "texto": "Date,26/11,26/11,26/11"
+        },
+        {
+          "linea": 1009,
+          "texto": "Time,16:06,12:59,12:59"
+        },
+        {
+          "linea": 1010,
+          "texto": "AVG,82,074,84,102,84,495"
+        },
+        {
+          "linea": 1011,
+          "texto": "Num,997,999,1000"
+        },
+        {
+          "linea": 1012,
+          "texto": "Data[%],99,7,99,9,100,0"
+        },
+        {
+          "linea": 1013,
+          "texto": "STD,58,4,58,8,59,"
+        }
+      ]
+    }
+  ],
+  "huecos": [
+    {
+      "ultimo_registro": "2026-11-25 18:00",
+      "siguiente_registro": "2026-11-26 11:21",
+      "minutos_sin_registro": 1040
+    }
+  ]
+}
