@@ -96,8 +96,8 @@ export async function retryPtCertificatesAction(formData: FormData) {
     revalidatePath(`/dashboard/rondas/${rondaId}/resultados`)
     const mensaje =
       reprogramados > 0
-        ? `Se reprogramaron ${reprogramados} certificado${reprogramados === 1 ? '' : 's'}.`
-        : 'No hay certificados fallidos ni atascados para reintentar.'
+        ? `Se reprogramaron ${reprogramados} informe${reprogramados === 1 ? '' : 's'} de resultados.`
+        : 'No hay informes de resultados fallidos ni atascados para reintentar.'
     redirect(url(rondaId, 'success', mensaje))
   } catch (error) {
     unstable_rethrow(error)
