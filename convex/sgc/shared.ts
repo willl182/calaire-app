@@ -101,11 +101,11 @@ export function identityRoles(identity: unknown): string[] {
 // (`convex/sgc/shared.ts`) y el resto de dominios (`convex/access.ts`). Antes
 // `requireParticipanteOAdmin` solo reconocia 'admin' mientras `access.ts` incluia
 // tambien 'admin_sgc'/'coordinador_proceso', creando autorizacion inconsistente.
-export const ADMIN_ROLES = ['admin', 'admin_sgc', 'coordinador_proceso'] as const
+// Solo hay dos roles: `admin` y participante (cualquier otro rol).
+export const ADMIN_ROLES = ['admin'] as const
 
-// Staff: gestiona SGC y rondas salvo publicar. No es admin ni participante. El
-// slug proviene del rol de WorkOS (claim `role`/`org_role`).
-export const STAFF_ROLES = ['staff'] as const
+// Sin rol staff: se conserva la constante vacía para no romper a quienes la usan.
+export const STAFF_ROLES: readonly string[] = []
 
 export function isAdminRole(roles: readonly string[]): boolean {
   return roles.some((role) => (ADMIN_ROLES as readonly string[]).includes(role))
@@ -151,7 +151,7 @@ export async function requireSgcViewerAccess(ctx: SgcAuthCtx) {
   const identity = await ctx.auth.getUserIdentity()
   if (!identity) throw new Error('Autenticacion requerida para consultar SGC.')
   const roles = identityRoles(identity)
-  if (!roles.some((role) => [...ADMIN_ROLES, ...STAFF_ROLES, 'consulta'].includes(role))) {
+  if (!roles.some((role) => [...ADMIN_ROLES, ...STAFF_ROLES].includes(role))) {
     throw new Error('Permisos insuficientes para consultar SGC.')
   }
   return {

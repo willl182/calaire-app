@@ -7,6 +7,7 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import { requireAdminIdentity, requireIdentity, requireParticipantForRonda, requireParticipantOrAdminForRonda } from '../access'
 import { writeAudit } from '../sgc/shared'
+import { PENDING_PREFIX } from '../rondas/state'
 import { certificadoReintentable, programarLoteCertificados } from './certificates'
 
 const classification = v.union(v.literal('satisfactorio'), v.literal('no_satisfactorio'))
@@ -33,7 +34,7 @@ async function validateRows(ctx: QueryCtx | MutationCtx, rondaId: Id<'rondas'>, 
     ctx.db.query('rondaPtItems').withIndex('by_ronda', (q) => q.eq('rondaId', rondaId)).take(5000),
   ])
   if (!ronda) throw new ConvexError('Ronda no encontrada.')
-  const participantMap = new Map(participantes.filter((p) => p.claimedAt && p.participantCode).map((p) => [p.participantCode!, p]))
+  const participantMap = new Map(participantes.filter((p) => (p.claimedAt || !p.workosUserId.startsWith(PENDING_PREFIX)) && p.participantCode).map((p) => [p.participantCode!, p]))
   const itemMap = new Map(items.map((item) => [`${item.contaminante}\u0000${item.runCode}\u0000${item.levelLabel}`, item]))
   const seen = new Set<string>()
   const errors: ValidationError[] = []

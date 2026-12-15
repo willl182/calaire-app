@@ -86,23 +86,6 @@ async function publicadoParaParticipantes(ctx: Ctx, identity: Identity, archivo:
 }
 
 /**
- * F4 (#7): versión oficial de un documento SGC transversal. El rol `consulta` la ve
- * cuando el documento es público (misma regla que `getDocumentoSgcVersionDescarga`).
- */
-async function documentoSgcPublicoParaConsulta(ctx: Ctx, identity: Identity, archivo: Doc<'archivos'>) {
-  if (archivo.entidadTipo !== 'documentoSgcVersiones' || !archivo.entidadId) return false
-  if (!identityRoles(identity).includes('consulta')) return false
-  try {
-    const version = await ctx.db.get(archivo.entidadId as Id<'documentoSgcVersiones'>)
-    if (!version || version.archivoId !== archivo._id) return false
-    const documento = await ctx.db.get(version.documentoId)
-    return documento?.visibilidad === 'publica'
-  } catch {
-    return false
-  }
-}
-
-/**
  * Solo el equipo admite caché corta para ráfagas Range. Para participantes se
  * revalida el registro en cada descarga, incluidos sus propios archivos retirados.
  */
@@ -128,7 +111,6 @@ async function evaluarAccesoArchivo(
     if (!archivo.rondaId) return null
     return (await esParticipanteDeRonda(ctx, archivo.rondaId, identity.subject)) ? 'participante' : null
   }
-  if (await documentoSgcPublicoParaConsulta(ctx, identity, archivo)) return 'participante'
   return (await publicadoParaParticipantes(ctx, identity, archivo)) ? 'participante' : null
 }
 

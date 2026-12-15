@@ -10,14 +10,14 @@ function authWithRole(role: string | undefined): AuthSession {
 }
 
 describe('authenticated landing path', () => {
-  it.each(['admin', 'admin_sgc', 'coordinador_proceso', 'consulta'])('sends staff role %s to inicio', (role) => {
+  it.each(['admin'])('sends staff role %s to inicio', (role) => {
     const auth = authWithRole(role)
 
     expect(isStaff(auth)).toBe(true)
     expect(getAuthenticatedLandingPath(auth)).toBe('/inicio')
   })
 
-  it.each(['member', 'participante', undefined])('sends non-staff role %s to mi-dashboard', (role) => {
+  it.each(['member', 'participante', 'admin_sgc', 'coordinador_proceso', 'consulta', 'staff', undefined])('sends non-staff role %s to mi-dashboard', (role) => {
     const auth = authWithRole(role)
 
     expect(isStaff(auth)).toBe(false)

@@ -1,10 +1,11 @@
 import { withAuth } from '@workos-inc/authkit-nextjs'
 import { redirect } from 'next/navigation'
 
-export type AppRole = 'admin' | 'participante' | 'admin_sgc' | 'coordinador_proceso' | 'consulta'
+export type AppRole = 'admin' | 'participante'
 export type AuthSession = Awaited<ReturnType<typeof withAuth>>
 
-const STAFF_ROLES = ['admin', 'admin_sgc', 'coordinador_proceso', 'consulta']
+// Solo hay dos roles: `admin` (coordinación) y participante (cualquier otro).
+const STAFF_ROLES = ['admin']
 
 export async function getAuthUser() {
   const auth = await withAuth()
@@ -48,7 +49,7 @@ export function canViewSgcMaestro(auth: AuthSession): boolean {
 }
 
 export function canEditSgcMaestro(auth: AuthSession): boolean {
-  return ['admin', 'admin_sgc', 'coordinador_proceso'].includes(authRole(auth))
+  return authRole(auth) === 'admin'
 }
 
 export function isParticipante(auth: AuthSession): boolean {

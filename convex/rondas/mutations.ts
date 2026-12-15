@@ -376,6 +376,8 @@ export const assignParticipanteDefinition = defineRondaMutation({
       participantCode,
       replicateCode: await asignarReplicateCodeAlta(ctx, rondaId, participantProfile),
       invitadoAt: Date.now(),
+      // El cupo nace asociado a la cuenta: queda reclamado desde ya.
+      claimedAt: Date.now(),
     })
   },
 })

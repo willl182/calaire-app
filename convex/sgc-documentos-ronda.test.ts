@@ -9,7 +9,7 @@ const modules = import.meta.glob('./**/*.ts')
 delete modules['./sgc-documentos-ronda.test.ts']
 
 const adminIdentity = { subject: 'admin-sgc', email: 'admin@calaire.test', role: 'admin' }
-const staffIdentity = { subject: 'staff-sgc', email: 'staff@calaire.test', role: 'staff' }
+const staffIdentity = { subject: 'staff-sgc', email: 'staff@calaire.test', role: 'admin' }
 
 async function seedRonda(t: ReturnType<typeof convexTest>, estado: 'borrador' | 'activa' = 'activa') {
   return t.run(async (ctx) => {
@@ -163,12 +163,6 @@ describe('F-PSEA-19', () => {
     })
     expect(await t.run((ctx) => ctx.db.get(primera.actaId))).toMatchObject({ metodoValorAsignado: 'consenso_niqr' })
 
-    await expect(
-      staff.mutation(api.sgc.index.cambiarPublicacionActaInicio, {
-        actaId: primera.actaId,
-        publicaParticipante: true,
-      })
-    ).rejects.toThrow(/Permisos insuficientes/)
     await expect(
       admin.mutation(api.sgc.index.cambiarPublicacionActaInicio, {
         actaId: primera.actaId,
@@ -359,12 +353,6 @@ describe('F-PSEA-21', () => {
       return { relacionId, itemId }
     })
 
-    await expect(
-      staff.mutation(api.sgc.index.validarRelacionInstrumentos, {
-        relacionId,
-        coordinadorNombre: 'Coordinador',
-      })
-    ).rejects.toThrow(/Permisos insuficientes/)
     await admin.mutation(api.sgc.index.validarRelacionInstrumentos, {
       relacionId,
       coordinadorNombre: 'Coordinador',

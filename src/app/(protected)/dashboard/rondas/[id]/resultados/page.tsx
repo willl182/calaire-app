@@ -227,7 +227,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
   const ronda = await getRonda(rondaId)
   if (!ronda) notFound()
 
-  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados] = await Promise.all([
+  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados, certificados] = await Promise.all([
     listPTItems(rondaId),
     listPTSampleGroups(rondaId),
     listResultadosPTRonda(rondaId),
@@ -236,6 +236,10 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
     authedQuery(api.pt.certificates.getRoundCertificatesSummary, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
       unstable_rethrow(error)
       return null
+    }),
+    authedQuery(api.pt.certificates.listRoundCertificates, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
+      unstable_rethrow(error)
+      return []
     }),
   ])
 
@@ -349,6 +353,22 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
                       </SubmitButton>
                     </form>
                   )}
+                </div>
+              )}
+              {certificados && certificados.length > 0 && (
+                <div className="rounded-xl border border-[var(--border-soft)] p-4">
+                  <p className="text-sm font-semibold">Descargar certificados</p>
+                  <ul className="mt-3 divide-y divide-[var(--border-soft)]">
+                    {certificados.map((c) => (
+                      <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
+                        <span>
+                          <span className="font-mono">{c.participantCode ?? '—'}</span>
+                          {c.referencia ? ' · Referencia' : ''} · {c.email}
+                        </span>
+                        <a className="btn-outline text-xs" href={`/api/archivos/${c.archivoId}`}>Descargar certificado</a>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

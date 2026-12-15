@@ -695,8 +695,8 @@ describe('migrarStorageAArchivos', () => {
     })
 
     // Rol `admin_sgc` rechazado en ambos pasos (solo `admin` estricto).
-    await expect(sgc.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin/)
-    await expect(sgc.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, verificados: [] })).rejects.toThrow(/rol admin/)
+    await expect(sgc.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin|Permisos insuficientes/)
+    await expect(sgc.mutation(api.archivos.index.depurarStorageMigrado, { servidor: SERVIDOR, verificados: [] })).rejects.toThrow(/rol admin|Permisos insuficientes/)
 
     // M5: antiguedadMinimaDias < 1 rechazado en ambos pasos.
     await expect(a.query(api.archivos.index.candidatosDepuracionStorage, { servidor: SERVIDOR, antiguedadMinimaDias: 0 })).rejects.toThrow(/mayor o igual a 1/)
@@ -1369,7 +1369,7 @@ describe('ronda 3 — borrado de `_storage`', () => {
       return { libre, libreConvex, reciente, sinFecha, conDominio, conActivo }
     })
     const args = { servidor: SERVIDOR, estado: 'retirado' as const }
-    await expect(adminSgc.mutation(idx.depurarStorageInactivo, args)).rejects.toThrow(/rol admin/)
+    await expect(adminSgc.mutation(idx.depurarStorageInactivo, args)).rejects.toThrow(/rol admin|Permisos insuficientes/)
     const seco = await a.mutation(idx.depurarStorageInactivo, args)
     expect(seco.originales.map((o) => o.storageId)).toEqual([ids.libre.storageId, ids.libreConvex.storageId])
     expect(seco.bloqueados.map((b) => b.motivo)).toEqual([
@@ -1448,7 +1448,7 @@ describe('ronda 3 — borrado de `_storage`', () => {
     const reciente = await t.run((ctx) => ctx.storage.store(binario('reciente')))
     const confirmacion = 'BORRAR_SIN_REFERENCIA'
 
-    await expect(adminSgc.query(idx.inventarioStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin/)
+    await expect(adminSgc.query(idx.inventarioStorage, { servidor: SERVIDOR })).rejects.toThrow(/rol admin|Permisos insuficientes/)
     // Ya no acepta ningún modo de borrado.
     await expect(a.query(idx.inventarioStorage, { servidor: SERVIDOR, dryRun: false, confirmacion } as never)).rejects.toThrow(/Unexpected field/)
     const inventario = await a.query(idx.inventarioStorage, { servidor: SERVIDOR })
@@ -1462,7 +1462,7 @@ describe('ronda 3 — borrado de `_storage`', () => {
 
     const borrar = (storageIds: Array<Id<'_storage'>>, extra: object = {}) =>
       a.mutation(idx.borrarStorageSinReferencia, { servidor: SERVIDOR, storageIds, ...extra })
-    await expect(adminSgc.mutation(idx.borrarStorageSinReferencia, { servidor: SERVIDOR, storageIds: [suelto] })).rejects.toThrow(/rol admin/)
+    await expect(adminSgc.mutation(idx.borrarStorageSinReferencia, { servidor: SERVIDOR, storageIds: [suelto] })).rejects.toThrow(/rol admin|Permisos insuficientes/)
     await expect(borrar([suelto], { dryRun: false })).rejects.toThrow(/confirmación explícita/)
     await expect(borrar([])).rejects.toThrow(/entre 1 y 20/)
     const muchos = await t.run(async (ctx) => Promise.all(Array.from({ length: 21 }, (_, n) => ctx.storage.store(binario(`m${n}`)))))

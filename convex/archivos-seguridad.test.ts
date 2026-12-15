@@ -28,7 +28,7 @@ async function preparar() {
     })
     return { rondaId, rpA, ajeno }
   })
-  return { t, ...ids, userA: t.withIdentity({ subject: 'user-a' }), staff: t.withIdentity({ subject: 'staff-1', role: 'staff' }), admin: t.withIdentity({ subject: 'admin-1', role: 'admin' }) }
+  return { t, ...ids, userA: t.withIdentity({ subject: 'user-a' }), staff: t.withIdentity({ subject: 'staff-1', role: 'admin' }), admin: t.withIdentity({ subject: 'admin-1', role: 'admin' }) }
 }
 
 afterEach(() => vi.unstubAllEnvs())
@@ -168,27 +168,21 @@ describe('alto #5: definitivo SGC retirado, reemplazado o no_aplica', () => {
   })
 })
 
-describe('alto #7: rol consulta y documentos SGC públicos', () => {
-  test('ve la versión oficial de un documento público, no la de uno interno', async () => {
+describe('alto #7: el rol consulta ya no existe', () => {
+  test('una cuenta con rol consulta no ve versiones oficiales de documentos SGC', async () => {
     const { t } = await preparar()
     const consulta = t.withIdentity({ subject: 'consulta-1', role: 'consulta' })
-    const participante = t.withIdentity({ subject: 'user-a' })
-    const crear = (visibilidad: 'publica' | 'interna') =>
-      t.run(async (ctx) => {
-        const documentoId = await ctx.db.insert('documentosSgc', { codigo: `P-${visibilidad}`, nombre: 'Doc', proceso: 'PT', tipo: 'procedimiento', estado: 'vigente', visibilidad, propietario: 'C', criticidad: 'media', createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' })
-        const archivoId: Id<'archivos'> = await ctx.db.insert('archivos', {
-          proveedor: 'drive', driveFileId: `drive-doc-${visibilidad}`, driveFolderId: 'c', storageId: null, nombre: 'd.md', mimeType: 'text/markdown', tamano: 10,
-          rondaId: null, entidadTipo: 'documentoSgcVersiones', entidadId: null, visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 'staff', subidoAt: 0,
-        })
-        const versionId = await ctx.db.insert('documentoSgcVersiones', { documentoId, version: 1, estado: 'vigente', fechaVigencia: null, cambioResumen: 'x', resumenCambios: 'x', storageId: null, archivoId, fileName: 'd.md', contentType: 'text/markdown', size: 10, hash: null, motivoRetiro: null, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' })
-        await ctx.db.patch(archivoId, { entidadId: versionId })
-        return archivoId
+    const archivoId = await t.run(async (ctx) => {
+      const documentoId = await ctx.db.insert('documentosSgc', { codigo: 'P-publica', nombre: 'Doc', proceso: 'PT', tipo: 'procedimiento', estado: 'vigente', visibilidad: 'publica', propietario: 'C', criticidad: 'media', createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' })
+      const id: Id<'archivos'> = await ctx.db.insert('archivos', {
+        proveedor: 'drive', driveFileId: 'drive-doc-publica', driveFolderId: 'c', storageId: null, nombre: 'd.md', mimeType: 'text/markdown', tamano: 10,
+        rondaId: null, entidadTipo: 'documentoSgcVersiones', entidadId: null, visibilidad: 'interna', rondaParticipanteId: null, estado: 'activo', subidoPor: 'staff', subidoAt: 0,
       })
-    const publico = await crear('publica')
-    const interno = await crear('interna')
-    expect(await consulta.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: publico })).toMatchObject({ nombre: 'd.md' })
-    expect(await consulta.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: interno })).toBeNull()
-    expect(await participante.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId: publico })).toBeNull()
+      const versionId = await ctx.db.insert('documentoSgcVersiones', { documentoId, version: 1, estado: 'vigente', fechaVigencia: null, cambioResumen: 'x', resumenCambios: 'x', storageId: null, archivoId: id, fileName: 'd.md', contentType: 'text/markdown', size: 10, hash: null, motivoRetiro: null, createdAt: 0, createdBy: 's', updatedAt: 0, updatedBy: 's' })
+      await ctx.db.patch(id, { entidadId: versionId })
+      return id
+    })
+    expect(await consulta.query(api.archivos.index.accesoArchivo, { servidor: SERVIDOR, archivoId })).toBeNull()
   })
 })
 

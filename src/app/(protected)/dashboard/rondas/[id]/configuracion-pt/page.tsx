@@ -18,6 +18,7 @@ import {
 } from './actions'
 import { PTLevelsBulkForm } from './PTLevelsBulkForm'
 import { SubmitButton } from '@/components/ui/SubmitButton'
+import { ConfirmSubmitButton } from '@/components/ui/ConfirmSubmitButton'
 import type { Metadata } from 'next'
 
 export const metadata: Metadata = { title: 'Configuración PT' }
@@ -84,9 +85,13 @@ function PTItemRow({ item, canEdit }: { item: RondaPTItem; canEdit: boolean }) {
             <form action={deletePTItemAction} className="inline">
               <input type="hidden" name="ronda_id" value={item.ronda_id} />
               <input type="hidden" name="item_id" value={item.id} />
-              <SubmitButton className="rounded-lg border border-danger-border px-2.5 py-1.5 text-xs font-medium text-danger-strong transition hover:border-danger hover:bg-danger-soft hover:text-danger-strong">
+              <ConfirmSubmitButton
+                title="Eliminar nivel PT"
+                message={`¿Eliminar el nivel ${item.level_label || item.run_code} de ${item.contaminante}? Se borran también los datos que los participantes hayan capturado para este nivel.`}
+                confirmLabel="Eliminar"
+                className="rounded-lg border border-danger-border px-2.5 py-1.5 text-xs font-medium text-danger-strong transition hover:border-danger hover:bg-danger-soft hover:text-danger-strong">
                 Eliminar
-              </SubmitButton>
+              </ConfirmSubmitButton>
             </form>
           </div>
         </td>
@@ -151,7 +156,11 @@ function ParticipantePTRow({ participante, canEdit }: { participante: RondaParti
         )}
       </td>
       <td className="py-3 text-xs text-[var(--foreground-muted)]">
-        {participante.claimed_at ? new Date(participante.claimed_at).toLocaleDateString('es-CO') : 'No reclamado'}
+        {participante.claimed_at
+          ? new Date(participante.claimed_at).toLocaleDateString('es-CO')
+          : participante.workos_user_id.startsWith('pendiente:')
+            ? 'No reclamado'
+            : new Date(participante.invitado_at).toLocaleDateString('es-CO')}
       </td>
     </tr>
   )

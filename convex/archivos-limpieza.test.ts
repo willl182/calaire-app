@@ -65,7 +65,7 @@ describe('marcarSubidasAbandonadas', () => {
     // Idempotente.
     expect(await t.mutation(internal.archivos.limpieza.marcarSubidasAbandonadas, { ahora })).toEqual({ marcadas: 0 })
     // Una subida fallida ya no acepta trozos ni se puede confirmar.
-    const staff = t.withIdentity({ subject: 'staff', role: 'staff' })
+    const staff = t.withIdentity({ subject: 'staff', role: 'admin' })
     expect(await staff.query(api.archivos.index.sesionSubida, { servidor: SERVIDOR, archivoId: ids.vieja })).toBeNull()
     await expect(staff.mutation(api.archivos.index.confirmarArchivo, { servidor: SERVIDOR, archivoId: ids.vieja, driveFileId: 'drive-tarde-0001', tamano: 10 })).rejects.toThrow(/pendiente/)
   })
@@ -529,8 +529,8 @@ describe('H2 puntos 4 y 6 + M1 + M2: procesarPapeleraPendiente, espera 30 min y 
 describe('M4: estadoArchivoSubido distingue retiro por cron de otros estados', () => {
   test('informa caducado: true solo al subidor original cuando el cron retiró el archivo', async () => {
     const t = convexTest(schema, modules)
-    const staff = t.withIdentity({ subject: 'staff-m4', role: 'staff' })
-    const otro = t.withIdentity({ subject: 'otro-m4', role: 'staff' })
+    const staff = t.withIdentity({ subject: 'staff-m4', role: 'admin' })
+    const otro = t.withIdentity({ subject: 'otro-m4', role: 'admin' })
     const ahora = CORTE_HUERFANOS_MS + 72 * HORA
 
     const caducadoId = await t.run((ctx) =>

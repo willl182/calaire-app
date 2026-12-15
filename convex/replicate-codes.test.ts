@@ -105,6 +105,16 @@ test('alta individual asigna 2, 3... y la referencia recibe 1', async () => {
   expect(await codesByUser(t, rondaId)).toEqual({ u1: 2, u2: 3, ref: 1 })
 })
 
+test('un cupo agregado por correo queda reclamado desde el alta', async () => {
+  const t = convexTest(schema, modules)
+  const asAdmin = t.withIdentity(ADMIN)
+  const rondaId = await seedRonda(t)
+
+  const id = await asAdmin.mutation(api.rondas.index.assignParticipante, { rondaId, workosUserId: 'u1', email: 'u1@lab.test', participantProfile: 'member' })
+  const fila = await t.run((ctx) => ctx.db.get(id))
+  expect(typeof fila?.claimedAt).toBe('number')
+})
+
 test('alta en lote (createConfiguredRonda) asigna referencia = 1 aunque venga despues', async () => {
   const t = convexTest(schema, modules)
   const asAdmin = t.withIdentity(ADMIN)

@@ -12,7 +12,7 @@ import schema from './schema'
 const modules = import.meta.glob('./**/*.ts')
 delete modules['./sin-convex-storage.test.ts']
 
-const staff = { subject: 'staff-f4', email: 'staff@calaire.test', role: 'staff' }
+const staff = { subject: 'staff-f4', email: 'staff@calaire.test', role: 'admin' }
 
 async function sha256(valor: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(valor))

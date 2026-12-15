@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { LogoUnal } from '@/components/LogoUnal'
 import { DecimalInput } from '@/components/DecimalInput'
 import type { EnvioPT, Ronda, RondaPTItem, RondaPTSampleGroup } from '@/server/rondas'
@@ -13,6 +14,7 @@ import { TablasCapturaPT } from './TablasCapturaPT'
 import { useFormularioPT } from './useFormularioPT'
 import { FileInput } from '@/components/ui/FileInput'
 import { EstadoBadge } from '@/components/ui/EstadoBadge'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 export default function FormularioReferencia({
   ronda,
@@ -90,6 +92,8 @@ export default function FormularioReferencia({
       (guardadas) => `Se cargaron ${guardadas} celdas desde el CSV.`,
     )
   }
+
+  const [confirmarLimpiar, setConfirmarLimpiar] = useState(false)
 
   async function handleLimpiar() {
     if (soloLectura) return
@@ -331,12 +335,23 @@ export default function FormularioReferencia({
               </button>
               <button
                 type="button"
-                onClick={() => void handleLimpiar()}
+                onClick={() => setConfirmarLimpiar(true)}
                 className="btn-outline"
                 disabled={soloLectura || importStatus === 'saving'}
               >
                 {importStatus === 'saving' ? 'Limpiando…' : 'Limpiar datos'}
               </button>
+              <ConfirmDialog
+                open={confirmarLimpiar}
+                title="Limpiar datos de la referencia"
+                message="Se borran todos los resultados en borrador del laboratorio de referencia. ¿Continuar?"
+                confirmLabel="Limpiar datos"
+                onCancel={() => setConfirmarLimpiar(false)}
+                onConfirm={() => {
+                  setConfirmarLimpiar(false)
+                  void handleLimpiar()
+                }}
+              />
             </div>
           </div>
 

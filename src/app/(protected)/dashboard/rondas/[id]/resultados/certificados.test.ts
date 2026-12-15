@@ -29,7 +29,11 @@ vi.mock('../RondaContextNav', () => ({ RondaContextNav: () => null }))
 vi.mock('../RondaPageHeader', () => ({ RondaPageHeader: () => null }))
 vi.mock('next/cache', () => ({ revalidatePath }))
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  // Segunda consulta de la página: lista de certificados descargables.
+  resumen.mockResolvedValue([])
+})
 
 const pagina = async () => renderToStaticMarkup(await ResultadosPage({ params: Promise.resolve({ id: 'r1' }) }))
 
@@ -43,6 +47,15 @@ test('N9: muestra cuántos certificados están en generación aunque ninguno nec
   const html = await pagina()
   expect(html).toContain('2 en generación')
   expect(html).not.toContain('Reintentar certificados')
+})
+
+test('lista los certificados generados con su botón de descarga', async () => {
+  resumen
+    .mockResolvedValueOnce({ total: 1, generados: 1, generando: 0, reintentables: 0 })
+    .mockResolvedValueOnce([{ id: 'c1', archivoId: 'arch1', participantCode: 'ABC123', email: 'lab@x.co', referencia: false }])
+  const html = await pagina()
+  expect(html).toContain('Descargar certificados')
+  expect(html).toContain('href="/api/archivos/arch1"')
 })
 
 test('N9: distingue un error con digest de una redirección propia de Next', async () => {

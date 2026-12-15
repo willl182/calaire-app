@@ -324,9 +324,14 @@ function ParticipanteRow({
               <form action={regenerateSlotAction}>
                 <input type="hidden" name="ronda_id" value={rondaId} />
                 <input type="hidden" name="participante_id" value={p.ronda_participante_id} />
-                <SubmitButton className="menu-item">
+                <ConfirmSubmitButton
+                  className="menu-item"
+                  title="Regenerar enlace de invitación"
+                  message={`El enlace actual de ${nombreVisible} dejará de funcionar. Si el cupo ya estaba reclamado, el laboratorio pierde el acceso hasta que use el enlace nuevo. ¿Continuar?`}
+                  confirmLabel="Regenerar"
+                >
                   Regenerar enlace de invitación
-                </SubmitButton>
+                </ConfirmSubmitButton>
               </form>
             )}
           </ActionsMenu>

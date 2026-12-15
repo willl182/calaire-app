@@ -15,7 +15,7 @@ const modules = import.meta.glob('./**/*.ts')
 delete modules['./archivos-sgc.test.ts']
 
 const admin = { subject: 'admin-f2', email: 'admin@calaire.test', role: 'admin' }
-const staff = { subject: 'staff-f2', email: 'staff@calaire.test', role: 'staff' }
+const staff = { subject: 'staff-f2', email: 'staff@calaire.test', role: 'admin' }
 
 async function preparar() {
   const t = convexTest(schema, modules)

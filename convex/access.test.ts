@@ -181,70 +181,25 @@ test('listRondasParticipante: solo un admin puede consultar las rondas de otro u
   ).resolves.toBeInstanceOf(Array)
 })
 
-// Rol staff: gestiona SGC y rondas, pero no publica.
-test('staff lee las superficies de rondas como viewer', async () => {
-  const t = convexTest(schema, modules)
-
-  const asStaff = t.withIdentity({ subject: 'staff-1', role: 'staff' })
-
-  await expect(asStaff.query(api.rondas.index.listRondas, {})).resolves.toBeInstanceOf(Array)
-  await expect(asStaff.query(api.rondas.index.listAllParticipantes, {})).resolves.toBeInstanceOf(Array)
-  await expect(
-    asStaff.query(api.rondas.index.listRondasParticipante, { userId: 'otro-user' })
-  ).resolves.toBeInstanceOf(Array)
-})
-
-test('staff edita rondas y gestiona SGC, pero no puede publicar', async () => {
+// Solo existen dos roles: admin y participante. Los roles heredados no gestionan nada.
+test.each(['staff', 'admin_sgc', 'coordinador_proceso', 'consulta'])('el rol heredado %s no gestiona rondas', async (role) => {
   const t = convexTest(schema, modules)
 
   const rondaId = await t.run(async (ctx) =>
     ctx.db.insert('rondas', {
-      codigo: 'R-STAFF',
-      nombre: 'Ronda staff',
+      codigo: 'R-ROL',
+      nombre: 'Ronda rol heredado',
       estado: 'borrador',
       createdAt: Date.now(),
     })
   )
 
-  const asStaff = t.withIdentity({ subject: 'staff-2', role: 'staff' })
+  const asRol = t.withIdentity({ subject: `rol-${role}`, role })
 
+  await expect(asRol.query(api.rondas.index.listRondas, {})).rejects.toThrow()
   await expect(
-    asStaff.mutation(api.rondas.index.updateRondaBasicInfo, {
-      id: rondaId,
-      codigo: 'R-STAFF-EDITADA',
-      nombre: 'Ronda editada por staff',
-    })
-  ).resolves.toBeNull()
-
-  // Gestion SGC: staff crea un hito.
-  await expect(
-    asStaff.mutation(api.sgc.index.createHitoRonda, {
-      rondaId,
-      codigo: 'H1',
-      nombre: 'Hito 1',
-      fase: 'planificacion',
-      fechaObjetivo: null,
-      fechaReal: null,
-      estado: 'pendiente',
-      responsable: 'staff',
-      visibleParticipante: false,
-      bloqueaCierre: false,
-      formatoRelacionado: null,
-      notas: null,
-    })
-  ).resolves.toBeDefined()
-
-  // Publicar sigue siendo admin-only: staff es rechazado.
-  await expect(
-    asStaff.mutation(api.sgc.index.createPublicacion, {
-      rondaId,
-      titulo: 'No permitido',
-      contenido: 'x',
-      tipo: 'comunicado',
-      visibleDesde: Date.now(),
-      visibleHasta: null,
-    })
-  ).rejects.toThrow(/Permisos insuficientes/)
+    asRol.mutation(api.rondas.index.updateRondaBasicInfo, { id: rondaId, codigo: 'R-ROL-2', nombre: 'x' })
+  ).rejects.toThrow()
 })
 
 test('un participante (sin rol) no puede gestionar SGC', async () => {

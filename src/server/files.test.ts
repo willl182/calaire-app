@@ -484,7 +484,7 @@ describe('abrirDescarga', () => {
     vinculoDrive = archivoId
     convexReal = t.withIdentity({ subject: 'owner' })
     expect(await (await files.abrirDescarga(archivoId)).text()).toBe('contenido')
-    await t.withIdentity({ subject: 'staff', role: 'staff' }).mutation(api.archivos.index.retirarArchivo, {
+    await t.withIdentity({ subject: 'staff', role: 'admin' }).mutation(api.archivos.index.retirarArchivo, {
       servidor: process.env.ARCHIVOS_SERVER_SECRET!, archivoId,
     })
     await expect(files.abrirDescarga(archivoId)).rejects.toMatchObject({ status: 404 })
