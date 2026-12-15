@@ -101,6 +101,6 @@ export async function retryPtCertificatesAction(formData: FormData) {
     redirect(url(rondaId, 'success', mensaje))
   } catch (error) {
     unstable_rethrow(error)
-    redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudieron reintentar los certificados.'))
+    redirect(url(rondaId, 'error', error instanceof Error ? error.message : 'No se pudieron reintentar los informes de resultados.'))
   }
 }

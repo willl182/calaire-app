@@ -8,6 +8,7 @@ import {
   getRondaByCodigoWithStatus,
   getRondaParticipantePTWithStatus,
   getMyPtResults,
+  getMyPtCertificate,
   isInvitadoWithStatus,
   listEnviosPTWithStatus,
   listPTItemsWithStatus,
@@ -90,9 +91,10 @@ export default async function RondaPage({
     }
 
     if (ronda.estado === 'documentacion_pendiente' || ronda.estado === 'cerrada') {
-      const [evaluacion, envio] = await Promise.all([
+      const [evaluacion, envio, certificado] = await Promise.all([
         getMyPtResults(ronda.id),
         getEstadoEnvioPTParticipanteWithStatus(ronda.id),
+        getMyPtCertificate(ronda.id).catch(() => null),
       ])
       if (envio.offline) return <RondaOfflineState codigo={codigo} />
       return (
@@ -111,7 +113,8 @@ export default async function RondaPage({
               </p>
             )}
             <div className="mt-6 flex flex-wrap justify-center gap-3">
-              {evaluacion.estado === 'publicada' && <a className="btn-primary" href={`/ronda/${codigo}/resultados/informe`}>Descargar informe de resultados</a>}
+              {evaluacion.estado === 'publicada' && <a className="btn-primary" href={`/ronda/${codigo}/resultados/informe`}>Descargar informe general</a>}
+              {evaluacion.estado === 'publicada' && certificado?.url && <a className="btn-primary" href={certificado.url}>Descargar informe de resultados</a>}
               <Link className="btn-outline" href="/calendario">Ver calendario</Link>
               <Link className="btn-outline" href="/documentos">Documentos de la ronda</Link>
             </div>

@@ -227,7 +227,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
   const ronda = await getRonda(rondaId)
   if (!ronda) notFound()
 
-  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados] = await Promise.all([
+  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados, certificados] = await Promise.all([
     listPTItems(rondaId),
     listPTSampleGroups(rondaId),
     listResultadosPTRonda(rondaId),
@@ -236,6 +236,10 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
     authedQuery(api.pt.certificates.getRoundCertificatesSummary, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
       unstable_rethrow(error)
       return null
+    }),
+    authedQuery(api.pt.certificates.listRoundCertificates, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
+      unstable_rethrow(error)
+      return []
     }),
   ])
 
@@ -293,7 +297,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
           </div>
           {resumenCertificados === null && (
             <p className="mb-3 text-sm text-warning-strong" role="status">
-              No fue posible consultar el estado de los certificados.
+              No fue posible consultar el estado de los informes de resultados.
             </p>
           )}
           {evaluacion?.estado !== 'publicada' ? <div className="grid gap-5 lg:grid-cols-3">
@@ -316,7 +320,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
               {evaluacion?.informeNombreArchivo && <p className="mt-2 text-xs text-success-strong">Actual: {evaluacion.informeNombreArchivo}</p>}
               {evaluacion?.informeArchivoId && (
                 <a className="btn-outline mt-2 inline-flex text-xs" href={`/api/archivos/${evaluacion.informeArchivoId}`}>
-                  Descargar informe de resultados
+                  Descargar informe general
                 </a>
               )}
             </form>
@@ -331,15 +335,15 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
             <div className="space-y-4">
               <p className="text-sm text-success-strong">Publicada el {evaluacion.publicadaAt ? formatDate(new Date(evaluacion.publicadaAt).toISOString()) : '—'} por {evaluacion.publicadaBy ? nombresUsuarios[evaluacion.publicadaBy] ?? evaluacion.publicadaBy : '—'}.</p>
               {evaluacion.informeArchivoId && (
-                <a className="btn-primary inline-flex" href={`/api/archivos/${evaluacion.informeArchivoId}`}>
-                  Descargar informe de resultados
+                <a className="btn-outline inline-flex" href={`/api/archivos/${evaluacion.informeArchivoId}`}>
+                  Descargar informe general
                 </a>
               )}
               {resumenCertificados && resumenCertificados.total > 0 && (
                 <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${resumenCertificados.reintentables > 0 ? 'border-warning-border bg-warning-soft' : 'border-[var(--border-soft)] bg-surface-muted/40'}`}>
                   <div className="text-sm">
                     <p className="font-semibold">
-                      Certificados de participación: {resumenCertificados.generados} de {resumenCertificados.total} generados
+                      Informes de resultados: {resumenCertificados.generados} de {resumenCertificados.total} generados
                     </p>
                     <p className="mt-1 text-xs">{resumenCertificados.generando} en generación</p>
                     {resumenCertificados.reintentables > 0 && (
@@ -355,10 +359,26 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
                     <form action={retryPtCertificatesAction}>
                       <input type="hidden" name="ronda_id" value={rondaId} />
                       <SubmitButton className="btn-outline" pendingLabel="Reintentando…">
-                        Reintentar certificados ({resumenCertificados.reintentables})
+                        Reintentar informes ({resumenCertificados.reintentables})
                       </SubmitButton>
                     </form>
                   )}
+                </div>
+              )}
+              {certificados && certificados.length > 0 && (
+                <div className="rounded-xl border border-[var(--border-soft)] p-4">
+                  <p className="text-sm font-semibold">Informes de resultados</p>
+                  <ul className="mt-3 divide-y divide-[var(--border-soft)]">
+                    {certificados.map((c) => (
+                      <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
+                        <span>
+                          <span className="font-mono">{c.participantCode ?? '—'}</span>
+                          {c.referencia ? ' · Referencia' : ''} · {c.email}
+                        </span>
+                        <a className="btn-outline text-xs" href={`/api/archivos/${c.archivoId}`}>Descargar informe de resultados</a>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>
