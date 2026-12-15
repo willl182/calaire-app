@@ -227,7 +227,7 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
   const ronda = await getRonda(rondaId)
   if (!ronda) notFound()
 
-  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados, certificados] = await Promise.all([
+  const [ptItems, sampleGroups, resultados, evaluacion, nombresUsuarios, resumenCertificados] = await Promise.all([
     listPTItems(rondaId),
     listPTSampleGroups(rondaId),
     listResultadosPTRonda(rondaId),
@@ -236,10 +236,6 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
     authedQuery(api.pt.certificates.getRoundCertificatesSummary, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
       unstable_rethrow(error)
       return null
-    }),
-    authedQuery(api.pt.certificates.listRoundCertificates, { rondaId: rondaId as Id<'rondas'> }).catch((error) => {
-      unstable_rethrow(error)
-      return []
     }),
   ])
 
@@ -318,6 +314,11 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
               />
               <SubmitButton className="btn-outline mt-4" pendingLabel="Subiendo…">Subir informe</SubmitButton>
               {evaluacion?.informeNombreArchivo && <p className="mt-2 text-xs text-success-strong">Actual: {evaluacion.informeNombreArchivo}</p>}
+              {evaluacion?.informeArchivoId && (
+                <a className="btn-outline mt-2 inline-flex text-xs" href={`/api/archivos/${evaluacion.informeArchivoId}`}>
+                  Descargar informe de resultados
+                </a>
+              )}
             </form>
             <form action={publishPtResultsAction} className="rounded-xl border border-warning-border bg-warning-soft p-4">
               <input type="hidden" name="ronda_id" value={rondaId} />
@@ -329,6 +330,11 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
           </div> : (
             <div className="space-y-4">
               <p className="text-sm text-success-strong">Publicada el {evaluacion.publicadaAt ? formatDate(new Date(evaluacion.publicadaAt).toISOString()) : '—'} por {evaluacion.publicadaBy ? nombresUsuarios[evaluacion.publicadaBy] ?? evaluacion.publicadaBy : '—'}.</p>
+              {evaluacion.informeArchivoId && (
+                <a className="btn-primary inline-flex" href={`/api/archivos/${evaluacion.informeArchivoId}`}>
+                  Descargar informe de resultados
+                </a>
+              )}
               {resumenCertificados && resumenCertificados.total > 0 && (
                 <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${resumenCertificados.reintentables > 0 ? 'border-warning-border bg-warning-soft' : 'border-[var(--border-soft)] bg-surface-muted/40'}`}>
                   <div className="text-sm">
@@ -353,22 +359,6 @@ export default async function ResultadosPage({ params, searchParams }: PageProps
                       </SubmitButton>
                     </form>
                   )}
-                </div>
-              )}
-              {certificados && certificados.length > 0 && (
-                <div className="rounded-xl border border-[var(--border-soft)] p-4">
-                  <p className="text-sm font-semibold">Descargar certificados</p>
-                  <ul className="mt-3 divide-y divide-[var(--border-soft)]">
-                    {certificados.map((c) => (
-                      <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
-                        <span>
-                          <span className="font-mono">{c.participantCode ?? '—'}</span>
-                          {c.referencia ? ' · Referencia' : ''} · {c.email}
-                        </span>
-                        <a className="btn-outline text-xs" href={`/api/archivos/${c.archivoId}`}>Descargar certificado</a>
-                      </li>
-                    ))}
-                  </ul>
                 </div>
               )}
             </div>

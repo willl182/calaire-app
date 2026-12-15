@@ -17,7 +17,7 @@ vi.mock('@/server/auth', () => ({
 vi.mock('@/server/convex', () => ({ authedQuery: resumen, authedMutation: reintentar }))
 vi.mock('@/server/rondas', () => ({
   getRonda: async () => ({ id: 'r1', codigo: 'R1' }),
-  getPtEvaluationAdmin: async () => ({ estado: 'publicada' }),
+  getPtEvaluationAdmin: async () => ({ estado: 'publicada', informeArchivoId: 'arch-informe', informeNombreArchivo: 'informe.pdf' }),
   listPTItems: async () => [],
   listPTSampleGroups: async () => [],
   listResultadosPTRonda: async () => [],
@@ -29,11 +29,7 @@ vi.mock('../RondaContextNav', () => ({ RondaContextNav: () => null }))
 vi.mock('../RondaPageHeader', () => ({ RondaPageHeader: () => null }))
 vi.mock('next/cache', () => ({ revalidatePath }))
 
-beforeEach(() => {
-  vi.clearAllMocks()
-  // Segunda consulta de la página: lista de certificados descargables.
-  resumen.mockResolvedValue([])
-})
+beforeEach(() => vi.clearAllMocks())
 
 const pagina = async () => renderToStaticMarkup(await ResultadosPage({ params: Promise.resolve({ id: 'r1' }) }))
 
@@ -49,13 +45,11 @@ test('N9: muestra cuántos certificados están en generación aunque ninguno nec
   expect(html).not.toContain('Reintentar certificados')
 })
 
-test('lista los certificados generados con su botón de descarga', async () => {
-  resumen
-    .mockResolvedValueOnce({ total: 1, generados: 1, generando: 0, reintentables: 0 })
-    .mockResolvedValueOnce([{ id: 'c1', archivoId: 'arch1', participantCode: 'ABC123', email: 'lab@x.co', referencia: false }])
+test('la coordinación puede descargar el informe de resultados cargado', async () => {
+  resumen.mockResolvedValueOnce({ total: 0, generados: 0, generando: 0, reintentables: 0 })
   const html = await pagina()
-  expect(html).toContain('Descargar certificados')
-  expect(html).toContain('href="/api/archivos/arch1"')
+  expect(html).toContain('Descargar informe de resultados')
+  expect(html).toContain('href="/api/archivos/arch-informe"')
 })
 
 test('N9: distingue un error con digest de una redirección propia de Next', async () => {

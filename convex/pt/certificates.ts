@@ -458,31 +458,6 @@ export const getRoundCertificatesSummary = query({
   },
 })
 
-/** Lista de certificados generados de una ronda, para que la coordinación los descargue. */
-export const listRoundCertificates = query({
-  args: { rondaId: v.id('rondas') },
-  handler: async (ctx, { rondaId }) => {
-    await requireAdminIdentity(ctx)
-    const rows = await ctx.db
-      .query('ptCertificados')
-      .withIndex('by_rondaId', (q) => q.eq('rondaId', rondaId))
-      .take(5000)
-    const lista = []
-    for (const row of rows) {
-      if (row.estado !== 'generado' || !row.archivoId) continue
-      const participante = await ctx.db.get(row.rondaParticipanteId)
-      lista.push({
-        id: row._id,
-        archivoId: row.archivoId,
-        participantCode: participante?.participantCode ?? null,
-        email: participante?.email ?? '',
-        referencia: participante?.participantProfile === 'member_special',
-      })
-    }
-    return lista.sort((a, b) => (a.participantCode ?? '').localeCompare(b.participantCode ?? ''))
-  },
-})
-
 /**
  * I4: reprograma todos los certificados `fallido`, `generando` caducados o `pendiente`
  * de una ronda desde administración, reservando intento igual que `retry`.
