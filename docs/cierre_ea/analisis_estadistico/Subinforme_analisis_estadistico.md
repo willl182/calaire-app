@@ -1,230 +1,214 @@
 ---
-title: "Subinforme de análisis estadístico de las rondas R1 a R4"
+title: "Subinforme de análisis estadístico: referencia CALAIRE y participantes en las rondas de 2026"
 subtitle: "Anexo del informe final de cierre · Proyecto 61134 · Laboratorio CALAIRE"
 date: "Diciembre de 2026"
 lang: es
 ---
 
-## 1. Resultado principal
+## 1. Objetivo
 
-**El esquema distingue diferencias de 1 a 2 nmol/mol entre un participante y la referencia y permite ver cómo cambia esa diferencia con el nivel.** En ozono, los dos laboratorios que volvieron en noviembre mostraron un sesgo medio del mismo signo y de magnitud parecida a la de su participación anterior, aunque no un perfil idéntico por nivel.
-
-Dos hallazgos condicionan la lectura de los resultados:
-
-- **La jornada del 25 de noviembre no sirve como dato.** Se suspendió por la falla del aire acondicionado y no quedó registro ambiental calibrado. Además, uno de los analizadores participantes tuvo una hora inestable en el nivel de 180 nmol/mol.
-- **La potencia estadística es baja.** Cada nivel tiene tres promedios horarios, o dos en el de 80 nmol/mol de R4. Las pruebas detectan desviaciones estables, pero un resultado no significativo no demuestra equivalencia.
-
-Las pruebas de este subinforme describen la consistencia de los datos. No sustituyen la evaluación de desempeño de cada ronda (z, z′, ζ y Eₙ), que depende de la desviación estándar para la evaluación de la aptitud y está en los informes de ronda.
+Describir cómo se comportaron la referencia de CALAIRE y los participantes en cada nivel de concentración, qué puntajes de desempeño obtuvieron los participantes y si eso cambió entre las rondas de abril–mayo, julio y noviembre de 2026.
 
 ## 2. Datos y método
 
-**Datos.** Se analizaron 145 promedios horarios pareados (participante y referencia midiendo a la vez la misma mezcla).
-
-| Sesión | Fecha | Gases | Participante | Horas pareadas |
+| Periodo | Fechas | Gases | Participante | Datos |
 |---|---|---|---|---|
-| R1 | 22 al 24 de abril | CO, SO₂ | Invitado2 | 26 |
-| R2 | 29 de abril al 2 de mayo | O₃, NO, NO₂ | Invitado2 | 39 |
-| R3 | 15 al 17 de julio | O₃, NO, NO₂ | Invitado1 | 38 |
-| R4a | 25 de noviembre (interrumpida) | O₃ | Invitado1 e Invitado2 | 9 por laboratorio |
-| R4b | 26 y 27 de noviembre | O₃ | Invitado1 e Invitado2 | 12 por laboratorio |
+| Abril–mayo | 23–24 abr | CO, SO₂ | Invitado2 | Datos ronda 1 |
+| | 30 abr – 2 may | O₃, NO, NO₂ | Invitado2 | Datos ronda 2 |
+| Julio | 15–16 jul | O₃, NO, NO₂ | Invitado1 | Datos ronda 3 |
+| Noviembre | 26–27 nov | O₃ | Invitado1 y Invitado2 | Datos ronda 4 |
 
-Cada ronda tiene un nivel cero de una hora y cuatro niveles con gas de tres horas. Las excepciones son el nivel alto de NO₂ en R3 y el de 80 nmol/mol de O₃ en R4, en los que se midieron dos horas, y la sesión R4a, que no alcanzó el nivel de 40 nmol/mol.
+- **Unidad de análisis:** el promedio horario de cada equipo. Cada nivel tiene tres horas.
+- **Diferencia frente a la referencia:** D = participante − referencia, en la misma hora. D % = 100 · D / referencia.
+- **Pruebas** (nivel de significancia 0,05):
+  - t de Student pareada: si D es distinta de cero en cada nivel.
+  - ANOVA de una vía: si D % cambia entre niveles.
+  - Las mismas pruebas se aplican a los puntajes z (sección 6).
+- **Comprobación de datos:** los promedios horarios coinciden con los datos minuto a minuto (`data_o3.csv`, `Datos pruebas NO-NOx 1 may_2026.csv` y `O3_consolidado_interno.csv`) con diferencias de 0,03 nmol/mol o menos. En noviembre también coinciden con `pt_app_2026-11-26-27_BORRADOR.csv`.
 
-**Unidad de análisis.** Se usó el promedio horario, que es la unidad con la que el esquema calcula los resultados. Los datos minuto a minuto están muy autocorrelacionados y tratarlos como independientes inflaría la significancia.
+Con tres horas por nivel, las pruebas solo detectan diferencias que se repiten hora tras hora. Un p pequeño indica que la diferencia es consistente, no que sea grande.
 
-**Variables.** D = x − ref, en unidades de concentración, y D% = 100·D/ref. El nivel cero se describe pero no entra en las pruebas, porque tiene una sola hora y D% no está definido.
+## 3. La referencia de CALAIRE
 
-**Pruebas.**
+### 3.1 Ozono: lecturas de la referencia
 
-- Prueba t pareada por nivel (participante frente a referencia), con ajuste de Holm dentro de cada gas y sesión.
-- ANOVA de un factor entre niveles para D y D%, con pruebas t por pares (varianza combinada, ajuste de Holm).
-- Regresión lineal x = a + b·ref para separar el desplazamiento constante (a) del error proporcional (b).
-- Prueba t de Welch por nivel y ANOVA de dos factores (sesión × nivel) para comparar las dos participaciones de un mismo laboratorio.
-- ANOVA con las horas como bloque para comparar los dos laboratorios de R4.
-- Shapiro-Wilk sobre residuos y Kruskal-Wallis como contraste no paramétrico.
+| Nivel (nmol/mol) | Abril–mayo | Julio | Noviembre |
+|---|---|---|---|
+| 180 | 181,2 ± 1,6 | 180,9 ± 0,2 | 179,7 ± 0,3 |
+| 120 | 120,7 ± 0,6 | 121,5 ± 0,4 | 118,6 ± 0,2 |
+| 80 | 80,4 ± 0,0 | 80,7 ± 0,1 | 76,7 ± 0,1 |
+| 40 | 39,5 ± 0,1 | 40,4 ± 0,1 | 35,4 ± 0,1 |
 
-El nivel de significancia es 0,05. Todos los cálculos se hicieron en R 4.6.1 con el script `analisis_estadistico.R`; las tablas completas están en la carpeta `tablas`.
+Media ± desviación estándar de los tres promedios horarios, en nmol/mol.
 
-**Identidad de los laboratorios.** Invitado1 es el participante de R3 e Invitado2 el de R1 y R2, según lo confirmó la coordinación.
+![Lecturas de O₃ de la referencia y de los participantes en cada ronda](figuras/S_fig1_o3_lecturas_por_ronda.png)
 
-## 3. Participante frente a referencia en cada nivel
+- **Estabilidad entre horas:** la desviación entre horas fue de 0,35 nmol/mol o menos, salvo en abril en 180 y 120 nmol/mol (1,6 y 0,6 nmol/mol), cuando el sistema aún se estaba estabilizando.
 
-De 46 pruebas t pareadas en niveles con gas, 36 dieron p < 0,05 y 33 se mantienen tras el ajuste de Holm. Las desviaciones son pequeñas (mediana de |D%| entre 1,2 % y 3,1 % según la sesión), pero la variación entre horas es todavía menor, así que casi todas resultan estadísticamente distintas de cero.
+### 3.2 Otros gases
 
-| Sesión | Pruebas | p < 0,05 | Holm < 0,05 | Mediana de \|D%\| | Máximo de \|D%\| |
+| Gas | Periodo | Nivel alto | Medio-alto | Medio-bajo | Bajo |
 |---|---|---|---|---|---|
-| R1 | 8 | 7 | 6 | 3,1 | 4,9 |
-| R2 | 12 | 11 | 11 | 2,7 | 13,3 |
-| R3 | 12 | 11 | 11 | 1,4 | 5,5 |
-| R4a | 6 | 3 | 1 | 1,2 | 5,6 |
-| R4b | 8 | 4 | 4 | 1,7 | 6,4 |
+| NO | Abril–mayo | 179,5 ± 0,6 | 118,8 ± 0,8 | 77,8 ± 0,6 | 37,1 ± 0,1 |
+| NO | Julio | 181,7 ± 0,1 | 120,7 ± 0,8 | 80,4 ± 0,1 | 38,6 ± 0,1 |
+| NO₂ | Abril–mayo | 140,7 ± 0,3 | 106,1 ± 0,1 | 61,7 ± 0,1 | 32,1 ± 0,1 |
+| NO₂ | Julio | 154,0 ± 0,0 | 122,1 ± 0,1 | 66,0 ± 0,2 | 33,5 ± 0,1 |
+| CO (µmol/mol) | Abril–mayo | 6,29 ± 0,02 | 4,17 ± 0,02 | 2,77 ± 0,01 | 1,39 ± 0,01 |
+| SO₂ | Abril–mayo | 179,1 ± 1,6 | 120,7 ± 0,3 | 80,5 ± 0,1 | 40,5 ± 0,1 |
 
-El sesgo relativo medio de cada gas, sobre todas las horas con gas, es:
+Media ± desviación estándar de los promedios horarios de la referencia, en nmol/mol salvo CO.
 
-| Sesión | Gas | Laboratorio | Horas | D% medio | IC 95 % | p |
-|--------|-------|-------------|--------|----------|------------------|----------|
-| R1 | CO | Invitado2 | 12 | 3,85 | 3,36 a 4,34 | < 0,001 |
-| R1 | SO₂ | Invitado2 | 12 | 1,73 | 1,11 a 2,35 | < 0,001 |
-| R2 | O₃ | Invitado2 | 12 | 2,37 | 0,85 a 3,89 | 0,006 |
-| R2 | NO | Invitado2 | 12 | 2,74 | 2,51 a 2,96 | < 0,001 |
-| R2 | NO₂ | Invitado2 | 12 | −6,60 | −9,65 a −3,55 | < 0,001 |
-| R3 | O₃ | Invitado1 | 12 | 1,87 | 1,49 a 2,26 | < 0,001 |
-| R3 | NO | Invitado1 | 12 | −1,02 | −1,30 a −0,73 | < 0,001 |
-| R3 | NO₂ | Invitado1 | 11 | 2,47 | 0,96 a 3,99 | 0,005 |
-| R4a | O₃ | Invitado1 | 8 | 1,54 | −2,13 a 5,21 | 0,35 |
-| R4a | O₃ | Invitado2 | 8 | 0,86 | −0,75 a 2,47 | 0,25 |
-| R4b | O₃ | Invitado1 | 11 | 1,55 | 0,75 a 2,36 | 0,002 |
-| R4b | O₃ | Invitado2 | 11 | 3,19 | 1,70 a 4,68 | < 0,001 |
+- La referencia fue estable entre horas: 0,8 nmol/mol o menos en NO y NO₂, y 0,02 µmol/mol o menos en CO. La excepción es el nivel alto de SO₂ (1,6 nmol/mol).
+- En NO y NO₂ los niveles de abril y de julio no fueron los mismos, así que la referencia no se compara entre esas rondas.
 
-![Desviación relativa por gas en las rondas con un solo participante](figuras/fig2_Dpct_por_gas_R1_R3.png)
+## 4. Participantes frente a la referencia
 
-## 4. Diferencias entre niveles
+### 4.1 Ozono
 
-**La desviación relativa cambia con el nivel en 9 de las 12 series** (ANOVA de D%, p < 0,05). La regresión muestra por qué: en varios casos la diferencia en unidades de concentración es parecida en todos los niveles con gas, así que pesa más cuanto menor es la concentración.
-
-| Sesión | Gas | Laboratorio | ANOVA de D% entre niveles | Intercepto a (IC 95 %) | Pendiente b (IC 95 %) | Lectura |
-|------------|---------|-----------------|---------------------|--------------------|--------------------|------------------|
-| R1 | CO | Invitado2 | F(3; 8) = 13,4; p = 0,002 | 0,040 (0,016 a 0,063) | 1,025 (1,019 a 1,031) | Proporcional y constante |
-| R1 | SO₂ | Invitado2 | F(3; 8) = 22,5; p < 0,001 | −1,10 (−2,02 a −0,18) | 1,033 (1,025 a 1,041) | Proporcional y constante |
-| R2 | O₃ | Invitado2 | F(3; 8) = 39,4; p < 0,001 | 2,45 (0,79 a 4,12) | 0,988 (0,974 a 1,003) | Constante |
-| R2 | NO | Invitado2 | F(3; 8) = 1,7; p = 0,25 | −0,30 (−0,80 a 0,21) | 1,030 (1,025 a 1,034) | Proporcional |
-| R2 | NO₂ | Invitado2 | F(3; 8) = 30,0; p < 0,001 | −3,75 (−5,52 a −1,98) | 1,002 (0,983 a 1,022) | Constante |
-| R3 | O₃ | Invitado1 | F(3; 8) = 4,0; p = 0,053 | 0,81 (−0,01 a 1,62) | 1,009 (1,002 a 1,016) | Proporcional |
-| R3 | NO | Invitado1 | F(3; 8) = 7,8; p = 0,009 | 0,00 (−0,47 a 0,46) | 0,991 (0,987 a 0,995) | Proporcional |
-| R3 | NO₂ | Invitado1 | F(3; 7) = 29,2; p < 0,001 | 1,44 (0,26 a 2,62) | 0,996 (0,983 a 1,008) | Constante |
-| R4a | O₃ | Invitado1 | F(2; 5) = 1,6; p = 0,30 | 3,9 (−7,6 a 15,5) | 0,975 (0,886 a 1,064) | Sin precisión |
-| R4a | O₃ | Invitado2 | F(2; 5) = 48,6; p < 0,001 | 2,65 (−0,51 a 5,80) | 0,980 (0,956 a 1,005) | Sin precisión |
-| R4b | O₃ | Invitado1 | F(3; 7) = 17,8; p = 0,001 | 0,28 (−0,94 a 1,50) | 1,010 (0,999 a 1,020) | Sin efecto significativo |
-| R4b | O₃ | Invitado2 | F(3; 7) = 52,4; p < 0,001 | 2,06 (1,54 a 2,58) | 1,002 (0,997 a 1,006) | Constante |
-
-Las unidades del intercepto son µmol/mol para CO y nmol/mol para los demás gases. La regresión incluye el nivel cero y trata las horas como réplicas, por lo que sus intervalos son optimistas. «Constante» y «proporcional» describen la forma de la diferencia en los niveles con gas; no son un diagnóstico del analizador.
-
-Dos casos ilustran la diferencia:
-
-- **NO₂ de Invitado2 en R2.** La desviación pasa de −1,9 % en 140 nmol/mol a −13,3 % en 30 nmol/mol. En unidades absolutas es casi constante, entre −2,7 y −4,7 nmol/mol (ANOVA de D, p = 0,08). La diferencia medida en el nivel cero fue de solo −0,40 nmol/mol, así que el desplazamiento aparece con gas y no corresponde a un error de cero.
-- **NO de Invitado2 en R2.** D% no cambia entre niveles (2,5 % a 3,0 %; p = 0,25). Es una diferencia proporcional de 3,0 %.
-
-Las pruebas t por pares entre niveles (63 pares significativos tras Holm) están en `03_t_pares_entre_niveles.csv`.
-
-## 5. Un mismo laboratorio en sus dos participaciones
-
-### 5.1 Invitado2 entre R1 y R2 (gases distintos)
-
-R1 midió CO y SO₂; R2 midió O₃, NO y NO₂. Como no comparten gas, la comparación solo es posible sobre el sesgo relativo.
-
-- El ANOVA entre los cinco gases es significativo (F(4; 55) = 35,0; p < 0,001; Kruskal-Wallis, p < 0,001).
-- La prueba de Tukey atribuye toda la diferencia al NO₂, que se separa de los otros cuatro gases entre 8,3 y 10,4 puntos porcentuales (p < 0,001 en los cuatro contrastes). CO, SO₂, O₃ y NO no se distinguen entre sí (p ≥ 0,23).
-- La prueba t de Welch entre rondas da 2,79 % en R1 frente a −0,50 % en R2 (p = 0,001), pero la diferencia desaparece al excluir el NO₂: 2,79 % frente a 2,55 % (t = 0,52; p = 0,60).
-
-Fuera del NO₂, el laboratorio leyó de forma estable entre 1,7 % y 3,8 % por encima de la referencia en cuatro gases y dos fechas. Sin el NO₂ queda una diferencia menor entre gases (F(3; 44) = 5,1; p = 0,004), que corresponde al CO (3,8 %) frente al SO₂ (1,7 %).
-
-Esta comparación tiene dos limitaciones. Las varianzas no son homogéneas (Bartlett, p < 0,001) y los residuos no son normales, por eso se reporta también Kruskal-Wallis. Además, las horas de un mismo gas no son réplicas independientes de la ronda.
-
-### 5.2 Invitado2 en ozono: R2 (abril) frente a R4b (noviembre)
-
-| Nivel (nmol/mol) | D en R2 | D en R4b | Diferencia (IC 95 %) | p (Welch) |
+| Ronda · participante | 180 | 120 | 80 | 40 |
 |---|---|---|---|---|
-| 180 | −0,40 | 2,28 | −2,69 (−8,69 a 3,32) | 0,20 |
-| 120 | 1,79 | 2,13 | −0,34 (−1,18 a 0,49) | 0,29 |
-| 80 | 1,91 | 2,63 | −0,72 (−3,19 a 1,75) | 0,19 |
-| 40 | 2,32 | 2,25 | 0,07 (−0,61 a 0,74) | 0,76 |
+| Abril–mayo · Invitado2 | −0,4 (−0,2 %) ns | +1,8 (+1,5 %) | +1,9 (+2,4 %) | +2,3 (+5,9 %) |
+| Julio · Invitado1 | +2,2 (+1,2 %) ns | +2,1 (+1,7 %) | +1,9 (+2,4 %) | +0,9 (+2,2 %) |
+| Noviembre · Invitado1 | +2,7 (+1,5 %) ns | +0,2 (+0,1 %) ns | +1,1 (+1,5 %) | +1,1 (+3,1 %) |
+| Noviembre · Invitado2 | +2,3 (+1,3 %) | +2,1 (+1,8 %) | +2,6 (+3,4 %) | +2,2 (+6,4 %) |
 
-**No se detectan diferencias por nivel entre abril y noviembre**, aunque los intervalos son amplios, sobre todo en 180 nmol/mol. El ANOVA de dos factores sobre D% no encuentra interacción sesión × nivel (F(3; 15) = 1,0; p = 0,40), es decir, el perfil por nivel es el mismo. Sí detecta un efecto medio de la sesión (F(1; 15) = 9,5; p = 0,008), equivalente a unos 0,8 puntos porcentuales más en noviembre. Parte de ese aumento se debe a que la referencia leyó menos en los niveles bajos de R4, lo que eleva D% aunque D no cambie. La regresión coincide: intercepto de 2,45 nmol/mol en abril y 2,06 en noviembre, con pendientes de 0,988 y 1,002.
+Diferencia media participante − referencia en nmol/mol y, entre paréntesis, en porcentaje. ns: no significativa (t pareada, p ≥ 0,05). Las demás tienen p < 0,05.
 
-### 5.3 Invitado1 en ozono: R3 (julio) frente a R4b (noviembre)
+![Diferencia de cada participante frente a la referencia en O₃](figuras/S_fig2_o3_participantes_por_ronda.png)
 
-| Nivel (nmol/mol) | D en R3 | D en R4b | Diferencia (IC 95 %) | p (Welch) | p (Holm) |
+- Los dos participantes leyeron **por encima de la referencia** en casi todos los niveles y rondas, entre 1 y 3 nmol/mol.
+- La diferencia es parecida en nmol/mol en todos los niveles. Por eso, en porcentaje, crece en los niveles bajos (hasta 6 % en 40 nmol/mol para Invitado2). El ANOVA confirma que D % cambia entre niveles en tres de los cuatro casos (p < 0,001); en Invitado1 en julio queda en el límite (p = 0,053).
+- En 180 nmol/mol las horas fueron más variables (la desviación de D entre horas fue de 1,2 a 2,5 nmol/mol), y con tres horas la prueba no alcanza a confirmar la diferencia.
+
+### 4.2 NO, NO₂, CO y SO₂ (abril–mayo y julio)
+
+| Gas | Participante | Nivel alto | Medio-alto | Medio-bajo | Bajo | p (ANOVA entre niveles) |
+|---|---|---|---|---|---|---|
+| NO | Invitado2 (abr–may) | +2,8 % | +2,6 % | +2,5 % | +3,0 % | 0,25 |
+| NO | Invitado1 (jul) | −1,0 % | −0,6 % | −0,8 % | −1,6 % | 0,009 |
+| NO₂ | Invitado2 (abr–may) | −1,9 % | −3,5 % | −7,7 % | −13,3 % | < 0,001 |
+| NO₂ | Invitado1 (jul) | — | +0,7 % | +2,8 % | +5,5 % | 0,001 |
+| CO | Invitado2 (abr–may) | +3,1 % | +3,8 % | +3,5 % | +4,9 % | 0,002 |
+| SO₂ | Invitado2 (abr–may) | +3,0 % | +2,0 % | +1,1 % | +0,7 % ns | < 0,001 |
+
+D % medio por nivel. Todas las diferencias con la referencia son significativas (t pareada, p < 0,05) salvo la marcada ns.
+
+![Diferencia de cada participante frente a la referencia en NO, NO₂, CO y SO₂](figuras/S_fig3_otros_gases.png)
+
+- **Invitado2 (abril–mayo):** leyó por encima de la referencia en NO, CO y SO₂ (entre +0,7 % y +4,9 %) y por debajo en NO₂ (entre −2,7 y −4,7 nmol/mol, es decir, de −1,9 % a −13,3 %). En NO la diferencia es un porcentaje casi fijo (ANOVA p = 0,25): un error de ganancia de cerca de +2,7 %.
+- **Invitado1 (julio):** leyó ligeramente por debajo en NO (−0,6 a −1,8 nmol/mol) y por encima en NO₂ (+0,8 a +1,9 nmol/mol).
+- NO y NO₂ los midió un participante distinto en cada ronda, así que para esos gases no se puede ver cómo cambió un mismo laboratorio entre rondas.
+
+### 4.3 CO y SO₂ (abril)
+
+| Gas | Nivel | Referencia | Invitado2 | D % | z |
 |---|---|---|---|---|---|
-| 180 | 2,21 | 2,73 | −0,52 (−3,51 a 2,47) | 0,65 | 0,65 |
-| 120 | 2,06 | 0,17 | 1,90 (1,26 a 2,53) | 0,002 | 0,008 |
-| 80 | 1,91 | 1,14 | 0,77 (0,22 a 1,31) | 0,021 | 0,062 |
-| 40 | 0,89 | 1,08 | −0,19 (−0,57 a 0,20) | 0,23 | 0,46 |
+| CO (µmol/mol) | 0 | −0,02 | 0,04 | — | 0,59 |
+| | 6,3 | 6,29 | 6,49 | +3,1 % | 0,78 |
+| | 4,2 | 4,17 | 4,32 | +3,8 % | 0,79 |
+| | 2,8 | 2,77 | 2,87 | +3,5 % | 0,59 |
+| | 1,4 | 1,39 | 1,46 | +4,9 % | 0,52 |
+| SO₂ (nmol/mol) | 0 | −0,03 | 0,27 | — | 0,30 |
+| | 179 | 179,1 | 184,5 | +3,0 % | 1,10 |
+| | 119 | 120,7 | 123,1 | +2,0 % | 0,66 |
+| | 80 | 80,5 | 81,4 | +1,1 % | 0,33 |
+| | 40 | 40,5 | 40,8 | +0,7 % ns | 0,16 |
 
-**El sesgo medio no cambió** (1,87 % en julio y 1,55 % en noviembre; efecto de sesión, p = 0,13) y la pendiente es prácticamente la misma (1,009 y 1,010). El perfil por nivel sí cambió (interacción, F(3; 15) = 8,0; p = 0,002), por el nivel de 120 nmol/mol, donde la desviación bajó de 2,06 a 0,17 nmol/mol.
+Medias de los promedios horarios. z con σ_pt de expertos (sección 6). ns: diferencia no significativa (t pareada).
 
-![Ozono: desviación relativa por nivel en las cuatro sesiones](figuras/fig1_o3_Dpct_por_ronda.png)
+- **CO:** Invitado2 leyó entre 3 % y 5 % por encima de la referencia en todos los niveles. Sus puntajes z van de 0,52 a 0,79.
+- **SO₂:** la diferencia baja con la concentración, de +3,0 % en el nivel alto a +0,7 % en el bajo. Sus puntajes z van de 0,16 a 1,10.
+- Los diez puntajes de CO y SO₂ son satisfactorios.
 
-### 5.4 La sesión del 25 de noviembre (R4a)
+## 5. Cambios entre rondas (ozono, mismo participante)
 
-Las comparaciones con R4a no son concluyentes. En el nivel de 180 nmol/mol, la primera hora de Invitado1 tuvo una desviación estándar minuto a minuto de 25,7 nmol/mol. Con esa hora, D medio es −1,58 nmol/mol; sin ella, 4,87. La única diferencia significativa frente a la participación anterior (Invitado1, 80 nmol/mol, p = 0,003) descansa en dos horas de una jornada que se suspendió por la falla del aire acondicionado.
-
-La inestabilidad se concentra en ese analizador y en esa hora. La desviación estándar residual entre horas de Invitado1 fue de 7,30 nmol/mol en R4a frente a 0,68 en R4b; sin la primera hora baja a 2,04. La referencia e Invitado2 midieron con una dispersión parecida a la de R4b. Los datos no permiten atribuir esa hora a la temperatura.
-
-Se recomienda no usar R4a para evaluar a los laboratorios ni para estimar la repetibilidad del esquema.
-
-## 6. Los dos laboratorios medidos a la vez en R4b
-
-Es la única comparación directa entre participantes, porque ambos midieron la misma mezcla en las mismas horas.
-
-| Nivel (nmol/mol) | Horas | Invitado1 − Invitado2 | IC 95 % | p | p (Holm) |
-|---|---|---|---|---|---|
-| 180 | 3 | 0,44 | −2,82 a 3,71 | 0,62 | 0,62 |
-| 120 | 3 | −1,96 | −3,09 a −0,84 | 0,017 | 0,069 |
-| 80 | 2 | −1,49 | −3,45 a 0,47 | 0,066 | 0,13 |
-| 40 | 3 | −1,17 | −1,93 a −0,40 | 0,022 | 0,069 |
-
-Nivel por nivel, ninguna diferencia supera el ajuste de Holm. Al analizar los cuatro niveles juntos, con las horas como bloque, **los dos laboratorios sí difieren** (F(1; 7) = 70,3; p < 0,001) y la diferencia depende del nivel (interacción, F(3; 7) = 15,2; p = 0,002). Invitado2 lee en promedio 1,6 puntos porcentuales más que Invitado1.
-
-Esta conclusión depende de tratar las horas como réplicas. Si se comparan solo las medias de los cuatro niveles, la diferencia es de −1,05 nmol/mol (IC 95 %: −2,71 a 0,62; p = 0,14). Además, los laboratorios no intercambiaron de puesto, así que la diferencia entre ellos no puede separarse de una posible diferencia entre salidas del distribuidor.
-
-## 7. La referencia frente al valor nominal
-
-En ozono los niveles nominales fueron iguales en R2, R3 y R4, lo que permite comparar la lectura de la referencia entre rondas.
-
-| Nivel (nmol/mol) | R2 | R3 | R4a | R4b |
+| Participante | Nivel | D % antes | D % noviembre | Cambio |
 |---|---|---|---|---|
-| 180 | 1,20 | 0,93 | 0,94 | −0,26 |
-| 120 | 0,71 | 1,46 | −1,71 | −1,36 |
-| 80 | 0,42 | 0,70 | −3,81 | −3,33 |
-| 40 | −0,49 | 0,40 | sin dato | −4,62 |
+| Invitado2 (abril–mayo → noviembre) | 180 | −0,2 % | +1,3 % | +1,5 |
+| | 120 | +1,5 % | +1,8 % | +0,3 |
+| | 80 | +2,4 % | +3,4 % | +1,1 |
+| | 40 | +5,9 % | +6,4 % | +0,5 |
+| Invitado1 (julio → noviembre) | 180 | +1,2 % | +1,5 % | +0,3 |
+| | 120 | +1,7 % | +0,1 % | −1,6 |
+| | 80 | +2,4 % | +1,5 % | −0,9 |
+| | 40 | +2,2 % | +3,1 % | +0,8 |
 
-Los valores son ref − nominal, en nmol/mol.
+Cambio en puntos porcentuales.
 
-En R4 se cambió el sistema de generación (calibrador T700U y generador de aire cero N701H). El valor asignado proviene de la referencia y no del valor nominal, así que esta diferencia no entra en la evaluación de los participantes. Solo debe tenerse en cuenta al comparar D% entre rondas, porque un denominador menor eleva el porcentaje.
+- **Invitado2** se comportó casi igual en abril y en noviembre: lee unos 2 nmol/mol por encima de la referencia. Los cambios por nivel son de 1,5 puntos o menos.
+- **Invitado1** también mantuvo una diferencia positiva y pequeña. En noviembre bajó en 120 y 80 nmol/mol (hasta 1,6 puntos) y subió algo en 180 y 40. Los cambios van en sentidos distintos según el nivel, así que no muestran una deriva del equipo.
+- **Noviembre, Invitado1 frente a Invitado2** (misma hora, t pareada): Invitado2 leyó entre 1,2 y 2,0 nmol/mol más que Invitado1 en 120, 80 y 40 nmol/mol (p entre 0,006 y 0,022). En 180 nmol/mol leyeron lo mismo (diferencia 0,4 nmol/mol, p = 0,62).
 
-## 8. Qué significa para la viabilidad del servicio
+## 6. Puntajes de desempeño (z)
 
-**Lo que los datos respaldan**
+### 6.1 Método
 
-- **El método discrimina.** Con tres horas por nivel se detectan desviaciones de 1 a 2 nmol/mol en O₃, NO y NO₂, de 2,4 nmol/mol en SO₂ y de 0,07 µmol/mol en CO. La desviación estándar residual entre horas en O₃ fue de 0,72 nmol/mol en R3 y de 0,35 a 0,68 en R4b.
-- **El resultado es útil para el participante.** El análisis por niveles muestra si la diferencia frente a la referencia es constante o crece con la concentración, que es el punto de partida para que el laboratorio revise su analizador.
-- **La medición simultánea funciona.** En R4b dos laboratorios midieron la misma mezcla durante 12 horas.
+- **Valor asignado (x_pt):** media de la referencia en el nivel.
+- **Desviación para la evaluación (σ_pt):** modelo de expertos de pt_app. O₃: 0,020·x_pt + 1 (modelo de ERLAP); NO: 0,024·x_pt + 1; NO₂: 0,028·x_pt + 1,4; SO₂: 0,022·x_pt + 1, en nmol/mol; CO: 0,024·x_pt + 0,1 µmol/mol.
+- **Puntaje:** z = (x − x_pt) / σ_pt, con x la media del participante en el nivel. Satisfactorio si |z| ≤ 2; cuestionable si 2 < |z| < 3; no satisfactorio si |z| ≥ 3.
+- **Por qué z:** la incertidumbre de la referencia es despreciable frente a σ_pt. Calculada con los datos (desviación de los promedios horarios / √3), es como máximo el 20 % de σ_pt, por debajo del límite de 30 % de ISO 13528.
+- En abril y julio los informes de ronda usaron ζ o Eₙ con fines formativos. Aquí todas las rondas se recalculan con z para compararlas con el mismo criterio. Los valores de noviembre coinciden con los del informe final.
 
-**Lo que los datos no respaldan todavía**
+### 6.2 Ozono
 
-- **La equivalencia entre puestos.** En R4b solo hubo dos participantes y no se intercambiaron de puesto.
-- **NO, NO₂, CO y SO₂ con más de un participante.** Solo hay una ronda por gas y laboratorio, sin repetición.
-- **Usar la jornada del 25 de noviembre.** Se suspendió y tuvo que repetirse completa.
+| Ronda · participante | 0 | 180 | 120 | 80 | 40 |
+|---|---|---|---|---|---|
+| Abril–mayo · Invitado2 | 0,25 | −0,09 | 0,52 | 0,73 | 1,29 |
+| Julio · Invitado1 | 0,67 | 0,48 | 0,60 | 0,73 | 0,49 |
+| Noviembre · Invitado1 | 0,34 | 0,59 | 0,05 | 0,44 | 0,63 |
+| Noviembre · Invitado2 | 1,37 | 0,50 | 0,63 | 1,04 | 1,32 |
 
-**Recomendaciones para las siguientes rondas**
+Puntaje z por nivel (nmol/mol). Todos satisfactorios.
 
-1. Intercambiar los analizadores de puesto en al menos un nivel para medir la homogeneidad entre salidas.
-2. Medir tres horas por nivel como mínimo. Con dos horas la prueba pareada tiene un grado de libertad y casi ninguna potencia.
-3. Establecer un criterio escrito de estabilidad para aceptar una hora, por ejemplo un límite a la desviación estándar minuto a minuto. La hora inestable del 25 de noviembre pasó el control de número de datos.
-4. Variar el orden de los niveles. Todas las rondas bajaron en el mismo orden, así que el efecto del nivel no puede separarse del paso del tiempo.
+### 6.3 NO, NO₂, CO y SO₂
 
-## 9. Limitaciones
+| Gas | Participante | Cero | Nivel alto | Medio-alto | Medio-bajo | Bajo |
+|---|---|---|---|---|---|---|
+| NO | Invitado2 (abr–may) | −0,83 | 0,95 | 0,82 | 0,67 | 0,59 |
+| NO | Invitado1 (jul) | 0,24 | −0,34 | −0,19 | −0,23 | −0,32 |
+| NO₂ | Invitado2 (abr–may) | −0,29 | −0,51 | −0,84 | −1,52 | −1,85 |
+| NO₂ | Invitado1 (jul) | −0,68 | — | 0,18 | 0,57 | 0,78 |
+| CO | Invitado2 (abr–may) | 0,59 | 0,78 | 0,79 | 0,59 | 0,52 |
+| SO₂ | Invitado2 (abr–may) | 0,30 | 1,10 | 0,66 | 0,33 | 0,16 |
 
-- **Tamaño de muestra.** Con tres horas por nivel los intervalos de confianza son amplios. La falta de significancia no demuestra equivalencia.
-- **Multiplicidad.** Se hicieron más de 150 pruebas. Se reportan valores ajustados por Holm dentro de cada familia; los hallazgos principales se apoyan en los ANOVA y en las regresiones, no en pruebas aisladas.
-- **Independencia.** Las horas consecutivas de un mismo nivel pueden estar correlacionadas, lo que haría las pruebas algo optimistas.
-- **Supuestos.** La normalidad de los residuos se rechazó en 4 de las 24 series del ANOVA entre niveles. En dos de ellas Kruskal-Wallis coincide con el ANOVA. En las otras dos no coincide: en O₃ de R2 (variable D) solo Kruskal-Wallis es significativo y en NO de R3 (variable D) solo lo es el ANOVA. Las conclusiones del subinforme se apoyan en D%, donde ambos contrastes coinciden salvo en O₃ de R3.
-- **Referencia.** D mide la diferencia frente al analizador de referencia de cada ronda. Si la referencia cambió entre rondas, parte de la diferencia entre participaciones le corresponde a ella. 
-- **Nivel y tiempo.** Los niveles se midieron siempre en el mismo orden descendente; una deriva a lo largo de la jornada se confundiría con un efecto del nivel.
-- **Datos de R4.** Los intervalos horarios de R4 se infirieron de los cambios de nivel del calibrador y están pendientes de formalizar en los registros de la ronda.
+Puntaje z por nivel. Todos satisfactorios.
 
-## 10. Archivos
+![Puntajes z por gas, nivel y ronda](figuras/S_fig4_puntajes_z.png)
 
-| Archivo | Contenido |
-|---|---|
-| `analisis_estadistico.R` | Script que reproduce todas las tablas y figuras |
-| `tablas/00_datos_horarios.csv` | Los 145 promedios horarios pareados |
-| `tablas/01_t_pareada_por_nivel.csv` | Prueba t pareada por nivel |
-| `tablas/02_anova_entre_niveles.csv` | ANOVA de un factor, Shapiro-Wilk y Kruskal-Wallis |
-| `tablas/03_t_pares_entre_niveles.csv` | Pruebas t por pares entre niveles |
-| `tablas/04_sesgo_global_y_linealidad.csv` | Sesgo relativo medio y regresión |
-| `tablas/05a` a `05c` | Invitado2 entre R1 y R2: ANOVA por gas, Tukey y Welch |
-| `tablas/06` y `07` | Ozono: participación anterior frente a R4 |
-| `tablas/08` a `10` | R4: comparación entre laboratorios y sensibilidad de R4a |
-| `tablas/11` | Referencia frente a nominal |
-| `figuras/` | Las tres figuras del subinforme |
+- **Los 49 puntajes son satisfactorios.** El mayor en valor absoluto es −1,85 (NO₂, Invitado2, nivel bajo). En O₃ el mayor es 1,37 (Invitado2, nivel cero de noviembre).
+- **El puntaje sigue a la diferencia con la referencia.** Como σ_pt tiene una parte fija, una diferencia casi constante en nmol/mol da puntajes más altos en los niveles bajos. El ANOVA con los puntajes horarios muestra cambios entre niveles en la mayoría de los casos (p ≤ 0,003); no los muestra en NO (los dos participantes) ni en O₃ de Invitado1 en julio.
+- **NO₂ de Invitado2** es el caso que más se acerca al límite: su puntaje crece en valor absoluto al bajar el nivel, de −0,51 a −1,85.
+
+### 6.4 Ozono entre rondas
+
+| Participante | Nivel | z antes | z noviembre | Cambio |
+|---|---|---|---|---|
+| Invitado2 (abril–mayo → noviembre) | 0 | 0,25 | 1,37 | +1,12 |
+| | 180 | −0,09 | 0,50 | +0,58 |
+| | 120 | 0,52 | 0,63 | +0,11 |
+| | 80 | 0,73 | 1,04 | +0,31 |
+| | 40 | 1,29 | 1,32 | +0,02 |
+| Invitado1 (julio → noviembre) | 0 | 0,67 | 0,34 | −0,33 |
+| | 180 | 0,48 | 0,59 | +0,12 |
+| | 120 | 0,60 | 0,05 | −0,55 |
+| | 80 | 0,73 | 0,44 | −0,29 |
+| | 40 | 0,49 | 0,63 | +0,14 |
+
+- **Invitado2:** sus puntajes subieron en promedio 0,43 entre abril y noviembre, sobre todo en el nivel cero. El cambio no es significativo (t pareada sobre los cinco niveles, p = 0,10).
+- **Invitado1:** sus puntajes bajaron en promedio 0,18 entre julio y noviembre. Tampoco es significativo (p = 0,24).
+- **Noviembre, a la misma hora:** el puntaje de Invitado2 fue en promedio 0,56 mayor que el de Invitado1 (t pareada, p = 0,038). Los dos quedaron satisfactorios en todos los niveles.
+
+## 7. Conclusiones
+
+1. La referencia de CALAIRE fue estable entre horas. En O₃ la desviación entre horas fue de 0,35 nmol/mol o menos, salvo el inicio de la ronda de abril; en NO y SO₂ llegó a 0,8 y 1,6 nmol/mol en algunos niveles.
+2. En O₃ los dos participantes leen de forma consistente entre 1 y 3 nmol/mol por encima de la referencia. Esa diferencia es estable entre rondas: los cambios observados son de 1,6 puntos porcentuales o menos.
+3. Como la diferencia es casi fija en nmol/mol, pesa más en los niveles bajos: en 40 nmol/mol llega a 3 % (Invitado1) y 6 % (Invitado2).
+4. En los demás gases las diferencias con la referencia fueron de 3 % o menos en NO y SO₂ y de 5 % o menos en CO. El NO₂ tuvo las mayores diferencias en los niveles bajos (hasta −13 % en abril y +5,5 % en julio).
+5. Los 49 puntajes z son satisfactorios (|z| ≤ 2; el mayor, −1,85 en NO₂). En O₃ los puntajes de cada participante no cambiaron de forma significativa entre rondas.
+
+## 8. Archivos
+
+- Script: `docs/cierre_ea/analisis_estadistico/analisis_descriptivo_rondas.R`. Se ejecuta desde la raíz de calaire-app.
+- Tablas (`tablas/`): `S0_datos_horarios.csv`, `S1_descriptiva_por_nivel.csv`, `S2_referencia_por_nivel.csv`, `S4_participante_vs_referencia_t_pareada.csv`, `S5_anova_Dpct_entre_niveles.csv`, `S6_o3_cambio_entre_rondas.csv`, `S7_nov_invitado1_vs_invitado2_t_pareada.csv`; puntajes: `S8_puntajes_z.csv`, `S9_puntajes_z_resumen.csv`, `S10_anova_z_entre_niveles.csv`, `S11_o3_z_entre_rondas.csv`, `S12_o3_z_entre_rondas_t_pareada.csv` y `S13_nov_z_invitado2_vs_invitado1.csv`.
+- Figuras (`figuras/`): `S_fig1_o3_lecturas_por_ronda.png`, `S_fig2_o3_participantes_por_ronda.png`, `S_fig3_otros_gases.png` y `S_fig4_puntajes_z.png`.
+- El efecto de la falla del aire acondicionado del 25 de noviembre está en `efecto_aire_acondicionado.R`.

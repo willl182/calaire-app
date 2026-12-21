@@ -1,0 +1,9 @@
+caso,equipo,dia,horas,s_min_mediana,s_min_max,s_entre_horas,min_samp_bajo,min_otros_codigos
+todas las horas,Invitado1,25 nov (sin aire),8,0.8005,25.724,7.841509123461708,9,7
+todas las horas,Invitado1,26-27 nov (con aire),9,0.646,1.668,0.5964756677536988,1,0
+todas las horas,Invitado2,25 nov (sin aire),8,1.1425,2.185,1.370356547277616,2,4
+todas las horas,Invitado2,26-27 nov (con aire),9,1.104,1.301,0.36660590405626337,0,0
+todas las horas,Referencia CALAIRE,25 nov (sin aire),8,0.4635,0.98,0.6861843289767676,0,3
+todas las horas,Referencia CALAIRE,26-27 nov (con aire),9,0.47,0.61,0.2062099792821929,2,1
+sin la hora inestable,Invitado1,25 nov (sin aire),7,0.774,5.261,1.798757256181742,9,7
+sin la hora inestable,Invitado1,26-27 nov (con aire),9,0.646,1.668,0.5964756677536988,1,0

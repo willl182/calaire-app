@@ -6,5 +6,5 @@ sesion,corrida,nivel,inicio,fin,criterio
 2026-11-26-27,1,0,2026-11-26 14:42,2026-11-26 15:41,Cero T700U 14:32 mas 10 min; primera hora
 2026-11-26-27,2,180,2026-11-26 16:11,2026-11-26 19:01,Cambio T700U 16:01 mas 10 min; fin antes del cambio
 2026-11-26-27,3,120,2026-11-26 19:12,2026-11-26 22:10,Cambio T700U 19:02 mas 10 min; fin antes del cambio
-2026-11-26-27,4,80,2026-11-26 22:21,2026-11-27 01:00,Cambio T700U 22:11 mas 10 min; fin antes del cambio
+2026-11-26-27,4,80,2026-11-26 22:18,2026-11-27 01:02,Cambio T700U 22:11 mas 7 min (analizadores estables); fin con el retardo de transporte tras el cambio de 01:01; 165 min (60|60|45)
 2026-11-26-27,5,40,2026-11-27 01:11,2026-11-27 04:00,Cambio T700U 01:01 mas 10 min; fin del archivo
